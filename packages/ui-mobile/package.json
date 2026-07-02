@@ -2,16 +2,21 @@
   "name": "@mediahub/ui-mobile",
   "version": "0.0.1",
   "private": true,
-  "description": "移动端专用组件库（卡片、大按钮、单手操作组件），骨架阶段暂为空导出。",
+  "description": "移动端专用组件库（卡片、大按钮、TabBar 等单手操作组件），T10 起提供实体组件。",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
     "lint": "eslint .",
     "build": "tsc -p tsconfig.json"
   },
+  "peerDependencies": {
+    "react": ">=19.0.0"
+  },
   "devDependencies": {
     "@mediahub/config": "workspace:*",
     "@types/node": "26.1.0",
+    "@types/react": "19.2.17",
+    "react": "19.2.7",
     "typescript": "6.0.3",
     "eslint": "10.6.0",
     "typescript-eslint": "8.62.1"
