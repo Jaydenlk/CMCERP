@@ -33,7 +33,9 @@ export class TimetableSlot {
   @Column({ type: "uuid" })
   memberId!: string;
 
-  @ManyToOne(() => Member, { onDelete: "CASCADE" })
+  @ManyToOne(() => Member, (member) => member.timetableSlots, {
+    onDelete: "CASCADE",
+  })
   @JoinColumn({ name: "memberId" })
   member!: Member;
 

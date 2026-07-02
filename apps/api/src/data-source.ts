@@ -26,10 +26,30 @@ import { TimetableSubmission } from "./modules/org/timetable/entities/timetable-
 import { AvailabilityOverride } from "./modules/org/timetable/entities/availability-override.entity";
 import { InviteCode } from "./modules/auth/entities/invite-code.entity";
 import { InviteCodeUsageRecord } from "./modules/auth/entities/invite-code-usage-record.entity";
+import { TaskType } from "./modules/task/entities/task-type.entity";
+import { Task } from "./modules/task/entities/task.entity";
+import { TaskAssignment } from "./modules/task/entities/task-assignment.entity";
+import { TaskStateLog } from "./modules/task/entities/task-state-log.entity";
+import { TaskChecklistItem } from "./modules/task/entities/task-checklist-item.entity";
 
 const DEFAULT_DATABASE_URL =
   "postgresql://mediahub:mediahub@localhost:5432/mediahub";
 
+/**
+ * T05 迁移基础设施修复（本任务侦察时发现，非本任务范围但阻塞本任务所需的
+ * 真实迁移验证，故一并修补，详见交付报告"关键决定"一节）：T11（task 域）
+ * 落地 `AvailabilityOverride.sourceTask`（`@ManyToOne(() => Task, ...)`）
+ * 关系并在其迁移文件 `1783020000000-create-task.ts` 头注释中明确提示"T03
+ * 落地正式 data-source.ts 时需同样设置"，但截至本任务接手时本文件仍未补充
+ * `task/` 模块五个实体——导致 `AppDataSource.initialize()`（`migration:run`/
+ * `migration:generate` CLI 唯一入口）在任何全新数据库上都会因
+ * `AvailabilityOverride#sourceTask` 的 `Task` 元数据缺失而报错
+ * "Entity metadata for AvailabilityOverride#sourceTask was not found"，
+ * 使 migration CLI 自 T11 合并后即处于不可用状态。本次补齐 `TaskType`/
+ * `Task`/`TaskAssignment`/`TaskStateLog`/`TaskChecklistItem` 五个实体后，
+ * 已在本地一次性 postgres:15 容器（`t05-verify-pg`）上重新验证
+ * `migration:run` 可从空库正常跑通全部既有迁移。
+ */
 export const AppDataSource = new DataSource({
   type: "postgres",
   url: process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL,
@@ -43,6 +63,11 @@ export const AppDataSource = new DataSource({
     AvailabilityOverride,
     InviteCode,
     InviteCodeUsageRecord,
+    TaskType,
+    Task,
+    TaskAssignment,
+    TaskStateLog,
+    TaskChecklistItem,
   ],
   migrations: [__dirname + "/migrations/*.{ts,js}"],
   migrationsTableName: "typeorm_migrations",
