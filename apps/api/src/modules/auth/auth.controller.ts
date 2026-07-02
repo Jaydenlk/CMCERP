@@ -1,5 +1,14 @@
 // `auth/` 模块 HTTP 路由 — 《接口》§2.1 全部 7 个端点，路径与文档一一对应
 // （全局前缀 `/api/v1` 由 main.ts 统一加，见《接口》§1.1，本控制器不感知）。
+//
+// `@VisibilityScope` 标注（T04 补充，非 T03 原有范围）：《数据模型》§16
+// 总原则要求"任何新增 API 端点必须显式声明本表的可见性范围枚举，未声明的
+// 端点在 PJR 阶段判定为不合格"，`privacy/` 模块的启动期扫描器
+// （`VisibilityScopeScannerService`）会对全部 Controller 的 HTTP 路由方法
+// 强制校验这条，缺失即阻止应用启动。本控制器 7 个端点在 T03 落地时早于
+// `privacy/` 模块（T04）产出，此处按《接口》§2.1 表格"权限"列逐条补齐标注
+// （`PUBLIC`/`SELF`，与文档一一对应），纯元数据标注，不改变任何既有业务
+// 逻辑/路由/参数/守卫组合，不影响 `auth.spec.ts` 既有断言。
 import {
   Body,
   Controller,
@@ -21,6 +30,7 @@ import { FeishuCallbackQueryDto } from "./dto/feishu-callback-query.dto";
 import { ValidateInviteCodeDto } from "./dto/validate-invite-code.dto";
 import { RegisterInviteCodeDto } from "./dto/register-invite-code.dto";
 import { LoginDto } from "./dto/login.dto";
+import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorator";
 
 /**
  * 只声明本控制器实际用到的字段（`user`，由 `JwtAuthGuard`/`JwtStrategy`
@@ -39,28 +49,33 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Get("feishu/authorize-url")
+  @VisibilityScope("PUBLIC")
   getAuthorizeUrl(@Query() query: AuthorizeUrlQueryDto) {
     return this.authService.buildFeishuAuthorizeUrl(query.redirect);
   }
 
   @Get("feishu/callback")
+  @VisibilityScope("PUBLIC")
   feishuCallback(@Query() query: FeishuCallbackQueryDto) {
     return this.authService.handleFeishuCallback(query.code, query.state);
   }
 
   @Post("invite-code/validate")
   @HttpCode(HttpStatus.OK)
+  @VisibilityScope("PUBLIC")
   validateInviteCode(@Body() dto: ValidateInviteCodeDto) {
     return this.authService.validateInviteCode(dto.codeValue);
   }
 
   @Post("invite-code/register")
+  @VisibilityScope("PUBLIC")
   register(@Body() dto: RegisterInviteCodeDto) {
     return this.authService.registerWithInviteCode(dto);
   }
 
   @Post("login")
   @HttpCode(HttpStatus.OK)
+  @VisibilityScope("PUBLIC")
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto.identifier, dto.password);
   }
@@ -68,12 +83,14 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Post("logout")
   @HttpCode(HttpStatus.OK)
+  @VisibilityScope("SELF")
   logout(@Req() req: AuthenticatedRequest) {
     return this.authService.logout(req.user);
   }
 
   @UseGuards(JwtAuthGuard)
   @Get("me")
+  @VisibilityScope("SELF")
   me(@Req() req: AuthenticatedRequest) {
     return this.authService.me(req.user.memberId);
   }
