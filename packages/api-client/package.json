@@ -9,6 +9,10 @@
     "lint": "eslint .",
     "build": "tsc -p tsconfig.json"
   },
+  "dependencies": {
+    "@mediahub/dto": "workspace:*",
+    "openapi-fetch": "0.17.0"
+  },
   "devDependencies": {
     "@mediahub/config": "workspace:*",
     "@types/node": "26.1.0",

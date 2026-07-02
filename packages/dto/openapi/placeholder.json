@@ -1,0 +1,8 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "MediaHub API（占位 Schema，等待 apps/api 产出真实 OpenAPI 描述）",
+    "version": "0.0.1"
+  },
+  "paths": {}
+}
