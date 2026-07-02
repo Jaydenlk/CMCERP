@@ -1,0 +1,78 @@
+# docker-compose.yml — 本地/开发环境编排骨架
+# 对应《技术架构》§6.2 服务拓扑；结构骨架，暂不要求可真实启动全部服务。
+# 生产环境编排见 docker-compose.prod.yml（含 reverse-proxy 统一对外暴露）。
+
+services:
+  postgres:
+    image: postgres:15
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mediahub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mediahub}
+      POSTGRES_DB: ${POSTGRES_DB:-mediahub}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    ports:
+      - "6379:6379"
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      - postgres
+      - redis
+    ports:
+      - "3000:3000"
+
+  admin-console:
+    build:
+      context: .
+      dockerfile: apps/admin-console/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      - api
+    ports:
+      - "3001:3000"
+
+  mobile-portal:
+    build:
+      context: .
+      dockerfile: apps/mobile-portal/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      - api
+    ports:
+      - "3002:3000"
+
+  landing:
+    build:
+      context: .
+      dockerfile: apps/landing/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      - api
+    ports:
+      - "3003:3000"
+
+volumes:
+  postgres-data:
+  redis-data:

@@ -1,0 +1,19 @@
+{
+  "name": "@mediahub/dto",
+  "version": "0.0.1",
+  "private": true,
+  "description": "前后端共享 DTO/类型（从 apps/api 的 OpenAPI 描述生成，骨架阶段暂为空导出）。",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "lint": "eslint .",
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@mediahub/config": "workspace:*",
+    "@types/node": "26.1.0",
+    "typescript": "6.0.3",
+    "eslint": "10.6.0",
+    "typescript-eslint": "8.62.1"
+  }
+}

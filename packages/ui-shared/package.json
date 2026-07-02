@@ -1,0 +1,19 @@
+{
+  "name": "@mediahub/ui-shared",
+  "version": "0.0.1",
+  "private": true,
+  "description": "两端共享的原子组件（按钮基础样式、图标、主题 token），骨架阶段暂为空导出。",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "lint": "eslint .",
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@mediahub/config": "workspace:*",
+    "@types/node": "26.1.0",
+    "typescript": "6.0.3",
+    "eslint": "10.6.0",
+    "typescript-eslint": "8.62.1"
+  }
+}

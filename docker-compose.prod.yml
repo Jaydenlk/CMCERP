@@ -1,0 +1,96 @@
+# docker-compose.prod.yml — 生产环境编排骨架
+# 对应《技术架构》§6.2 服务拓扑（结构示意）：postgres/redis/api/admin-console/mobile-portal/landing/reverse-proxy。
+# reverse-proxy 为唯一对外暴露端口 80/443 的服务，其余服务仅在内部网络可达。
+
+services:
+  postgres:
+    image: postgres:15
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    expose:
+      - "5432"
+
+  redis:
+    image: redis:7
+    restart: always
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    expose:
+      - "6379"
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: always
+    env_file:
+      - .env
+    depends_on:
+      - postgres
+      - redis
+    expose:
+      - "3000"
+
+  admin-console:
+    build:
+      context: .
+      dockerfile: apps/admin-console/Dockerfile
+    restart: always
+    env_file:
+      - .env
+    depends_on:
+      - api
+    expose:
+      - "3000"
+
+  mobile-portal:
+    build:
+      context: .
+      dockerfile: apps/mobile-portal/Dockerfile
+    restart: always
+    env_file:
+      - .env
+    depends_on:
+      - api
+    expose:
+      - "3000"
+
+  landing:
+    build:
+      context: .
+      dockerfile: apps/landing/Dockerfile
+    restart: always
+    env_file:
+      - .env
+    depends_on:
+      - api
+    expose:
+      - "3000"
+
+  reverse-proxy:
+    image: caddy:2
+    restart: always
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - api
+      - admin-console
+      - mobile-portal
+      - landing
+    ports:
+      - "80:80"
+      - "443:443"
+
+volumes:
+  postgres-data:
+  redis-data:
+  caddy-data:
+  caddy-config:
