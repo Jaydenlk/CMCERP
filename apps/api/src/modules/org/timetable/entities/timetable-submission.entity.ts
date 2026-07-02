@@ -56,9 +56,22 @@ export class TimetableSubmission {
   })
   submitChannel!: TimetableSubmitChannel;
 
-  /** 转发截图或代填的操作人，可不同于 `memberId` */
-  @Column({ type: "uuid" })
-  submittedByMemberId!: string;
+  /**
+   * 转发截图或代填的操作人，可不同于 `memberId`。
+   *
+   * T02 审计转办（org 域归 T05 负责，见任务交付报告"转办必办"一节）：补
+   * FK → `members(id)`，`ON DELETE SET NULL`——操作人离队不应连坐删除本条
+   * 课表提交记录（课表数据本身仍归属 `memberId`，与"谁代为提交的"这条溯源
+   * 信息可分离）。为支持 `SET NULL`，列本身必须允许为空，因此由原先的
+   * 必填收紧改为可空；应用层"创建时必须传入操作人"的校验职责归课表模块
+   * 服务层（数据库层放宽不代表业务层放宽）。
+   */
+  @Column({ type: "uuid", nullable: true })
+  submittedByMemberId!: string | null;
+
+  @ManyToOne(() => Member, { onDelete: "SET NULL", nullable: true })
+  @JoinColumn({ name: "submittedByMemberId" })
+  submittedByMember!: Member | null;
 
   /** `submitChannel='bot_ocr'` 时必填 */
   @Column({ type: "text", array: true, nullable: true })
@@ -79,9 +92,19 @@ export class TimetableSubmission {
   })
   confirmStatus!: TimetableConfirmStatus;
 
-  /** `confirmStatus='confirmed'` 时必填 */
+  /**
+   * `confirmStatus='confirmed'` 时必填。
+   *
+   * T02 审计转办同批次：补 FK → `members(id)`，`ON DELETE SET NULL`，理由与
+   * `submittedByMemberId` 一致（操作人离队不应连坐删除本条课表提交记录）；
+   * 本列此前已是 `nullable: true`，无需放宽，仅补充关系声明。
+   */
   @Column({ type: "uuid", nullable: true })
   confirmedByMemberId!: string | null;
+
+  @ManyToOne(() => Member, { onDelete: "SET NULL", nullable: true })
+  @JoinColumn({ name: "confirmedByMemberId" })
+  confirmedByMember!: Member | null;
 
   @Column({ type: "timestamptz", nullable: true })
   confirmedAt!: Date | null;

@@ -15,6 +15,7 @@ import {
 import { MemberSkill } from "./member-skill.entity";
 import { RoleAssignment } from "./role-assignment.entity";
 import { ImAccountBinding } from "./im-account-binding.entity";
+import { TimetableSlot } from "../timetable/entities/timetable-slot.entity";
 
 /** 部门，仅两值（trap-8：不得混用 `Project.department` 的三值集合） */
 export type MemberDepartment = "photo" | "video";
@@ -120,6 +121,15 @@ export class Member {
 
   @OneToMany(() => ImAccountBinding, (binding) => binding.member)
   imAccountBindings!: ImAccountBinding[];
+
+  /**
+   * T02 审计转办（org 域归 T05 负责，见任务交付报告"转办必办"一节）：补充
+   * `TimetableSlot` 反向导航属性，与既有 `skills`/`roleAssignments`/
+   * `imAccountBindings` 三个反向属性风格一致（《数据模型》§2.1"关系"列
+   * 明确列出"一对多 TimetableSlot（拥有者）"，此前实体代码遗漏这一条）。
+   */
+  @OneToMany(() => TimetableSlot, (slot) => slot.member)
+  timetableSlots!: TimetableSlot[];
 
   @CreateDateColumn({ type: "timestamptz" })
   createdAt!: Date;

@@ -50,9 +50,22 @@ export class RoleAssignment {
   @Column({ type: "uuid", nullable: true })
   scopeProjectId!: string | null;
 
-  /** 部长可指定任意成员（含干事）担任器材管理员，PRD §3.2；仅存操作人引用 */
-  @Column({ type: "uuid" })
-  assignedByMemberId!: string;
+  /**
+   * 部长可指定任意成员（含干事）担任器材管理员，PRD §3.2。
+   *
+   * T02 审计转办（org 域归 T05 负责，见任务交付报告"转办必办"一节）：补
+   * FK → `members(id)`，`ON DELETE SET NULL`——操作人（指定人）离队不应
+   * 连坐删除本条角色任命记录（该记录本身仍是当前生效的角色任命事实，与
+   * "谁指定的"这条溯源信息可分离）。为支持 `SET NULL`，列本身必须允许为
+   * 空，因此由原先的必填收紧改为可空；应用层"创建时必须传入操作人"的
+   * 校验职责归 `org.service.ts`（数据库层放宽不代表业务层放宽）。
+   */
+  @Column({ type: "uuid", nullable: true })
+  assignedByMemberId!: string | null;
+
+  @ManyToOne(() => Member, { onDelete: "SET NULL", nullable: true })
+  @JoinColumn({ name: "assignedByMemberId" })
+  assignedByMember!: Member | null;
 
   @Column({ type: "timestamptz" })
   startedAt!: Date;
