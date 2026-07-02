@@ -1,0 +1,15 @@
+{
+  "id": "greeting-basic",
+  "description": "最基础的问候场景，供 replay.provider.ts 单元测试与录制格式示例使用（手工构造，非真实模型输出，今晚无真实 GLM_API_KEY，见 README.md）",
+  "request": {
+    "messages": [
+      { "role": "user", "content": "你好，请介绍一下你自己" }
+    ],
+    "options": {}
+  },
+  "response": {
+    "content": "你好，我是媒体中心 ERP 系统的智能助手，可以帮你处理任务派发、课表确认、设备借还等事务。",
+    "model": "glm-5.1",
+    "usage": { "promptTokens": 12, "completionTokens": 28 }
+  }
+}
