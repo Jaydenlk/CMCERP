@@ -1,0 +1,280 @@
+// `Task`（任务，核心实体）— 《数据模型》§4.2（PRD §4.2.2/§4.2.7）。
+//
+// trap-1 提示（《任务卡》§0.3）：`status` 字段同名出现在十余个实体上但各自状态机
+// 独立；本实体 `status` 的唯一状态机守卫在 `../task-state-machine.ts`，禁止在
+// 其余业务代码任意位置直写本枚举值绕过 `transition()`。
+// trap-7 提示：本实体 `priority` 字段取值含 `high`，与 `BotActionLog.riskLevel`
+// （仅 `low`/`high`）语义完全不同，两者互不导入、互不复用。
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from "typeorm";
+import { Member } from "../../org/entities/member.entity";
+import { TaskType } from "./task-type.entity";
+
+/**
+ * `Task.status` 状态机取值集合 — 严格对齐《数据模型》§4.2.1 状态图原文，
+ * 禁止执行期改写/优化命名。守卫方法见 `../task-state-machine.ts`。
+ *
+ * 主线：pending_dispatch → dispatched_pending_accept → accepted_in_progress
+ *       → pending_review → completed → archived
+ * 异常态（可从对应活跃态迁入）：rejected / reassigned / timed_out / cancelled
+ * 返工态（仅从 pending_review 迁入，回到 pending_review 结束）：reworking
+ */
+export type TaskStatus =
+  | "pending_dispatch"
+  | "dispatched_pending_accept"
+  | "accepted_in_progress"
+  | "pending_review"
+  | "completed"
+  | "archived"
+  | "rejected"
+  | "reassigned"
+  | "timed_out"
+  | "cancelled"
+  | "reworking";
+
+/** 进度条阶段 — 与 `status` 状态机字段相互独立维护，禁止联动（PRD §4.2.7）。 */
+export type TaskProgressStage =
+  | "pre_communication"
+  | "shooting"
+  | "rough_cut"
+  | "fine_cut"
+  | "delivery";
+
+export type TaskPriority = "urgent" | "high" | "medium" | "low";
+
+export type TaskSourceChannel =
+  | "wechat_forward"
+  | "staff_self_created"
+  | "bot_dialogue"
+  | "web_manual"
+  | "feishu_form";
+
+/**
+ * `requiredSkillTags`（ENUM-N，多选）取值集合，与 `MemberSkill.skillTag`
+ * （`../../org/entities/member-skill.entity.ts`）同一 17 项技能标签字面量，
+ * 用于 PRD §4.2.4"技能匹配"推荐算法比对。此处**有意不复用** org 模块的
+ * pg 枚举类型（`member_skill_tag_enum`），而是在 task 模块内声明独立同值枚举
+ * `task_required_skill_tag_enum`：《数据模型》§4.2 未显式声明两者共享同一
+ * DB 级类型，为避免 task 迁移与 org 迁移产生跨模块 pg 类型耦合（任一方修改
+ * 该字典都会牵连另一模块的迁移历史），保持两个模块的 schema 独立可演进；
+ * 值集合一致性由测试/评审人工核对维护（见交付报告"关键决定"一节）。
+ */
+export type TaskRequiredSkillTag =
+  | "人像"
+  | "活动跟拍"
+  | "纪实"
+  | "风光"
+  | "产品"
+  | "证件合影"
+  | "采访"
+  | "延时"
+  | "航拍"
+  | "Vlog"
+  | "直播导播"
+  | "修图"
+  | "调色"
+  | "剪辑"
+  | "字幕"
+  | "动效包装"
+  | "音频";
+
+@Entity("tasks")
+@Index("idx_tasks_status_deadline", ["status", "deliverableDeadline"])
+@Index("idx_tasks_project_status", ["projectId", "status"])
+@Index("idx_tasks_created_by", ["createdByMemberId"])
+export class Task {
+  @PrimaryGeneratedColumn("uuid")
+  id!: string;
+
+  /** AUTO-NO：服务端生成的业务编号（生成逻辑属任务创建服务层职责，非本任务范围）。 */
+  @Index("idx_tasks_task_no", { unique: true })
+  @Column({ type: "varchar", length: 50, unique: true })
+  taskNo!: string;
+
+  @Column({ type: "varchar", length: 200 })
+  title!: string;
+
+  @Column({ type: "text", nullable: true })
+  description!: string | null;
+
+  @Column({ type: "uuid" })
+  taskTypeId!: string;
+
+  @ManyToOne(() => TaskType, { onDelete: "RESTRICT" })
+  @JoinColumn({ name: "taskTypeId" })
+  taskType!: TaskType;
+
+  /**
+   * `Project` 实体属于 T19（项目域）范围，尚未落地，本任务暂以裸 `uuid` 列
+   * 落地（挂靠专项小组时选填改必填的业务规则由 T19/服务层负责），待 T19
+   * 落地 `Project` 实体后由该任务补充 `@ManyToOne` 关系（与 T02 对
+   * `AvailabilityOverride.sourceTaskId` 的处理先例一致）。
+   */
+  @Column({ type: "uuid", nullable: true })
+  projectId!: string | null;
+
+  @Column({ type: "timestamptz" })
+  shootStartAt!: Date;
+
+  @Column({ type: "varchar", length: 200 })
+  shootLocation!: string;
+
+  @Column({ type: "varchar", length: 100 })
+  deliverableType!: string;
+
+  @Column({ type: "int", nullable: true })
+  deliverableCount!: number | null;
+
+  @Column({ type: "varchar", length: 100, nullable: true })
+  deliverableFormat!: string | null;
+
+  @Column({ type: "timestamptz" })
+  deliverableDeadline!: Date;
+
+  @Column({ type: "varchar", length: 200, nullable: true })
+  deliverableUsage!: string | null;
+
+  @Column({
+    type: "enum",
+    enum: ["urgent", "high", "medium", "low"],
+    enumName: "task_priority_enum",
+  })
+  priority!: TaskPriority;
+
+  @Column({ type: "int", default: 1 })
+  requiredHeadcount!: number;
+
+  @Column({
+    type: "enum",
+    enum: [
+      "人像",
+      "活动跟拍",
+      "纪实",
+      "风光",
+      "产品",
+      "证件合影",
+      "采访",
+      "延时",
+      "航拍",
+      "Vlog",
+      "直播导播",
+      "修图",
+      "调色",
+      "剪辑",
+      "字幕",
+      "动效包装",
+      "音频",
+    ],
+    enumName: "task_required_skill_tag_enum",
+    array: true,
+    nullable: true,
+  })
+  requiredSkillTags!: TaskRequiredSkillTag[] | null;
+
+  /**
+   * `Equipment` 实体属于 T18（equipment 域）范围，尚未落地。文档要求
+   * "多对多"关联，但目标表不存在时无法建立真实关联表/FK，暂以裸 `uuid[]`
+   * 数组列落地（与 `MemberSkill.equipmentProficiencyTags` 对开放式多值列的
+   * 处理手法一致），待 T18 落地 `Equipment` 实体后由该任务补充关联表。
+   */
+  @Column({ type: "uuid", array: true, nullable: true })
+  requiredEquipmentIds!: string[] | null;
+
+  @Column({ type: "varchar", length: 200, nullable: true })
+  requesterContact!: string | null;
+
+  /** `taskType.requiresOriginalVideoUrl=true` 时必填（业务层校验职责）。 */
+  @Column({ type: "varchar", length: 500, nullable: true })
+  originalVideoUrl!: string | null;
+
+  @Column({ type: "varchar", length: 500, nullable: true })
+  cloudDriveLink!: string | null;
+
+  @Column({
+    type: "enum",
+    enum: [
+      "wechat_forward",
+      "staff_self_created",
+      "bot_dialogue",
+      "web_manual",
+      "feishu_form",
+    ],
+    enumName: "task_source_channel_enum",
+  })
+  sourceChannel!: TaskSourceChannel;
+
+  @Column({ type: "uuid" })
+  createdByMemberId!: string;
+
+  @ManyToOne(() => Member, { onDelete: "RESTRICT" })
+  @JoinColumn({ name: "createdByMemberId" })
+  createdByMember!: Member;
+
+  /** 唯一状态写入入口：`../task-state-machine.ts` 的 `transition()`。 */
+  @Column({
+    type: "enum",
+    enum: [
+      "pending_dispatch",
+      "dispatched_pending_accept",
+      "accepted_in_progress",
+      "pending_review",
+      "completed",
+      "archived",
+      "rejected",
+      "reassigned",
+      "timed_out",
+      "cancelled",
+      "reworking",
+    ],
+    enumName: "task_status_enum",
+    default: "pending_dispatch",
+  })
+  status!: TaskStatus;
+
+  /** 进度条阶段，独立于 `status` 维护，禁止联动（PRD §4.2.7）。 */
+  @Column({
+    type: "enum",
+    enum: ["pre_communication", "shooting", "rough_cut", "fine_cut", "delivery"],
+    enumName: "task_progress_stage_enum",
+    default: "pre_communication",
+  })
+  progressStage!: TaskProgressStage;
+
+  /** 每次进入返工态自增，由 `transition()` 维护，不得在其余业务代码直写。 */
+  @Column({ type: "int", default: 0 })
+  reworkCount!: number;
+
+  /**
+   * 仅当前处于返工态时必填，指向触发返工的 `ApprovalRecord`（返工来源标记，
+   * PRD §4.2.7）。`ApprovalRecord` 属于 T13 范围，尚未落地，暂以裸 `uuid` 列
+   * 落地，待 T13 落地后补充 `@ManyToOne` 关系。不变量校验见
+   * `../task-state-machine.ts` 的 `assertTaskReworkInvariant()`。
+   */
+  @Column({ type: "uuid", nullable: true })
+  currentReworkSourceApprovalId!: string | null;
+
+  /** 返工时由审核人指定是否顺延截止时间（PRD §4.2.7），默认 `false`。 */
+  @Column({ type: "boolean", default: false })
+  deadlineExtendedOnRework!: boolean;
+
+  /** `sourceChannel='staff_self_created'` 时为 `true`（业务层校验职责）。 */
+  @Column({ type: "boolean", default: false })
+  requiresApprovalToPublish!: boolean;
+
+  @Column({ type: "timestamptz", nullable: true })
+  retentionArchivedAt!: Date | null;
+
+  @CreateDateColumn({ type: "timestamptz" })
+  createdAt!: Date;
+
+  @UpdateDateColumn({ type: "timestamptz" })
+  updatedAt!: Date;
+}

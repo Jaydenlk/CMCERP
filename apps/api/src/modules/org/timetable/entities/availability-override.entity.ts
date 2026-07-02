@@ -11,6 +11,7 @@ import {
   UpdateDateColumn,
 } from "typeorm";
 import { Member } from "../../entities/member.entity";
+import { Task } from "../../../task/entities/task.entity";
 
 export type AvailabilityOverrideType =
   | "leave"
@@ -46,11 +47,20 @@ export class AvailabilityOverride {
 
   /**
    * `overrideType='task_occupied'` 时必填，由系统自动写入（非人工录入）。
-   * `Task` 实体属于 T11 范围，尚未建立，本任务暂以裸 `uuid` 列落地，
-   * 待 T11 落地 `Task` 实体后由该任务补充 `@ManyToOne` 关系。
+   * T11 补充：`Task` 实体已在 `../../../task/entities/task.entity.ts` 落地，
+   * 本列补充 `@ManyToOne` 关系与 FK（见
+   * `apps/api/src/migrations/<T11 迁移>.ts` 的 `ALTER TABLE
+   * "availability_overrides" ADD CONSTRAINT ... FOREIGN KEY ("sourceTaskId")
+   * REFERENCES "tasks"("id")`，`ON DELETE SET NULL`：任务被删除时仅解除关联，
+   * 不级联删除课表叠加记录，因为该记录仍描述"某时段成员不可用"这一事实，
+   * 不因任务本身消失而失真）。
    */
   @Column({ type: "uuid", nullable: true })
   sourceTaskId!: string | null;
+
+  @ManyToOne(() => Task, { onDelete: "SET NULL", nullable: true })
+  @JoinColumn({ name: "sourceTaskId" })
+  sourceTask!: Task | null;
 
   @Column({ type: "varchar", length: 200, nullable: true })
   note!: string | null;
