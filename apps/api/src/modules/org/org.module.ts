@@ -1,23 +1,22 @@
-// `org/` 模块装配 — 与 `auth/`/`privacy/` 同样的接入约定（见
-// `../auth/auth.module.ts`/`../privacy/privacy.module.ts` 头部注释）：本任务
-// **刻意未**把 `OrgModule` 注册进 `apps/api/src/app.module.ts`。
+// `org/` 模块装配。
 //
-// 原因：`OrgService`/`VisibilityGuard` 都需要 `TypeOrmModule.forFeature([...])`
-// 真实注入 `Member`/`MemberSkill`/`RoleAssignment`/`Task`/`TaskAssignment`
-// 五张表的 Repository，而 `app.module.ts` 目前仍只有 `LlmModule`/
-// `ImGatewayModule`（均无持久化依赖），没有 `TypeOrmModule.forRoot()`。若
-// 直接把本模块塞进 `AppModule`，会让 `health.spec.ts` 那条"整个 AppModule
-// 离线可装配、不需要真实 Postgres/Redis"的基线 e2e 测试在无 docker-compose
-// 场景下连接失败，与 T03/T04 保留 `AuthModule`/`PrivacyModule` 不接入的理由
-// 完全一致。`app.module.ts`/`package.json` 改动最小化也是《任务卡》worktree
-// 纪律的显式要求（多个并行任务同时在跑，路由/依赖注入组合的最终收口留给
-// leader 合并阶段处理）。
+// TASM 任务更新：本模块此前"刻意未接入 `app.module.ts`"（详见 T05 交付
+// 报告），原因是当时 `app.module.ts` 没有 `TypeOrmModule.forRoot()` 真实
+// 数据库连接，直接接入会让 `health.spec.ts`"整个 `AppModule` 可离线装配"
+// 的基线 e2e 测试在无 docker-compose 场景下连接失败。TASM 任务把接入方式
+// 从"人工决定是否 import"改为"运行时环境探测"：`apps/api/src/app.module.ts`
+// 仅当 `DATABASE_URL`/`REDIS_URL` 均存在时才 import 本模块（连同
+// `TypeOrmModule.forRootAsync`/`ScheduleModule.forRoot`/`AuthModule`/
+// `PrivacyModule`），二者缺一则退回最小装配（不含本模块），`health.spec.ts`
+// 运行环境天然不设置这两个变量，故基线不受影响，具体设计说明见
+// `../../app.module.ts` 头部注释。
 //
 // `OrgModule` 本文件内是完整、可独立编译的产物；`org.spec.ts` 用
 // `Test.createTestingModule({ controllers, providers })` 直接装配
 // `OrgController`/`OrgService`/`VisibilityGuard` 及各 Fake repository（同
 // `auth.spec.ts`/`privacy.spec.ts` 既有模式，见
-// `test-support/fake-org-db.ts`），同样不需要真实 DB/Redis。
+// `test-support/fake-org-db.ts`），不受本次装配方式变化影响，同样不需要
+// 真实 DB/Redis。
 import { Module } from "@nestjs/common";
 import { DiscoveryModule } from "@nestjs/core";
 import { TypeOrmModule } from "@nestjs/typeorm";

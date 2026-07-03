@@ -10,15 +10,19 @@
 // `privacyService.recordAuditLog()` 收敛进同一个事务回调，任一步失败整体
 // 回滚，不会出现"数据已清但审计没写成"的中间态。
 //
-// 触发方式（沿用《架构》§7 `DAILY_DIGEST_CRON_HOUR` 同类机制的实现模式，
-// 见《任务卡》T04 step 6）：本任务只交付 `execute()` 这个可独立单测的核心
-// 方法，不接入 `@nestjs/schedule`（该依赖当前不在 `apps/api/package.json`
-// 中，引入需要额外的锁文件/网络解析成本，且 `PrivacyModule` 本身按约定
-// 未接入 `app.module.ts`，接入调度框架此刻没有实际调用场景）；真正"每天
-// 某个小时自动跑一次"的接线，留给把 `PrivacyModule` 正式接入
-// `app.module.ts` 的集成任务，届时用 `@Cron(CronExpression...)` 或读取
-// 一个新登记的 `.env` 小时配置项调用 `execute()` 即可，不需要改动本文件的
-// 核心逻辑。
+// 触发方式（TASM 任务接线，`PrivacyModule` 正式接入 `app.module.ts` 时补齐，
+// 见 `docs/00-总纲.md` T04 行"转办→TASM"备注第②条）：新增 `handleCron()`
+// 方法，仅用 `@Cron(CronExpression.EVERY_DAY_AT_3AM)` 转调既有 `execute()`，
+// 不改动 `execute()` 本身任何逻辑/签名，既有 `privacy.spec.ts`/
+// `privacy-guard.spec.ts` 两处测试直接 `providers: [RetentionCleanupCron]`
+// 装配（未引入 `ScheduleModule`）时，`@Cron` 仅是一段元数据标注，未被
+// `ScheduleModule` 的 `ScheduleExplorer`（`onApplicationBootstrap` 阶段
+// 扫描）读取即不产生任何调度副作用，不影响既有测试。固定选用每天凌晨 3 点
+// （`CronExpression.EVERY_DAY_AT_3AM`），未新增 `.env` 配置项——《架构》§7
+// 未登记本 cron 专属的小时配置变量，本文件头部注释本就明确"用
+// `@Cron(CronExpression...)` 或读取一个新登记的 `.env` 小时配置项……二选一
+// 即可"，为避免无凭据擅自新增未登记环境变量（`docs/00-总纲.md` D12"禁止
+// 代码中出现本表未登记的环境变量名"），选择前者。
 //
 // 已知范围限制（交付报告"关键决定"一节）：《数据模型》§18"时效性数据"一行
 // 同时列出 `TimetableSlot`/`TimetableSubmission`（本文件已实现真实清理）与
@@ -28,6 +32,7 @@
 // 该类别的清理动作（没有实体可清理），待 `ConversationMessage` 落地的任务
 // 补充对应清理分支，不需要改动本文件已有逻辑与测试。
 import { Injectable } from "@nestjs/common";
+import { Cron, CronExpression } from "@nestjs/schedule";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { Member } from "../org/entities/member.entity";
@@ -76,6 +81,19 @@ export class RetentionCleanupCron {
     private readonly retentionConfigRepo: Repository<DataRetentionConfig>,
     private readonly privacyService: PrivacyService,
   ) {}
+
+  /**
+   * `@nestjs/schedule` 接线入口 — 仅在 `ScheduleModule` 被装配（真实
+   * `AppModule` 持久化技术栈已就绪时，见 `../../app.module.ts`）且其
+   * `ScheduleExplorer` 完成 `onApplicationBootstrap` 扫描后才会被真正调度；
+   * 未装配 `ScheduleModule` 的既有单测（`privacy.spec.ts`/
+   * `privacy-guard.spec.ts`）中，本方法上的 `@Cron` 元数据不会被读取，不产生
+   * 任何副作用，`execute()` 本体逻辑/签名不变。
+   */
+  @Cron(CronExpression.EVERY_DAY_AT_3AM)
+  async handleCron(): Promise<void> {
+    await this.execute();
+  }
 
   async execute(now: Date = new Date()): Promise<RetentionCleanupSummary> {
     const summary: RetentionCleanupSummary = {

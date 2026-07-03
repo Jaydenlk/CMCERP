@@ -1,0 +1,58 @@
+// 应用运行期（`app.module.ts` 的 `TypeOrmModule`）与 migration CLI
+// （`data-source.ts`）共用的实体全集 — 单一事实源。
+//
+// 背景（TASM 任务侦察阶段发现的装配缺陷，见交付报告"暴露并修复的装配缺陷
+// 清单"）：`data-source.ts` 曾在 T05 前发生过"漏登记 task/ 模块五个实体"的
+// 历史事故（见该文件头部注释）。本任务把 `PrivacyModule`/`AuthModule`/
+// `OrgModule` 接入 `AppModule` 时，最初尝试用 `TypeOrmModule.forRootAsync({
+// autoLoadEntities: true })`（仅自动收集各模块 `TypeOrmModule.forFeature()`
+// 注册过的实体）——本地真实联调复现同一类问题：`org.module.ts` 的
+// `forFeature` 注册了 `Task` 但未注册 `Task.taskType` 关系指向的 `TaskType`，
+// 启动期抛出 "Entity metadata for Task#taskType was not found"。
+// `Member` 实体又有 `skills`/`roleAssignments`/`imAccountBindings`/
+// `timetableSlots` 四个反向 `@OneToMany`，任何装配 `Member` 的模块都隐式要求
+// `MemberSkill`/`RoleAssignment`/`ImAccountBinding`/`TimetableSlot` 一并加载，
+// 但没有任何单一业务模块的 `forFeature` 覆盖这四者的并集——`autoLoadEntities`
+// 这种"由各模块各自登记、运行期自动拼接"的隐式约定，在多模块并行开发场景下
+// 天然脆弱（依赖"每个模块都记得登记自己关系链上的全部实体"，任一模块遗漏
+// 即启动期报错）。
+//
+// 改为本文件显式维护的全量清单，供 `data-source.ts`（migration CLI）与
+// `app.module.ts`（运行期 `TypeOrmModule.forRootAsync`）共同引用同一份定义，
+// 从根本上消除"迁移侧知道但运行期不知道"或反过来的清单分叉；新增实体只需
+// 在本文件补一行，两处消费方自动同步，不依赖开发者记得同步维护两份清单。
+import { Member } from "./modules/org/entities/member.entity";
+import { MemberSkill } from "./modules/org/entities/member-skill.entity";
+import { RoleAssignment } from "./modules/org/entities/role-assignment.entity";
+import { ImAccountBinding } from "./modules/org/entities/im-account-binding.entity";
+import { TimetableSlot } from "./modules/org/timetable/entities/timetable-slot.entity";
+import { TimetableSubmission } from "./modules/org/timetable/entities/timetable-submission.entity";
+import { AvailabilityOverride } from "./modules/org/timetable/entities/availability-override.entity";
+import { InviteCode } from "./modules/auth/entities/invite-code.entity";
+import { InviteCodeUsageRecord } from "./modules/auth/entities/invite-code-usage-record.entity";
+import { TaskType } from "./modules/task/entities/task-type.entity";
+import { Task } from "./modules/task/entities/task.entity";
+import { TaskAssignment } from "./modules/task/entities/task-assignment.entity";
+import { TaskStateLog } from "./modules/task/entities/task-state-log.entity";
+import { TaskChecklistItem } from "./modules/task/entities/task-checklist-item.entity";
+import { AuditLog } from "./modules/privacy/entities/audit-log.entity";
+import { DataRetentionConfig } from "./modules/privacy/entities/data-retention-config.entity";
+
+export const ALL_ENTITIES = [
+  Member,
+  MemberSkill,
+  RoleAssignment,
+  ImAccountBinding,
+  TimetableSlot,
+  TimetableSubmission,
+  AvailabilityOverride,
+  InviteCode,
+  InviteCodeUsageRecord,
+  TaskType,
+  Task,
+  TaskAssignment,
+  TaskStateLog,
+  TaskChecklistItem,
+  AuditLog,
+  DataRetentionConfig,
+] as const;

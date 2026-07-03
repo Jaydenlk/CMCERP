@@ -12,25 +12,13 @@
 // 容器环境由 docker-compose `env_file` 直接注入 `process.env`，两种来源
 // 二选一，本文件不关心加载方式，只读最终的 `process.env.DATABASE_URL`。
 //
-// 实体清单：显式逐个 import（不用 glob），避免 `ts-node` 在 CLI 场景下对
-// glob 动态 require 的兼容性风险（本仓库 `tsconfig.json` 使用
-// `module: NodeNext`，glob-load 在该模式下并非所有 ts-node 版本都可靠）。
+// 实体清单：TASM 任务起改为从 `./entities.ts` 引入共享全量清单，不再在本
+// 文件单独维护（原因见该文件头部注释）——避免本文件与运行期
+// `app.module.ts` 的 `TypeOrmModule` 各自维护一份实体清单产生分叉（此前已
+// 发生过一次"漏登记 task/ 模块五个实体"的同类事故，见下方注释）。
 import "reflect-metadata";
 import { DataSource } from "typeorm";
-import { Member } from "./modules/org/entities/member.entity";
-import { MemberSkill } from "./modules/org/entities/member-skill.entity";
-import { RoleAssignment } from "./modules/org/entities/role-assignment.entity";
-import { ImAccountBinding } from "./modules/org/entities/im-account-binding.entity";
-import { TimetableSlot } from "./modules/org/timetable/entities/timetable-slot.entity";
-import { TimetableSubmission } from "./modules/org/timetable/entities/timetable-submission.entity";
-import { AvailabilityOverride } from "./modules/org/timetable/entities/availability-override.entity";
-import { InviteCode } from "./modules/auth/entities/invite-code.entity";
-import { InviteCodeUsageRecord } from "./modules/auth/entities/invite-code-usage-record.entity";
-import { TaskType } from "./modules/task/entities/task-type.entity";
-import { Task } from "./modules/task/entities/task.entity";
-import { TaskAssignment } from "./modules/task/entities/task-assignment.entity";
-import { TaskStateLog } from "./modules/task/entities/task-state-log.entity";
-import { TaskChecklistItem } from "./modules/task/entities/task-checklist-item.entity";
+import { ALL_ENTITIES } from "./entities";
 
 const DEFAULT_DATABASE_URL =
   "postgresql://mediahub:mediahub@localhost:5432/mediahub";
@@ -49,26 +37,18 @@ const DEFAULT_DATABASE_URL =
  * `Task`/`TaskAssignment`/`TaskStateLog`/`TaskChecklistItem` 五个实体后，
  * 已在本地一次性 postgres:15 容器（`t05-verify-pg`）上重新验证
  * `migration:run` 可从空库正常跑通全部既有迁移。
+ *
+ * TASM 追加（`privacy/` 两实体接线）：`ALL_ENTITIES`（`./entities.ts`）在
+ * T05 的 14 个实体基础上追加 `AuditLog`/`DataRetentionConfig`，供本
+ * `migration:generate` 场景与新增迁移
+ * `apps/api/src/migrations/<TASM 迁移>.ts` 使用；两表建表 DDL 已在本地
+ * docker-compose `postgres:15`（临时端口映射，见交付报告"真实启动证据链"）
+ * 上真实验证 `up()`/`down()`。
  */
 export const AppDataSource = new DataSource({
   type: "postgres",
   url: process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL,
-  entities: [
-    Member,
-    MemberSkill,
-    RoleAssignment,
-    ImAccountBinding,
-    TimetableSlot,
-    TimetableSubmission,
-    AvailabilityOverride,
-    InviteCode,
-    InviteCodeUsageRecord,
-    TaskType,
-    Task,
-    TaskAssignment,
-    TaskStateLog,
-    TaskChecklistItem,
-  ],
+  entities: [...ALL_ENTITIES],
   migrations: [__dirname + "/migrations/*.{ts,js}"],
   migrationsTableName: "typeorm_migrations",
   synchronize: false, // 判据：全部 schema 变更必须走 migration，禁止依赖自动同步（《行为纪律》§7）
