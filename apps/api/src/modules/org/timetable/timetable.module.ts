@@ -23,13 +23,23 @@ import { Member } from "../entities/member.entity";
 import { RoleAssignment } from "../entities/role-assignment.entity";
 import { TimetableSlot } from "./entities/timetable-slot.entity";
 import { TimetableSubmission } from "./entities/timetable-submission.entity";
+// T19 回填：`TimetableService` 现注入真实 `ProjectMember` 仓储供
+// `isMemberInProjectLeaderGroup()` 联表查询使用（见 `timetable.service.ts`
+// 文件头注释第3条）。
+import { ProjectMember } from "../../project/entities/project-member.entity";
 import { TimetableController } from "./timetable.controller";
 import { TimetableService } from "./timetable.service";
 
 @Module({
   imports: [
     DiscoveryModule,
-    TypeOrmModule.forFeature([Member, RoleAssignment, TimetableSlot, TimetableSubmission]),
+    TypeOrmModule.forFeature([
+      Member,
+      RoleAssignment,
+      TimetableSlot,
+      TimetableSubmission,
+      ProjectMember,
+    ]),
   ],
   controllers: [TimetableController],
   providers: [TimetableService],

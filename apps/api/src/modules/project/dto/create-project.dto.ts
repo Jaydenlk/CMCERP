@@ -1,0 +1,26 @@
+// `POST /projects` body — 《接口》§3.4 行1，字段对齐《数据模型》§6.1 `Project`。
+// 服务端管理字段（`id`/`status`/`wrapupReportKnowledgeItemId`）不出现在本
+// DTO——`status` 由服务层写死初值 `'active'`（《数据模型》§6.1 约束列），
+// `wrapupReportKnowledgeItemId` 只在结项时由 `POST /projects/:id/close` 写入。
+import { IsDateString, IsIn, IsOptional, IsString } from "class-validator";
+import type { ProjectDepartment } from "../entities/project.entity";
+
+const DEPARTMENTS: ProjectDepartment[] = ["photo", "video", "joint"];
+
+export class CreateProjectDto {
+  @IsString()
+  name!: string;
+
+  @IsOptional()
+  @IsString()
+  goal?: string;
+
+  @IsIn(DEPARTMENTS)
+  department!: ProjectDepartment;
+
+  @IsDateString()
+  startAt!: string;
+
+  @IsDateString()
+  endAt!: string;
+}

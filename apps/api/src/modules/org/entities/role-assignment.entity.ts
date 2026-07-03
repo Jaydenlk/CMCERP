@@ -14,6 +14,7 @@ import {
   UpdateDateColumn,
 } from "typeorm";
 import { Member } from "./member.entity";
+import { Project } from "../../project/entities/project.entity";
 
 export type RoleAssignmentType =
   | "project_leader"
@@ -43,12 +44,32 @@ export class RoleAssignment {
   roleType!: RoleAssignmentType;
 
   /**
-   * `roleType='project_leader'` 时必填，其余为空。`Project` 实体属于 T19
-   * 范围，尚未建立，本任务暂以裸 `uuid` 列落地，不声明 TypeORM 关系对象；
-   * 待 T19 落地 `Project` 实体后由该任务补充 `@ManyToOne` 关系。
+   * `roleType='project_leader'` 时必填，其余为空。
+   *
+   * T19 回填（硬性回填义务之一，见交付报告"回填"一节）：`Project` 实体已
+   * 落地，本次改动补齐 FK → `projects(id)`，`ON DELETE RESTRICT`——本条记录
+   * 的"角色任命事实"本身就是围绕某个具体项目展开的（"谁在什么时间被任命为
+   * 该项目的组长"），与 `assignedByMemberId`（操作人/溯源信息，可与事实本体
+   * 分离，故 `SET NULL`）性质不同：`scopeProjectId` 是该记录不可分离的
+   * 主体属性之一，`SET NULL` 会让"`roleType='project_leader'` 时必填"这一
+   * 约束在数据库层被悄悄破坏成一条无主项目的悬空记录。选择 `RESTRICT`
+   * （而非 `CASCADE` 抹掉任命历史）而非"清空后仍保留行"的原因：`Project`
+   * 依业务规则通过 §6.1.1 `active→closed→archived` 状态机流转，不存在
+   * "正常业务流程会物理删除项目行"的场景（与 `Member` 永不硬删除、
+   * `Task.taskTypeId`/`createdByMemberId` 两个 `RESTRICT` 外键同一处理精神），
+   * `RESTRICT` 只在"真的有人尝试物理删除一个仍有历史任命记录关联的项目"这
+   * 一异常操作路径上生效，不影响正常的结项/归档流程（后者走 `status` 字段
+   * 迁移，不触碰这条 FK）。
    */
   @Column({ type: "uuid", nullable: true })
   scopeProjectId!: string | null;
+
+  @ManyToOne(() => Project, (project) => project.roleAssignments, {
+    onDelete: "RESTRICT",
+    nullable: true,
+  })
+  @JoinColumn({ name: "scopeProjectId" })
+  scopeProject!: Project | null;
 
   /**
    * 部长可指定任意成员（含干事）担任器材管理员，PRD §3.2。
