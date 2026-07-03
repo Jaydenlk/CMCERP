@@ -1,0 +1,411 @@
+// `timetable.spec.ts` — 《任务卡》T06 验证命令/step5，覆盖《接口》§3.1.1
+// 表格全部 4 个课表端点的"正常/异常测试要点"。与 T02 的
+// `timetable-state-machine.spec.ts` 分工：T02 测实体状态机本身（危险区
+// 锚定命令 `--testPathPattern="modules/org/timetable/timetable-state-machine\.spec\.ts$"`），
+// 本文件测 REST 层行为（本任务锚定命令
+// `--testPathPattern="modules/org/timetable/timetable\.spec\.ts$"`）。
+//
+// 用例与表格行号对应关系见每个 `it()` 标题前缀 `[3.1.1-N]`：
+//   [3.1.1-1] POST /org/timetable/submissions
+//   [3.1.1-2] PATCH /org/timetable/submissions/:id/confirm
+//   [3.1.1-3] PATCH /org/timetable/submissions/:id/flag-incorrect
+//   [3.1.1-4] GET /org/timetable/slots
+import "reflect-metadata";
+import { randomUUID } from "node:crypto";
+import { INestApplication } from "@nestjs/common";
+import { JwtModule, JwtService } from "@nestjs/jwt";
+import { PassportModule } from "@nestjs/passport";
+import { Test } from "@nestjs/testing";
+import { getRepositoryToken } from "@nestjs/typeorm";
+import RedisMock from "ioredis-mock";
+import request from "supertest";
+
+import { TimetableController } from "./timetable.controller";
+import { TimetableService } from "./timetable.service";
+import { Member } from "../entities/member.entity";
+import { RoleAssignment } from "../entities/role-assignment.entity";
+import { TimetableSlot } from "./entities/timetable-slot.entity";
+import { TimetableSubmission } from "./entities/timetable-submission.entity";
+import {
+  FakeMemberRepo,
+  FakeRoleAssignmentRepo,
+  FakeTimetableDb,
+  FakeTimetableSlotRepo,
+  FakeTimetableSubmissionRepo,
+} from "./test-support/fake-timetable-db";
+
+import { VisibilityGuard } from "../../privacy/guards/visibility.guard";
+import { JwtStrategy } from "../../auth/strategies/jwt.strategy";
+import { TokenBlacklistService } from "../../auth/token-blacklist.service";
+import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../../auth/auth.constants";
+
+const TEST_JWT_SECRET = "timetable-spec-test-secret-not-for-production-32c";
+
+interface TestHarness {
+  app: INestApplication;
+  db: FakeTimetableDb;
+  jwtService: JwtService;
+}
+
+async function buildTestHarness(): Promise<TestHarness> {
+  const db = new FakeTimetableDb();
+  const redis = new RedisMock();
+
+  const memberRepo = new FakeMemberRepo(db);
+  const roleAssignmentRepo = new FakeRoleAssignmentRepo(db);
+
+  const moduleRef = await Test.createTestingModule({
+    imports: [
+      PassportModule,
+      JwtModule.register({ secret: TEST_JWT_SECRET, signOptions: { expiresIn: "1h" } }),
+    ],
+    controllers: [TimetableController],
+    providers: [
+      TimetableService,
+      VisibilityGuard,
+      JwtStrategy,
+      TokenBlacklistService,
+      { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
+      { provide: REDIS_CLIENT, useValue: redis },
+      // Member/RoleAssignment 复用同一对实例，供 `TimetableService` 与
+      // `VisibilityGuard` 两处 `@InjectRepository` 共享同一份数据。
+      { provide: getRepositoryToken(Member), useValue: memberRepo },
+      { provide: getRepositoryToken(RoleAssignment), useValue: roleAssignmentRepo },
+      { provide: getRepositoryToken(TimetableSubmission), useValue: new FakeTimetableSubmissionRepo(db) },
+      { provide: getRepositoryToken(TimetableSlot), useValue: new FakeTimetableSlotRepo(db) },
+    ],
+  }).compile();
+
+  const app = moduleRef.createNestApplication();
+  await app.init();
+  const jwtService = moduleRef.get(JwtService);
+  return { app, db, jwtService };
+}
+
+async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
+  return jwtService.signAsync({ sub: memberId }, { jwtid: randomUUID() });
+}
+
+function makeMember(overrides: Partial<Member> = {}): Member {
+  const id = overrides.id ?? randomUUID();
+  return {
+    id,
+    name: "测试成员",
+    studentId: `S-${id.slice(0, 8)}`,
+    grade: "2024",
+    major: null,
+    phone: `138${id.replace(/-/g, "").slice(0, 8)}`,
+    email: null,
+    department: "photo",
+    baseRole: "staff",
+    status: "active",
+    authProvider: "invite_code",
+    passwordHash: null,
+    departedAt: null,
+    retentionArchivedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as Member;
+}
+
+function makeRoleAssignment(overrides: Partial<RoleAssignment> = {}): RoleAssignment {
+  return {
+    id: randomUUID(),
+    memberId: overrides.memberId ?? randomUUID(),
+    roleType: "project_leader",
+    scopeProjectId: randomUUID(),
+    assignedByMemberId: randomUUID(),
+    startedAt: new Date(),
+    endedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as RoleAssignment;
+}
+
+function makeSubmission(overrides: Partial<TimetableSubmission> = {}): TimetableSubmission {
+  return {
+    id: randomUUID(),
+    memberId: overrides.memberId ?? randomUUID(),
+    submitChannel: "bot_ocr",
+    submittedByMemberId: overrides.memberId ?? randomUUID(),
+    rawImageAttachment: ["https://example.test/timetable.png"],
+    ocrRawResult: null,
+    confirmStatus: "pending_confirmation",
+    confirmedByMemberId: null,
+    confirmedAt: null,
+    correctionNote: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as TimetableSubmission;
+}
+
+function makeSlot(overrides: Partial<TimetableSlot> = {}): TimetableSlot {
+  return {
+    id: randomUUID(),
+    memberId: overrides.memberId ?? randomUUID(),
+    submissionId: overrides.submissionId ?? randomUUID(),
+    weekday: "mon",
+    startHour: 8,
+    endHour: 10,
+    busyType: "class",
+    label: "高等数学",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as TimetableSlot;
+}
+
+describe("org/timetable 模块（《接口》§3.1.1 全部 4 端点）", () => {
+  let harness: TestHarness;
+
+  afterEach(async () => {
+    if (harness) {
+      await harness.app.close();
+    }
+  });
+
+  // =====================================================================
+  // [3.1.1-1] POST /org/timetable/submissions
+  // =====================================================================
+  describe("POST /org/timetable/submissions", () => {
+    it("[正常] 本人转发截图（bot_ocr）提交课表成功，生成 confirmStatus='pending_confirmation'", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          memberId: self.id,
+          submitChannel: "bot_ocr",
+          rawImageAttachment: ["https://example.test/a.png"],
+          slots: [{ weekday: "mon", startHour: 8, endHour: 10, busyType: "class", label: "高数" }],
+        })
+        .expect(201);
+
+      expect(res.body.submission.memberId).toBe(self.id);
+      expect(res.body.submission.confirmStatus).toBe("pending_confirmation");
+      expect(res.body.submission.submittedByMemberId).toBe(self.id);
+      expect(res.body.slots).toHaveLength(1);
+      expect(res.body.slots[0].unconfirmed).toBe(true);
+      expect(harness.db.submissions).toHaveLength(1);
+    });
+
+    it("[正常] 部长（DH+）为任意成员代填课表成功", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const target = makeMember({ baseRole: "staff" });
+      harness.db.members.push(deptHead, target);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ memberId: target.id, submitChannel: "dept_head_fill" })
+        .expect(201);
+
+      expect(res.body.submission.memberId).toBe(target.id);
+      expect(res.body.submission.submittedByMemberId).toBe(deptHead.id);
+      expect(res.body.submission.confirmStatus).toBe("pending_confirmation");
+    });
+
+    it("[异常] 项目组长尝试代填非本组成员 → 403 FORBIDDEN_VISIBILITY（`ProjectMember` 未建成前安全默认拒绝，[待T19补充]）", async () => {
+      harness = await buildTestHarness();
+      const projectLeader = makeMember({ baseRole: "staff" });
+      const target = makeMember({ baseRole: "staff" });
+      harness.db.members.push(projectLeader, target);
+      harness.db.roleAssignments.push(
+        makeRoleAssignment({ memberId: projectLeader.id, roleType: "project_leader" }),
+      );
+
+      const token = await issueToken(harness.jwtService, projectLeader.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ memberId: target.id, submitChannel: "project_leader_fill" });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("FORBIDDEN_VISIBILITY");
+      expect(harness.db.submissions).toHaveLength(0);
+    });
+
+    it("[异常] 项目组长角色已卸任后仍尝试代填 → 403 FORBIDDEN_VISIBILITY", async () => {
+      harness = await buildTestHarness();
+      const formerLeader = makeMember({ baseRole: "staff" });
+      const target = makeMember({ baseRole: "staff" });
+      harness.db.members.push(formerLeader, target);
+      harness.db.roleAssignments.push(
+        makeRoleAssignment({
+          memberId: formerLeader.id,
+          roleType: "project_leader",
+          endedAt: new Date(),
+        }),
+      );
+
+      const token = await issueToken(harness.jwtService, formerLeader.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ memberId: target.id, submitChannel: "project_leader_fill" });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("FORBIDDEN_VISIBILITY");
+    });
+  });
+
+  // =====================================================================
+  // [3.1.1-2] PATCH /org/timetable/submissions/:id/confirm
+  // =====================================================================
+  describe("PATCH /org/timetable/submissions/:id/confirm", () => {
+    it("[正常] 本人确认后 confirmStatus='confirmed'，写入 confirmedByMemberId/confirmedAt", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+      const submission = makeSubmission({ memberId: self.id });
+      harness.db.submissions.push(submission);
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/org/timetable/submissions/${submission.id}/confirm`)
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      expect(res.body.submission.confirmStatus).toBe("confirmed");
+      expect(res.body.submission.confirmedByMemberId).toBe(self.id);
+      expect(res.body.submission.confirmedAt).not.toBeNull();
+    });
+
+    it("[异常] 部长尝试代替本人确认 → 403 FORBIDDEN_ROLE（确认动作严格限定本人，区别于代填动作）", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const owner = makeMember({ baseRole: "staff" });
+      harness.db.members.push(deptHead, owner);
+      const submission = makeSubmission({ memberId: owner.id });
+      harness.db.submissions.push(submission);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/org/timetable/submissions/${submission.id}/confirm`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("FORBIDDEN_ROLE");
+      const stored = harness.db.submissions.find((s) => s.id === submission.id);
+      expect(stored?.confirmStatus).toBe("pending_confirmation"); // 拒绝后状态不得被改动
+    });
+  });
+
+  // =====================================================================
+  // [3.1.1-3] PATCH /org/timetable/submissions/:id/flag-incorrect
+  // =====================================================================
+  describe("PATCH /org/timetable/submissions/:id/flag-incorrect", () => {
+    it("[正常] 本人标记有误后状态转 flagged_incorrect", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+      const submission = makeSubmission({ memberId: self.id });
+      harness.db.submissions.push(submission);
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/org/timetable/submissions/${submission.id}/flag-incorrect`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ correctionNote: "周三第三节其实没课" })
+        .expect(200);
+
+      expect(res.body.submission.confirmStatus).toBe("flagged_incorrect");
+      expect(res.body.submission.correctionNote).toBe("周三第三节其实没课");
+    });
+
+    it("[异常] 已是 confirmed 终态后再标记有误 → 409 STATE_TRANSITION_ILLEGAL", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+      const submission = makeSubmission({
+        memberId: self.id,
+        confirmStatus: "confirmed",
+        confirmedByMemberId: self.id,
+        confirmedAt: new Date(),
+      });
+      harness.db.submissions.push(submission);
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/org/timetable/submissions/${submission.id}/flag-incorrect`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("STATE_TRANSITION_ILLEGAL");
+      expect(res.body.error.message).toContain("已经确认过了");
+      const stored = harness.db.submissions.find((s) => s.id === submission.id);
+      expect(stored?.confirmStatus).toBe("confirmed"); // 拒绝后状态不得被改动
+    });
+  });
+
+  // =====================================================================
+  // [3.1.1-4] GET /org/timetable/slots
+  // =====================================================================
+  describe("GET /org/timetable/slots", () => {
+    it("[正常] 返回结果每条携带 unconfirmed 标注（pending_confirmation→true，confirmed→false）", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+
+      const pendingSubmission = makeSubmission({ memberId: self.id });
+      const confirmedSubmission = makeSubmission({
+        memberId: self.id,
+        confirmStatus: "confirmed",
+        confirmedByMemberId: self.id,
+        confirmedAt: new Date(),
+      });
+      harness.db.submissions.push(pendingSubmission, confirmedSubmission);
+      harness.db.slots.push(
+        makeSlot({ memberId: self.id, submissionId: pendingSubmission.id, weekday: "mon" }),
+        makeSlot({ memberId: self.id, submissionId: confirmedSubmission.id, weekday: "tue" }),
+      );
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/org/timetable/slots")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      expect(res.body.data).toHaveLength(2);
+      const mondaySlot = res.body.data.find((s: { weekday: string }) => s.weekday === "mon");
+      const tuesdaySlot = res.body.data.find((s: { weekday: string }) => s.weekday === "tue");
+      expect(mondaySlot.unconfirmed).toBe(true);
+      expect(tuesdaySlot.unconfirmed).toBe(false);
+    });
+
+    it("[异常] flagged_incorrect 来源仍标 unconfirmed:true，不得被当作已确认数据静默使用", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+      const flaggedSubmission = makeSubmission({
+        memberId: self.id,
+        confirmStatus: "flagged_incorrect",
+        correctionNote: "周五下午其实有课",
+      });
+      harness.db.submissions.push(flaggedSubmission);
+      harness.db.slots.push(
+        makeSlot({ memberId: self.id, submissionId: flaggedSubmission.id, weekday: "fri" }),
+      );
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/org/timetable/slots")
+        .set("Authorization", `Bearer ${token}`)
+        .query({ weekday: "fri" })
+        .expect(200);
+
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].unconfirmed).toBe(true);
+    });
+  });
+});

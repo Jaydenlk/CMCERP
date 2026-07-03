@@ -1,0 +1,336 @@
+// `org/timetable/` 模块核心业务逻辑 — 《接口》§3.1.1 全部 4 个端点。
+//
+// 危险区核对（《架构》§5 `org/timetable/` 一行 + 《任务卡》T06 禁止触碰清单，
+// 逐条对应实现位置）：
+// 1. trap-2/trap-3："确认"语义本任务只实现课表确认这一处——`confirmSubmission()`
+//    是本文件唯一改写 `TimetableSubmission.confirmStatus` 为 `confirmed` 的
+//    入口，且全程只调用 T02 交付的 `assertTimetableConfirmStatusTransition()`
+//    做状态迁移校验，不在本文件另写平行的状态判断逻辑，不与 Bot 工具
+//    `confirm_timetable`（《接口》§4.8）、任务邀请响应
+//    `POST /tasks/assignments/:id/respond` 共享同一 service 方法名。
+// 2. `unconfirmed` 标注判据：`listSlots()` 对每一条返回记录都调用
+//    `isTimetableSubmissionUnconfirmed()`（T02 交付）计算 `unconfirmed`
+//    字段，无论 `confirmStatus` 取何值都显式携带该字段，不存在"某分支
+//    遗漏标注"的可能（该判据在《任务卡》T06 明文标为 blocking 项）。
+// 3. 项目组长代填校验：`createSubmission()` 对 `+PL` 场景调用
+//    `isMemberInProjectLeaderGroup()`（`./project-leader-delegate.util.ts`，
+//    含 `[待T19补充]` 标记），该函数当前保守恒返回 `false`，不因
+//    `Project`/`ProjectMember` 未就绪而放宽本文件里"是否允许代填"这一判断
+//    本身的框架结构。
+import { Injectable } from "@nestjs/common";
+import { InjectRepository } from "@nestjs/typeorm";
+import { FindOptionsWhere, IsNull, Repository } from "typeorm";
+import { Member } from "../entities/member.entity";
+import { RoleAssignment } from "../entities/role-assignment.entity";
+import { computeRoleCodes, RoleCode } from "../../auth/role-code.util";
+import {
+  TimetableSlot,
+  TimetableBusyType,
+  Weekday,
+} from "./entities/timetable-slot.entity";
+import {
+  TimetableConfirmStatus,
+  TimetableSubmission,
+} from "./entities/timetable-submission.entity";
+import {
+  assertTimetableConfirmStatusTransition,
+  IllegalTimetableConfirmStatusTransitionError,
+  isTimetableSubmissionUnconfirmed,
+} from "./timetable-confirm-status.state-machine";
+import { isMemberInProjectLeaderGroup } from "./project-leader-delegate.util";
+import {
+  forbiddenRole,
+  forbiddenVisibility,
+  notFound,
+  stateTransitionIllegal,
+  validationFailed,
+} from "./timetable-http-error.util";
+import { CreateTimetableSubmissionDto } from "./dto/create-timetable-submission.dto";
+import { FlagTimetableIncorrectDto } from "./dto/flag-timetable-incorrect.dto";
+import { ListTimetableSlotsQueryDto } from "./dto/list-timetable-slots-query.dto";
+
+export interface TimetableSubmissionView {
+  id: string;
+  memberId: string;
+  submitChannel: TimetableSubmission["submitChannel"];
+  submittedByMemberId: string | null;
+  confirmStatus: TimetableConfirmStatus;
+  confirmedByMemberId: string | null;
+  confirmedAt: Date | null;
+  correctionNote: string | null;
+}
+
+export interface TimetableSlotView {
+  id: string;
+  memberId: string;
+  submissionId: string;
+  weekday: Weekday;
+  startHour: number;
+  endHour: number;
+  busyType: TimetableBusyType;
+  label: string | null;
+  /**
+   * 《数据模型》§3.2.1 判据（机械可判定）：任何 `confirmStatus != 'confirmed'`
+   * 的 `TimetableSubmission` 关联的 `TimetableSlot`，在查询结果中必须携带
+   * `unconfirmed: true`，不得被静默当作已确认数据使用。
+   */
+  unconfirmed: boolean;
+}
+
+function toSubmissionView(row: TimetableSubmission): TimetableSubmissionView {
+  return {
+    id: row.id,
+    memberId: row.memberId,
+    submitChannel: row.submitChannel,
+    submittedByMemberId: row.submittedByMemberId,
+    confirmStatus: row.confirmStatus,
+    confirmedByMemberId: row.confirmedByMemberId,
+    confirmedAt: row.confirmedAt,
+    correctionNote: row.correctionNote,
+  };
+}
+
+@Injectable()
+export class TimetableService {
+  constructor(
+    @InjectRepository(Member)
+    private readonly memberRepo: Repository<Member>,
+    @InjectRepository(RoleAssignment)
+    private readonly roleAssignmentRepo: Repository<RoleAssignment>,
+    @InjectRepository(TimetableSubmission)
+    private readonly submissionRepo: Repository<TimetableSubmission>,
+    @InjectRepository(TimetableSlot)
+    private readonly slotRepo: Repository<TimetableSlot>,
+  ) {}
+
+  // ---------------------------------------------------------------------
+  // POST /org/timetable/submissions
+  // ---------------------------------------------------------------------
+
+  async createSubmission(
+    callerId: string,
+    dto: CreateTimetableSubmissionDto,
+  ): Promise<{ submission: TimetableSubmissionView; slots: TimetableSlotView[] }> {
+    if (dto.submitChannel === "bot_ocr" && !dto.rawImageAttachment?.length) {
+      throw validationFailed("发张课表截图给 Bot 才能识别");
+    }
+    for (const slot of dto.slots ?? []) {
+      if (slot.endHour <= slot.startHour) {
+        throw validationFailed("下课时间得比上课时间晚");
+      }
+    }
+
+    const isSelf = dto.memberId === callerId;
+    if (!isSelf) {
+      await this.assertCanActOnBehalfOf(
+        callerId,
+        dto.memberId,
+        "这个人不在你带的组里，没法帮 TA 填",
+      );
+    }
+
+    const target = await this.memberRepo.findOneBy({ id: dto.memberId });
+    if (!target) {
+      throw notFound("没找到这个人，检查一下是不是选错了");
+    }
+
+    const submission = this.submissionRepo.create({
+      memberId: dto.memberId,
+      submitChannel: dto.submitChannel,
+      submittedByMemberId: callerId,
+      rawImageAttachment: dto.rawImageAttachment ?? null,
+      ocrRawResult: null,
+      confirmStatus: "pending_confirmation",
+      confirmedByMemberId: null,
+      confirmedAt: null,
+      correctionNote: null,
+    });
+    const savedSubmission = await this.submissionRepo.save(submission);
+
+    const slots: TimetableSlotView[] = [];
+    for (const slotDto of dto.slots ?? []) {
+      const slot = this.slotRepo.create({
+        memberId: dto.memberId,
+        submissionId: savedSubmission.id,
+        weekday: slotDto.weekday,
+        startHour: slotDto.startHour,
+        endHour: slotDto.endHour,
+        busyType: slotDto.busyType,
+        label: slotDto.label ?? null,
+      });
+      const savedSlot = await this.slotRepo.save(slot);
+      slots.push({
+        id: savedSlot.id,
+        memberId: savedSlot.memberId,
+        submissionId: savedSlot.submissionId,
+        weekday: savedSlot.weekday,
+        startHour: savedSlot.startHour,
+        endHour: savedSlot.endHour,
+        busyType: savedSlot.busyType,
+        label: savedSlot.label,
+        unconfirmed: isTimetableSubmissionUnconfirmed(savedSubmission.confirmStatus),
+      });
+    }
+
+    return { submission: toSubmissionView(savedSubmission), slots };
+  }
+
+  // ---------------------------------------------------------------------
+  // PATCH /org/timetable/submissions/:id/confirm（`SELF` 唯一，见 trap-3）
+  // ---------------------------------------------------------------------
+
+  async confirmSubmission(
+    callerId: string,
+    submissionId: string,
+  ): Promise<{ submission: TimetableSubmissionView }> {
+    const submission = await this.submissionRepo.findOneBy({ id: submissionId });
+    if (!submission) {
+      throw notFound("没找到这条记录，可能已经被删掉了");
+    }
+    if (submission.memberId !== callerId) {
+      throw forbiddenRole("只有本人能确认自己的课表");
+    }
+
+    try {
+      assertTimetableConfirmStatusTransition(submission.confirmStatus, "confirmed");
+    } catch (err) {
+      if (err instanceof IllegalTimetableConfirmStatusTransitionError) {
+        throw stateTransitionIllegal("这条课表现在的状态不能直接确认，刷新看看最新情况");
+      }
+      throw err;
+    }
+
+    submission.confirmStatus = "confirmed";
+    submission.confirmedByMemberId = callerId;
+    submission.confirmedAt = new Date();
+    const saved = await this.submissionRepo.save(submission);
+    return { submission: toSubmissionView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // PATCH /org/timetable/submissions/:id/flag-incorrect（`SELF` 唯一）
+  // ---------------------------------------------------------------------
+
+  async flagSubmissionIncorrect(
+    callerId: string,
+    submissionId: string,
+    dto: FlagTimetableIncorrectDto,
+  ): Promise<{ submission: TimetableSubmissionView }> {
+    const submission = await this.submissionRepo.findOneBy({ id: submissionId });
+    if (!submission) {
+      throw notFound("没找到这条记录，可能已经被删掉了");
+    }
+    if (submission.memberId !== callerId) {
+      throw forbiddenRole("只有本人能标记自己的课表有误");
+    }
+
+    try {
+      assertTimetableConfirmStatusTransition(submission.confirmStatus, "flagged_incorrect");
+    } catch (err) {
+      if (err instanceof IllegalTimetableConfirmStatusTransitionError) {
+        throw stateTransitionIllegal(
+          "这条课表已经确认过了，如需修改联系部长重新代填",
+        );
+      }
+      throw err;
+    }
+
+    submission.confirmStatus = "flagged_incorrect";
+    submission.correctionNote = dto.correctionNote ?? null;
+    const saved = await this.submissionRepo.save(submission);
+    // 触发通知代填人（dept_head_fill/project_leader_fill/admin_fill 对应
+    // 提交人）—— `notification/` 模块（T34+）尚未落地，通知触达职责不在本
+    // 任务范围内（本任务仅负责状态机与 REST 层行为，见《任务卡》T06 交付物
+    // 边界），此处不伪造发送逻辑。
+    return { submission: toSubmissionView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // GET /org/timetable/slots（`SELF`|`DH+`|`+PL`(本组)）
+  // ---------------------------------------------------------------------
+
+  async listSlots(
+    callerId: string,
+    query: ListTimetableSlotsQueryDto,
+  ): Promise<{ data: TimetableSlotView[] }> {
+    const targetMemberId = query.memberId ?? callerId;
+    if (targetMemberId !== callerId) {
+      await this.assertCanActOnBehalfOf(callerId, targetMemberId);
+    }
+
+    const where: FindOptionsWhere<TimetableSlot> = { memberId: targetMemberId };
+    if (query.weekday) where.weekday = query.weekday;
+    if (query.startHour !== undefined) where.startHour = query.startHour;
+    if (query.endHour !== undefined) where.endHour = query.endHour;
+
+    const slots = await this.slotRepo.find({ where });
+    const data: TimetableSlotView[] = [];
+    for (const slot of slots) {
+      // 判据核心：无论 `confirmStatus` 取何值，本分支都显式计算并携带
+      // `unconfirmed` 字段——不存在"跳过标注直接返回"的代码路径。
+      const submission = await this.submissionRepo.findOneBy({ id: slot.submissionId });
+      const confirmStatus: TimetableConfirmStatus =
+        submission?.confirmStatus ?? "pending_confirmation";
+      data.push({
+        id: slot.id,
+        memberId: slot.memberId,
+        submissionId: slot.submissionId,
+        weekday: slot.weekday,
+        startHour: slot.startHour,
+        endHour: slot.endHour,
+        busyType: slot.busyType,
+        label: slot.label,
+        unconfirmed: isTimetableSubmissionUnconfirmed(confirmStatus),
+      });
+    }
+    return { data };
+  }
+
+  // ---------------------------------------------------------------------
+  // 内部工具
+  // ---------------------------------------------------------------------
+
+  private async getCallerContext(
+    memberId: string,
+  ): Promise<{ roleCodes: RoleCode[]; roleAssignments: RoleAssignment[] }> {
+    const member = await this.memberRepo.findOneBy({ id: memberId });
+    if (!member) {
+      throw forbiddenVisibility();
+    }
+    const roleAssignments = await this.roleAssignmentRepo.find({
+      where: { memberId, endedAt: IsNull() },
+    });
+    const roleCodes = computeRoleCodes(member, roleAssignments);
+    return { roleCodes, roleAssignments };
+  }
+
+  private isDHPlus(roleCodes: RoleCode[]): boolean {
+    return roleCodes.includes("DH") || roleCodes.includes("IC");
+  }
+
+  /**
+   * 《接口》§3.1.1 行1/行4 权限列共用判据："`SELF`（本人）｜`DH+`｜`+PL`（限
+   * 本组成员，《数据模型》§2.3 判据）"——代填课表与查询他人课表共用同一条
+   * "是否有权对目标成员操作"规则，故合并为一个方法。调用处已保证
+   * `targetMemberId !== callerId`（否则走 `SELF` 分支，不进本方法）。
+   */
+  private async assertCanActOnBehalfOf(
+    callerId: string,
+    targetMemberId: string,
+    deniedMessage?: string,
+  ): Promise<void> {
+    const caller = await this.getCallerContext(callerId);
+    if (this.isDHPlus(caller.roleCodes)) return;
+
+    const activePL = caller.roleAssignments.find(
+      (r) => r.roleType === "project_leader" && r.endedAt === null,
+    );
+    if (
+      !activePL ||
+      !activePL.scopeProjectId ||
+      !isMemberInProjectLeaderGroup(activePL.scopeProjectId, targetMemberId)
+    ) {
+      throw forbiddenVisibility(deniedMessage);
+    }
+  }
+}
