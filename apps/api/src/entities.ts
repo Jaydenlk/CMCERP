@@ -37,6 +37,8 @@ import { TaskStateLog } from "./modules/task/entities/task-state-log.entity";
 import { TaskChecklistItem } from "./modules/task/entities/task-checklist-item.entity";
 import { AuditLog } from "./modules/privacy/entities/audit-log.entity";
 import { DataRetentionConfig } from "./modules/privacy/entities/data-retention-config.entity";
+import { HandoffPacket } from "./modules/handoff/entities/handoff-packet.entity";
+import { HoldingTraceRecord } from "./modules/handoff/entities/holding-trace-record.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -55,4 +57,6 @@ export const ALL_ENTITIES = [
   TaskChecklistItem,
   AuditLog,
   DataRetentionConfig,
+  HandoffPacket,
+  HoldingTraceRecord,
 ] as const;
