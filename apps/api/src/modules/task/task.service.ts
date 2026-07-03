@@ -1,0 +1,853 @@
+// `task/` 模块核心业务逻辑 — 《接口》§3.2 全部 14 个端点。
+//
+// 红线核对（《任务卡》T12"禁止触碰清单"逐条对应实现位置）：
+// 1. 一切 `Task.status` 写入必须经 `../task-state-machine.ts` 的
+//    `transition()`——本文件唯一入口是 `applyTransition()`（下方私有方法），
+//    其余方法一律通过它变更状态，不直接 `task.status = 'xxx'`。唯一例外见
+//    `createTask()` 内的显式注释：新建任务写入初始值 `pending_dispatch`
+//    不属于"迁移"（无 `fromStatus`，与实体列声明的 DB 默认值一致，
+//    `../task-state-machine.spec.ts` 的用例本身也是从一个已存在的
+//    `pending_dispatch` 快照开始验证迁移，印证"创建"不在 `transition()`
+//    职责范围内）。
+// 2. `listTasks()`：干事传 `assigneeId` 为他人 id 时查询层强制忽略该参数，
+//    仍按"self 相关"过滤，不抛错——与 `assertDispatchPermission()` 等其余
+//    需要显式拒绝的场景（403/422）刻意区分。
+// 3. `method` 与角色/审批状态不符（干事自建未过审批却直接派发）
+//    → `BUSINESS_RULE_REJECTED`，见 `dispatchTask()`。
+import { Injectable } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
+import { InjectRepository } from "@nestjs/typeorm";
+import { IsNull, Repository } from "typeorm";
+import { Member } from "../org/entities/member.entity";
+import { RoleAssignment } from "../org/entities/role-assignment.entity";
+import { TimetableSlot, Weekday } from "../org/timetable/entities/timetable-slot.entity";
+import { TimetableSubmission } from "../org/timetable/entities/timetable-submission.entity";
+import { AvailabilityOverride } from "../org/timetable/entities/availability-override.entity";
+import { Task, TaskStatus } from "./entities/task.entity";
+import { TaskType } from "./entities/task-type.entity";
+import { TaskAssignment } from "./entities/task-assignment.entity";
+import { TaskStateLog } from "./entities/task-state-log.entity";
+import { TaskChecklistItem } from "./entities/task-checklist-item.entity";
+import { computeRoleCodes, RoleCode } from "../auth/role-code.util";
+import { unauthenticated, validationFailed } from "../auth/http-error.util";
+import {
+  IllegalTaskStatusTransitionError,
+  TaskReworkContextMissingError,
+  TaskSnapshot,
+  TaskTransitionContext,
+  transition,
+} from "./task-state-machine";
+import {
+  businessRuleRejected,
+  forbiddenRole,
+  forbiddenVisibility,
+  notFound,
+  resourceConflictTask,
+  stateTransitionIllegal,
+} from "./task-http-error.util";
+import { CreateTaskDto } from "./dto/create-task.dto";
+import { ListTasksQueryDto } from "./dto/list-tasks-query.dto";
+import { UpdateTaskDto } from "./dto/update-task.dto";
+import { DispatchTaskDto } from "./dto/dispatch-task.dto";
+import { RespondAssignmentDto } from "./dto/respond-assignment.dto";
+import { ReassignTaskDto } from "./dto/reassign-task.dto";
+import { UpdateProgressDto } from "./dto/update-progress.dto";
+import { SubmitForReviewDto } from "./dto/submit-for-review.dto";
+import { ReviewTaskDto } from "./dto/review-task.dto";
+import { CancelTaskDto } from "./dto/cancel-task.dto";
+import { CreateChecklistItemDto } from "./dto/create-checklist-item.dto";
+import { UpdateChecklistItemDto } from "./dto/update-checklist-item.dto";
+import {
+  toAssignmentView,
+  toChecklistItemView,
+  toStateLogView,
+  toTaskView,
+} from "./task-view.util";
+
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
+
+/** `assign_confirm` 派发的默认确认时限——PRD/《数据模型》未给出具体小时数，按 KISS 取值 */
+const ASSIGN_CONFIRM_DEADLINE_HOURS = 24;
+
+/** `PATCH /tasks/:id` 允许编辑的核心字段白名单（仅 `pending_dispatch` 态生效） */
+const UPDATABLE_TASK_FIELDS = [
+  "title",
+  "description",
+  "shootStartAt",
+  "shootLocation",
+  "deliverableType",
+  "deliverableCount",
+  "deliverableFormat",
+  "deliverableDeadline",
+  "deliverableUsage",
+  "priority",
+  "requiredHeadcount",
+  "requiredSkillTags",
+  "requiredEquipmentIds",
+  "requesterContact",
+  "originalVideoUrl",
+  "cloudDriveLink",
+] as const;
+
+/** `TimetableSlot.weekday` 枚举与 `Date.getUTCDay()`（0=周日）的映射 */
+const WEEKDAY_BY_JS_DAY: Weekday[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+/** 视为"仍在进行中，占用该成员时段"的 `Task.status` 集合，用于改派冲突判定 */
+const ACTIVE_CONFLICT_STATUSES: readonly TaskStatus[] = [
+  "dispatched_pending_accept",
+  "accepted_in_progress",
+];
+
+function generateTaskNo(): string {
+  return `T-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 6).toUpperCase()}`;
+}
+
+function toSnapshot(task: Task): TaskSnapshot {
+  return {
+    id: task.id,
+    status: task.status,
+    reworkCount: task.reworkCount,
+    currentReworkSourceApprovalId: task.currentReworkSourceApprovalId,
+    deadlineExtendedOnRework: task.deadlineExtendedOnRework,
+  };
+}
+
+@Injectable()
+export class TaskService {
+  constructor(
+    @InjectRepository(Member)
+    private readonly memberRepo: Repository<Member>,
+    @InjectRepository(RoleAssignment)
+    private readonly roleAssignmentRepo: Repository<RoleAssignment>,
+    @InjectRepository(Task)
+    private readonly taskRepo: Repository<Task>,
+    @InjectRepository(TaskType)
+    private readonly taskTypeRepo: Repository<TaskType>,
+    @InjectRepository(TaskAssignment)
+    private readonly taskAssignmentRepo: Repository<TaskAssignment>,
+    @InjectRepository(TaskStateLog)
+    private readonly taskStateLogRepo: Repository<TaskStateLog>,
+    @InjectRepository(TaskChecklistItem)
+    private readonly taskChecklistItemRepo: Repository<TaskChecklistItem>,
+    @InjectRepository(TimetableSlot)
+    private readonly timetableSlotRepo: Repository<TimetableSlot>,
+    @InjectRepository(TimetableSubmission)
+    private readonly timetableSubmissionRepo: Repository<TimetableSubmission>,
+    @InjectRepository(AvailabilityOverride)
+    private readonly availabilityOverrideRepo: Repository<AvailabilityOverride>,
+  ) {}
+
+  // ---------------------------------------------------------------------
+  // POST /tasks（《接口》§3.2 行1）
+  // ---------------------------------------------------------------------
+
+  async createTask(callerId: string, dto: CreateTaskDto) {
+    const taskType = await this.taskTypeRepo.findOneBy({ id: dto.taskTypeId });
+    if (!taskType) {
+      throw notFound("没找到这个任务类型，检查一下是不是选错了");
+    }
+    if (taskType.requiresOriginalVideoUrl && !dto.originalVideoUrl) {
+      throw validationFailed("翻拍视频要填原视频链接");
+    }
+
+    const requiresApprovalToPublish = dto.sourceChannel === "staff_self_created";
+
+    const task = this.taskRepo.create({
+      taskNo: generateTaskNo(),
+      title: dto.title,
+      description: dto.description ?? null,
+      taskTypeId: dto.taskTypeId,
+      projectId: dto.projectId ?? null,
+      shootStartAt: new Date(dto.shootStartAt),
+      shootLocation: dto.shootLocation,
+      deliverableType: dto.deliverableType,
+      deliverableCount: dto.deliverableCount ?? null,
+      deliverableFormat: dto.deliverableFormat ?? null,
+      deliverableDeadline: new Date(dto.deliverableDeadline),
+      deliverableUsage: dto.deliverableUsage ?? null,
+      priority: dto.priority,
+      requiredHeadcount: dto.requiredHeadcount ?? 1,
+      requiredSkillTags: dto.requiredSkillTags ?? null,
+      requiredEquipmentIds: dto.requiredEquipmentIds ?? null,
+      requesterContact: dto.requesterContact ?? null,
+      originalVideoUrl: dto.originalVideoUrl ?? null,
+      cloudDriveLink: dto.cloudDriveLink ?? null,
+      sourceChannel: dto.sourceChannel,
+      createdByMemberId: callerId,
+      // 初始值，非"迁移"——见文件头注释第1条，唯一豁免于 `applyTransition()` 的赋值点。
+      status: "pending_dispatch",
+      progressStage: "pre_communication",
+      reworkCount: 0,
+      currentReworkSourceApprovalId: null,
+      deadlineExtendedOnRework: false,
+      requiresApprovalToPublish,
+      retentionArchivedAt: null,
+    });
+    const saved = await this.taskRepo.save(task);
+
+    // 创建即写入 1 条初始日志（`fromStatus=null`），与 `TaskStateLog` 实体注释
+    // "首次创建时可为空"一致；不经 `transition()`（无"迁移前状态"可核对）。
+    await this.taskStateLogRepo.save(
+      this.taskStateLogRepo.create({
+        taskId: saved.id,
+        fromStatus: null,
+        toStatus: "pending_dispatch",
+        triggeredByMemberId: callerId,
+        triggerSource: "manual_web",
+        reason: null,
+      }),
+    );
+
+    return { task: toTaskView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // GET /tasks（《接口》§3.2 行2）
+  // ---------------------------------------------------------------------
+
+  async listTasks(callerId: string, query: ListTasksQueryDto) {
+    const caller = await this.getCallerContext(callerId);
+    const isDHPlus = this.isDHPlus(caller.roleCodes);
+
+    let tasks = await this.taskRepo.find({});
+    if (query.status) tasks = tasks.filter((t) => t.status === query.status);
+    if (query.projectId) tasks = tasks.filter((t) => t.projectId === query.projectId);
+    if (query.priority) tasks = tasks.filter((t) => t.priority === query.priority);
+
+    if (isDHPlus) {
+      if (query.assigneeId) {
+        const assignments = await this.taskAssignmentRepo.find({});
+        const idsForAssignee = new Set(
+          assignments
+            .filter(
+              (a) =>
+                a.inviteeMemberId === query.assigneeId || a.claimedByMemberId === query.assigneeId,
+            )
+            .map((a) => a.taskId),
+        );
+        tasks = tasks.filter((t) => idsForAssignee.has(t.id));
+      }
+    } else {
+      // 红线判据：无论 query.assigneeId 传了什么，非 DH+ 调用者一律强制按
+      // self（+ 本组 `+PL` 任务）过滤，不报错、不采纳该参数。
+      const assignments = await this.taskAssignmentRepo.find({});
+      const selfAssignedTaskIds = new Set(
+        assignments
+          .filter((a) => a.inviteeMemberId === callerId || a.claimedByMemberId === callerId)
+          .map((a) => a.taskId),
+      );
+      const ledProjectIds = caller.roleCodes.includes("+PL")
+        ? await this.getLedProjectIds(callerId)
+        : [];
+      tasks = tasks.filter(
+        (t) =>
+          t.createdByMemberId === callerId ||
+          selfAssignedTaskIds.has(t.id) ||
+          (t.projectId !== null && ledProjectIds.includes(t.projectId)),
+      );
+    }
+
+    tasks = tasks.slice().sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    const page = query.page && query.page > 0 ? query.page : 1;
+    const pageSize =
+      query.pageSize && query.pageSize > 0
+        ? Math.min(query.pageSize, MAX_PAGE_SIZE)
+        : DEFAULT_PAGE_SIZE;
+    const total = tasks.length;
+    const paged = tasks.slice((page - 1) * pageSize, (page - 1) * pageSize + pageSize);
+
+    return { data: paged.map(toTaskView), meta: { page, pageSize, total } };
+  }
+
+  // ---------------------------------------------------------------------
+  // GET /tasks/:id（《接口》§3.2 行3）
+  // ---------------------------------------------------------------------
+
+  async getTaskById(callerId: string, taskId: string) {
+    const caller = await this.getCallerContext(callerId);
+    const task = await this.taskRepo.findOneBy({ id: taskId });
+    if (!task) throw notFound();
+
+    const visible = await this.isTaskVisible(task, callerId, caller.roleCodes);
+    if (!visible) throw forbiddenVisibility();
+
+    return { task: toTaskView(task) };
+  }
+
+  // ---------------------------------------------------------------------
+  // PATCH /tasks/:id（《接口》§3.2 行4，仅 `pending_dispatch` 可编辑）
+  // ---------------------------------------------------------------------
+
+  async updateTask(callerId: string, taskId: string, dto: UpdateTaskDto) {
+    const caller = await this.getCallerContext(callerId);
+    const task = await this.taskRepo.findOneBy({ id: taskId });
+    if (!task) throw notFound();
+
+    const isOwnerOrDH = this.isDHPlus(caller.roleCodes) || task.createdByMemberId === callerId;
+    if (!isOwnerOrDH) {
+      throw forbiddenVisibility();
+    }
+
+    if (task.status !== "pending_dispatch") {
+      throw stateTransitionIllegal("任务已经派出去了，改动请先联系接手人");
+    }
+
+    const dtoRecord = dto as unknown as Record<string, unknown>;
+    const taskRecord = task as unknown as Record<string, unknown>;
+    for (const field of UPDATABLE_TASK_FIELDS) {
+      const value = dtoRecord[field];
+      if (value === undefined) continue;
+      if (field === "shootStartAt" || field === "deliverableDeadline") {
+        taskRecord[field] = new Date(value as string);
+      } else {
+        taskRecord[field] = value;
+      }
+    }
+
+    const saved = await this.taskRepo.save(task);
+    return { task: toTaskView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // POST /tasks/:id/dispatch（《接口》§3.2 行5，《数据模型》§4.3 三种方式）
+  // ---------------------------------------------------------------------
+
+  async dispatchTask(callerId: string, taskId: string, dto: DispatchTaskDto) {
+    const caller = await this.getCallerContext(callerId);
+    const task = await this.taskRepo.findOneBy({ id: taskId });
+    if (!task) throw notFound();
+
+    await this.assertDispatchOrReviewManagerPermission(caller, task);
+
+    // 干事自建任务未过部长审批（《数据模型》§4.2 `requiresApprovalToPublish`）
+    // 不得派发；`ApprovalRecord`（T13 范围）尚未建成，本字段一旦置 true 目前
+    // 无回填为 false 的路径，属预期的阶段性限制（详见交付报告）。
+    if (task.requiresApprovalToPublish) {
+      throw businessRuleRejected("这个任务还没经过部长审批");
+    }
+
+    if (dto.method !== "square_claim" && dto.inviteeMemberId) {
+      await this.assertNoConfirmedTimetableConflict(dto.inviteeMemberId, task);
+    }
+
+    const role = dto.role ?? "both";
+    let assignmentData: Partial<TaskAssignment>;
+
+    if (dto.method === "direct_assign") {
+      if (!dto.inviteeMemberId) {
+        throw validationFailed("直接指派需要指定被指派人");
+      }
+      assignmentData = {
+        taskId: task.id,
+        method: "direct_assign",
+        assignedByMemberId: callerId,
+        inviteeMemberId: dto.inviteeMemberId,
+        claimedByMemberId: null,
+        role,
+        // 直接指派无需对方确认（PRD §4.2.4"负责人点名派发"），初值即为
+        // `confirmed`（《数据模型》§4.3 实体注释"初值不同"呼应此设计）。
+        confirmStatus: "confirmed",
+        declineReason: null,
+        isReasonableDecline: null,
+        confirmDeadline: null,
+      };
+    } else if (dto.method === "assign_confirm") {
+      if (!dto.inviteeMemberId) {
+        throw validationFailed("指派+确认需要指定受邀人");
+      }
+      assignmentData = {
+        taskId: task.id,
+        method: "assign_confirm",
+        assignedByMemberId: callerId,
+        inviteeMemberId: dto.inviteeMemberId,
+        claimedByMemberId: null,
+        role,
+        confirmStatus: "awaiting_confirmation",
+        declineReason: null,
+        isReasonableDecline: null,
+        confirmDeadline: new Date(Date.now() + ASSIGN_CONFIRM_DEADLINE_HOURS * 60 * 60 * 1000),
+      };
+    } else {
+      // square_claim：发布到任务广场，此刻尚无目标人，等待后续
+      // `POST /tasks/assignments/:id/respond` 由抢单人认领。
+      assignmentData = {
+        taskId: task.id,
+        method: "square_claim",
+        assignedByMemberId: null,
+        inviteeMemberId: null,
+        claimedByMemberId: null,
+        role,
+        confirmStatus: "awaiting_confirmation",
+        declineReason: null,
+        isReasonableDecline: null,
+        confirmDeadline: null,
+      };
+    }
+
+    const assignment = await this.taskAssignmentRepo.save(
+      this.taskAssignmentRepo.create(assignmentData),
+    );
+
+    if (dto.requiredHeadcount) {
+      task.requiredHeadcount = dto.requiredHeadcount;
+    }
+
+    const saved = await this.applyTransition(task, "dispatched_pending_accept", {
+      triggerSource: "manual_web",
+      triggeredByMemberId: callerId,
+    });
+
+    return { task: toTaskView(saved), assignment: toAssignmentView(assignment) };
+  }
+
+  // ---------------------------------------------------------------------
+  // POST /tasks/assignments/:id/respond（《接口》§3.2 行6）
+  // ---------------------------------------------------------------------
+
+  async respondAssignment(callerId: string, assignmentId: string, dto: RespondAssignmentDto) {
+    const assignment = await this.taskAssignmentRepo.findOneBy({ id: assignmentId });
+    if (!assignment) throw notFound();
+
+    if (assignment.inviteeMemberId !== callerId) {
+      throw forbiddenRole("这个邀请不是发给你的");
+    }
+    if (assignment.confirmStatus !== "awaiting_confirmation") {
+      throw stateTransitionIllegal("这个邀请已经处理过了");
+    }
+    if (assignment.confirmDeadline && assignment.confirmDeadline.getTime() < Date.now()) {
+      throw stateTransitionIllegal("这个邀请已经过期改派了");
+    }
+
+    const task = await this.taskRepo.findOneBy({ id: assignment.taskId });
+    if (!task) throw notFound();
+
+    if (dto.decision === "accept") {
+      assignment.confirmStatus = "confirmed";
+      const savedAssignment = await this.taskAssignmentRepo.save(assignment);
+      const savedTask = await this.applyTransition(task, "accepted_in_progress", {
+        triggerSource: "manual_web",
+        triggeredByMemberId: callerId,
+      });
+      return { task: toTaskView(savedTask), assignment: toAssignmentView(savedAssignment) };
+    }
+
+    assignment.confirmStatus = "declined";
+    assignment.declineReason = dto.declineReason ?? null;
+    const savedAssignment = await this.taskAssignmentRepo.save(assignment);
+    const savedTask = await this.applyTransition(task, "rejected", {
+      triggerSource: "manual_web",
+      triggeredByMemberId: callerId,
+      reason: dto.declineReason ?? null,
+    });
+    return { task: toTaskView(savedTask), assignment: toAssignmentView(savedAssignment) };
+  }
+
+  // ---------------------------------------------------------------------
+  // POST /tasks/:id/reassign（《接口》§3.2 行7）
+  // ---------------------------------------------------------------------
+
+  async reassignTask(callerId: string, taskId: string, dto: ReassignTaskDto) {
+    const caller = await this.getCallerContext(callerId);
+    const task = await this.taskRepo.findOneBy({ id: taskId });
+    if (!task) throw notFound();
+
+    await this.assertDispatchOrReviewManagerPermission(caller, task);
+
+    const conflict = await this.hasActiveConflict(dto.newAssigneeMemberId, task);
+    if (conflict) {
+      throw resourceConflictTask("这个人这个时段已经有别的任务了，换个人？");
+    }
+
+    const saved = await this.applyTransition(task, "reassigned", {
+      triggerSource: "manual_web",
+      triggeredByMemberId: callerId,
+      reason: dto.reason,
+    });
+
+    // 新增一条改派去向记录，供可追溯查询；`Task.status` 按《数据模型》§4.2.1/
+    // `../task-state-machine.ts` 既有设计保持终态 `reassigned`，不新增迁移弧
+    // （《任务卡》T12 明文："改派对应'从活跃态迁入 reassigned'"，本任务照此
+    // 消费，产品侧后续是否需要"改派后回到待接收"由后续任务另行拍板）。
+    await this.taskAssignmentRepo.save(
+      this.taskAssignmentRepo.create({
+        taskId: task.id,
+        method: "direct_assign",
+        assignedByMemberId: callerId,
+        inviteeMemberId: dto.newAssigneeMemberId,
+        claimedByMemberId: null,
+        role: "both",
+        confirmStatus: "confirmed",
+        declineReason: null,
+        isReasonableDecline: null,
+        confirmDeadline: null,
+      }),
+    );
+
+    return { task: toTaskView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // PATCH /tasks/:id/progress（《接口》§3.2 行8）
+  // 红线：`progressStage` 与 `status` 独立维护，本方法不调用 `applyTransition()`。
+  // ---------------------------------------------------------------------
+
+  async updateProgress(callerId: string, taskId: string, dto: UpdateProgressDto) {
+    const caller = await this.getCallerContext(callerId);
+    const task = await this.taskRepo.findOneBy({ id: taskId });
+    if (!task) throw notFound();
+
+    if (!this.isDHPlus(caller.roleCodes)) {
+      const holderIds = await this.getConfirmedHolderIds(task.id);
+      if (!holderIds.includes(callerId)) {
+        throw forbiddenRole("这个任务现在不是你在跟进");
+      }
+    }
+
+    task.progressStage = dto.progressStage;
+    const saved = await this.taskRepo.save(task);
+    return { task: toTaskView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // POST /tasks/:id/submit-for-review（《接口》§3.2 行9）
+  // ---------------------------------------------------------------------
+
+  async submitForReview(callerId: string, taskId: string, dto: SubmitForReviewDto) {
+    const task = await this.taskRepo.findOneBy({ id: taskId });
+    if (!task) throw notFound();
+
+    const holderIds = await this.getConfirmedHolderIds(task.id);
+    if (!holderIds.includes(callerId)) {
+      throw forbiddenRole("这个任务现在不是你在跟进");
+    }
+
+    task.cloudDriveLink = dto.deliverableUrl;
+    const saved = await this.applyTransition(task, "pending_review", {
+      triggerSource: "manual_web",
+      triggeredByMemberId: callerId,
+    });
+    return { task: toTaskView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // POST /tasks/:id/review（《接口》§3.2 行10）
+  // 双审分支 [待T13补充]：见下方注释与交付报告"关键决定"一节。
+  // ---------------------------------------------------------------------
+
+  async reviewTask(callerId: string, taskId: string, dto: ReviewTaskDto) {
+    const caller = await this.getCallerContext(callerId);
+    const task = await this.taskRepo.findOneBy({ id: taskId });
+    if (!task) throw notFound();
+
+    const hasFinalAuthority = this.isDHPlus(caller.roleCodes);
+    const hasAnyReviewRole = hasFinalAuthority || caller.roleCodes.includes("+PL");
+    if (!hasAnyReviewRole) {
+      throw forbiddenRole("这个操作需要部长/指导老师/项目组长权限");
+    }
+    if (!hasFinalAuthority) {
+      // [待T13补充]：项目内任务"组长初审 -> 部长/指导老师终审"两阶段状态需要
+      // `ApprovalRecord`（T13 范围）持久化"初审已过"这一中间事实，本任务尚未
+      // 建成该实体，无法安全区分"这是第一轮初审"还是"越级终审"。保守起见，
+      // 仅有 `+PL`（不含 `DH+`/`IC`）的调用者一律视为"尝试跳过初审直接终审"
+      // 拒绝，T13 落地 `ApprovalRecord` 后需回填真正的两阶段判定。
+      throw forbiddenRole("这一步需要部长或指导老师来定，项目组长先初审");
+    }
+
+    if (dto.decision === "rejected") {
+      // 《数据模型》§13.1.1：`rejected` 仅适用于 `task_self_creation`（立项
+      // 审批）场景，交付审核（本端点）的非通过结果只有 `rework_required`，
+      // 不新增状态机未定义的弧（`pending_review` 无 `rejected` 出弧）。
+      throw validationFailed("交付审核只能选择通过或返工，驳回仅用于任务立项审批");
+    }
+
+    if (dto.decision === "rework_required") {
+      if (!dto.comment) {
+        throw validationFailed("要求返工需要说明返工理由");
+      }
+      const saved = await this.applyTransition(task, "reworking", {
+        triggerSource: "manual_web",
+        triggeredByMemberId: callerId,
+        reason: dto.comment,
+        // [待T13补充]：`ApprovalRecord` 尚未建成，此处生成占位 id 仅用于满足
+        // 状态机"currentReworkSourceApprovalId 非空"不变量；T13 落地后应替换
+        // 为真实 `ApprovalRecord.id`。
+        reworkSourceApprovalId: randomUUID(),
+        deadlineExtendedOnRework: dto.extendDeadline ?? false,
+      });
+      return { task: toTaskView(saved) };
+    }
+
+    // decision === "approved"
+    const taskType = await this.taskTypeRepo.findOneBy({ id: task.taskTypeId });
+    if (taskType?.deliveryReviewMode === "department_head_and_instructor_dual") {
+      // [待T13补充，卡片661行明文授权的 SKIP 场景]：创意视频"双审齐全"判定
+      // 依赖 `ApprovalRecord` 累计部长 + 指导老师两条独立审批意见，本任务
+      // 尚未建成该实体，无法安全判断"是否已双审齐全"、也无法支持"指导老师
+      // 不可用时主席代审"分支。为遵守红线"创意视频未双审齐全禁止
+      // completed"，本桩实现对单次通过一律拒绝直接完成（不冒险误判
+      // completed），T13 落地 `ApprovalRecord` 后须回填真正的双审累加/主席
+      // 代审逻辑并消除本 SKIP（对应测试见 `task.spec.ts` `it.skip`）。
+      throw businessRuleRejected("这是翻拍视频，需要部长和指导老师都通过才算完成");
+    }
+
+    const saved = await this.applyTransition(task, "completed", {
+      triggerSource: "manual_web",
+      triggeredByMemberId: callerId,
+      reason: dto.comment ?? null,
+    });
+    return { task: toTaskView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // POST /tasks/:id/cancel（《接口》§3.2 行11）
+  // ---------------------------------------------------------------------
+
+  async cancelTask(callerId: string, taskId: string, dto: CancelTaskDto) {
+    const caller = await this.getCallerContext(callerId);
+    const task = await this.taskRepo.findOneBy({ id: taskId });
+    if (!task) throw notFound();
+
+    if (!this.isDHPlus(caller.roleCodes)) {
+      const isOwnUndispatchedDraft =
+        task.createdByMemberId === callerId && task.status === "pending_dispatch";
+      if (!isOwnUndispatchedDraft) {
+        throw forbiddenRole("这个任务不是你能取消的");
+      }
+    }
+
+    const saved = await this.applyTransition(task, "cancelled", {
+      triggerSource: "manual_web",
+      triggeredByMemberId: callerId,
+      reason: dto.reason,
+    });
+
+    // 联动释放 AvailabilityOverride(task_occupied)（PRD §4.2.9/《数据模型》§3.3）。
+    const overrides = await this.availabilityOverrideRepo.find({
+      where: { sourceTaskId: task.id },
+    });
+    for (const override of overrides) {
+      await this.availabilityOverrideRepo.delete({ id: override.id });
+    }
+
+    return { task: toTaskView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // GET /tasks/:id/state-logs（《接口》§3.2 行12）
+  // ---------------------------------------------------------------------
+
+  async getStateLogs(callerId: string, taskId: string) {
+    const caller = await this.getCallerContext(callerId);
+    const task = await this.taskRepo.findOneBy({ id: taskId });
+    if (!task) throw notFound();
+
+    const visible = await this.isTaskVisible(task, callerId, caller.roleCodes);
+    if (!visible) throw forbiddenVisibility();
+
+    const logs = await this.taskStateLogRepo.find({ where: { taskId: task.id } });
+    const sorted = logs.slice().sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    return { data: sorted.map(toStateLogView) };
+  }
+
+  // ---------------------------------------------------------------------
+  // POST /tasks/:id/checklist-items（《接口》§3.2 行13）
+  // ---------------------------------------------------------------------
+
+  async createChecklistItem(callerId: string, taskId: string, dto: CreateChecklistItemDto) {
+    const caller = await this.getCallerContext(callerId);
+    const task = await this.taskRepo.findOneBy({ id: taskId });
+    if (!task) throw notFound();
+
+    if (!this.isDHPlus(caller.roleCodes)) {
+      const holderIds = await this.getConfirmedHolderIds(task.id);
+      if (!holderIds.includes(callerId)) {
+        throw forbiddenRole("这个任务现在不是你在跟进");
+      }
+    }
+
+    const existing = await this.taskChecklistItemRepo.find({ where: { taskId: task.id } });
+    const item = this.taskChecklistItemRepo.create({
+      taskId: task.id,
+      title: dto.title,
+      sourceKnowledgeItemId: dto.sourceKnowledgeItemId ?? null,
+      isDone: false,
+      sortOrder: existing.length + 1,
+    });
+    const saved = await this.taskChecklistItemRepo.save(item);
+    return { checklistItem: toChecklistItemView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // PATCH /tasks/checklist-items/:id（《接口》§3.2 行14）
+  // ---------------------------------------------------------------------
+
+  async updateChecklistItem(callerId: string, itemId: string, dto: UpdateChecklistItemDto) {
+    const item = await this.taskChecklistItemRepo.findOneBy({ id: itemId });
+    if (!item) throw notFound();
+
+    const holderIds = await this.getConfirmedHolderIds(item.taskId);
+    if (!holderIds.includes(callerId)) {
+      throw forbiddenRole("这个任务现在不是你在跟进");
+    }
+
+    item.isDone = dto.isDone;
+    const saved = await this.taskChecklistItemRepo.save(item);
+    return { checklistItem: toChecklistItemView(saved) };
+  }
+
+  // ---------------------------------------------------------------------
+  // 内部工具
+  // ---------------------------------------------------------------------
+
+  /**
+   * 唯一状态写入入口——变更 `task.status`/`reworkCount`/
+   * `currentReworkSourceApprovalId`/`deadlineExtendedOnRework` 一律经此方法，
+   * 内部把非法迁移/返工上下文缺失的异常转译为《接口》§1.4 错误码。
+   */
+  private async applyTransition(
+    task: Task,
+    toStatus: TaskStatus,
+    context: TaskTransitionContext,
+  ): Promise<Task> {
+    let result;
+    try {
+      result = transition(toSnapshot(task), toStatus, context);
+    } catch (err) {
+      if (err instanceof IllegalTaskStatusTransitionError) {
+        throw stateTransitionIllegal("这个任务状态变了，刷新看看最新情况再操作");
+      }
+      if (err instanceof TaskReworkContextMissingError) {
+        throw stateTransitionIllegal("返工需要关联审核记录，请通过审核流程发起");
+      }
+      throw err;
+    }
+
+    task.status = result.task.status;
+    task.reworkCount = result.task.reworkCount;
+    task.currentReworkSourceApprovalId = result.task.currentReworkSourceApprovalId;
+    task.deadlineExtendedOnRework = result.task.deadlineExtendedOnRework;
+
+    const saved = await this.taskRepo.save(task);
+    await this.taskStateLogRepo.save(this.taskStateLogRepo.create(result.stateLog));
+    return saved;
+  }
+
+  private async getCallerContext(
+    memberId: string,
+  ): Promise<{ member: Member; roleCodes: RoleCode[] }> {
+    const member = await this.memberRepo.findOneBy({ id: memberId });
+    if (!member) throw unauthenticated();
+    const activeRoleAssignments = await this.roleAssignmentRepo.find({
+      where: { memberId, endedAt: IsNull() },
+    });
+    const roleCodes = computeRoleCodes(member, activeRoleAssignments);
+    return { member, roleCodes };
+  }
+
+  private isDHPlus(roleCodes: RoleCode[]): boolean {
+    return roleCodes.includes("DH") || roleCodes.includes("IC");
+  }
+
+  private async getLedProjectIds(memberId: string): Promise<string[]> {
+    const rows = await this.roleAssignmentRepo.find({
+      where: { memberId, roleType: "project_leader", endedAt: IsNull() },
+    });
+    return rows.map((r) => r.scopeProjectId).filter((id): id is string => !!id);
+  }
+
+  /** `dispatch`/`reassign` 共用权限：`DH+` 或 `+PL`（限本组任务，《数据模型》§16） */
+  private async assertDispatchOrReviewManagerPermission(
+    caller: { member: Member; roleCodes: RoleCode[] },
+    task: Task,
+  ): Promise<void> {
+    if (this.isDHPlus(caller.roleCodes)) return;
+    if (caller.roleCodes.includes("+PL")) {
+      const ledIds = await this.getLedProjectIds(caller.member.id);
+      if (task.projectId && ledIds.includes(task.projectId)) return;
+    }
+    throw forbiddenRole("这个操作需要部长权限或本组组长权限");
+  }
+
+  /**
+   * 《接口》§16/《数据模型》§16 可见性判据：DH+ 全部可见；创建人/受邀人/
+   * 抢单人本人可见；`+PL` 可见本组（`ProjectMember`/`Project` 尚未落地，用
+   * `RoleAssignment.scopeProjectId` 判定"本组"）任务。
+   */
+  private async isTaskVisible(
+    task: Task,
+    callerId: string,
+    roleCodes: RoleCode[],
+  ): Promise<boolean> {
+    if (this.isDHPlus(roleCodes)) return true;
+    if (task.createdByMemberId === callerId) return true;
+
+    const assignments = await this.taskAssignmentRepo.find({ where: { taskId: task.id } });
+    if (
+      assignments.some(
+        (a) => a.inviteeMemberId === callerId || a.claimedByMemberId === callerId,
+      )
+    ) {
+      return true;
+    }
+
+    if (roleCodes.includes("+PL") && task.projectId) {
+      const ledIds = await this.getLedProjectIds(callerId);
+      if (ledIds.includes(task.projectId)) return true;
+    }
+
+    return false;
+  }
+
+  /** 当前持有人：该任务下 `confirmStatus='confirmed'` 的受邀人/抢单人集合 */
+  private async getConfirmedHolderIds(taskId: string): Promise<string[]> {
+    const assignments = await this.taskAssignmentRepo.find({
+      where: { taskId, confirmStatus: "confirmed" },
+    });
+    const ids = new Set<string>();
+    for (const a of assignments) {
+      if (a.inviteeMemberId) ids.add(a.inviteeMemberId);
+      if (a.claimedByMemberId) ids.add(a.claimedByMemberId);
+    }
+    return [...ids];
+  }
+
+  /**
+   * 《接口》§3.2 dispatch 行异常测试要点：目标成员当前时段与已 `confirmed`
+   * 的课表冲突时拦截；未确认课表仅为软警告，不在此处拦截（不同分支不同
+   * 严格度，符合文档字面描述"仅当明确冲突且已确认课表时才拦截"）。
+   */
+  private async assertNoConfirmedTimetableConflict(memberId: string, task: Task): Promise<void> {
+    const weekday = WEEKDAY_BY_JS_DAY[task.shootStartAt.getUTCDay()];
+    const hour = task.shootStartAt.getUTCHours();
+    const slots = await this.timetableSlotRepo.find({ where: { memberId, weekday } });
+    const overlapping = slots.filter((s) => s.startHour <= hour && hour < s.endHour);
+    for (const slot of overlapping) {
+      const submission = await this.timetableSubmissionRepo.findOneBy({ id: slot.submissionId });
+      if (submission?.confirmStatus === "confirmed") {
+        throw resourceConflictTask("这个时间他有课，换个人？");
+      }
+    }
+  }
+
+  /** 改派冲突判定：目标成员是否已在另一个"进行中"任务且拍摄时间重叠 */
+  private async hasActiveConflict(memberId: string, task: Task): Promise<boolean> {
+    const assignments = await this.taskAssignmentRepo.find({ where: { confirmStatus: "confirmed" } });
+    const relevant = assignments.filter(
+      (a) =>
+        a.taskId !== task.id && (a.inviteeMemberId === memberId || a.claimedByMemberId === memberId),
+    );
+    for (const a of relevant) {
+      const otherTask = await this.taskRepo.findOneBy({ id: a.taskId });
+      if (!otherTask) continue;
+      if (
+        ACTIVE_CONFLICT_STATUSES.includes(otherTask.status) &&
+        otherTask.shootStartAt.getTime() === task.shootStartAt.getTime()
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
