@@ -56,6 +56,30 @@ import { OrgModule } from "./modules/org/org.module";
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
 
+// 审计 minor#1 修复：`isPersistenceConfigured` 为 false 时，此前零告警地
+// 静默降级为最小装配。对齐《架构》§3.3 GLM_API_KEY 缺失场景的既定先例（"打印
+// 明确警告日志，不得静默"），此处补一条中文警告。用 `console.warn` 而非 Nest
+// `Logger`：本段是模块顶层求值（`@Module()` 装饰器参数在类声明时求值一次），
+// 早于 `NestFactory.create`/`Test.createTestingModule` 触发的 DI 容器创建，
+// 此时 Nest 的 Logger 上下文尚未装配。是否 fail-fast 不在本次修复范围内，
+// 留给 T44 部署卡决策，此处仅提示、不阻断（`health.spec.ts` 等无 env 场景
+// 测试会触发该 warn，但不应因此失败）。
+if (!isPersistenceConfigured) {
+  const missing = [
+    !process.env.DATABASE_URL && "DATABASE_URL",
+    !process.env.REDIS_URL && "REDIS_URL",
+  ]
+    .filter((name): name is string => Boolean(name))
+    .join("、");
+  console.warn(
+    `[app.module] 持久化环境变量未配置（缺失：${missing}），AppModule 已回退为最小装配：` +
+      "TypeOrmModule/ScheduleModule/AuthModule/PrivacyModule/OrgModule 均未加载" +
+      "（Auth/Org/Privacy 三模块与定时清理 RetentionCleanupCron 均不可用）。" +
+      "生产环境下此为配置错误：生产部署时必须配置 DATABASE_URL 与 REDIS_URL（见《架构》§7 必填项）。" +
+      "是否 fail-fast 由 T44 部署卡决策，本文件当前仅做降级提示，不做启动阻断。",
+  );
+}
+
 const persistenceImports = isPersistenceConfigured
   ? [
       TypeOrmModule.forRootAsync({
