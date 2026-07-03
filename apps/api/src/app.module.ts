@@ -1,10 +1,81 @@
+// `AppModule` — 全仓唯一的应用装配入口（TASM 任务卡：本文件与 `main.ts` 是
+// 全仓唯一有权改动本文件的任务范围）。
+//
+// 背景（TASM 任务侦察阶段核实）：`docs/00-总纲.md` T03/T04/T05 三行"转办→
+// TASM"备注一致指出，`AuthModule`/`PrivacyModule`/`OrgModule` 均已完整落地
+// 但被各自任务**刻意**排除在本文件之外，理由都是同一条——三者都需要真实
+// `TypeOrmModule.forRoot()` 数据库连接，若无条件塞进本文件，`health/health.spec.ts`
+// 那条"整个 `AppModule` 离线可装配、不需要真实 Postgres/Redis"的基线 e2e
+// 测试在没有 docker-compose 的普通 `pnpm --filter api test` 场景下会连接
+// 失败。
+//
+// 本任务的装配设计（把"是否接入"从人工判断改为运行时环境探测，方案见任务
+// 交付报告"装配设计说明"一节）：
+// 1. `DATABASE_URL` 与 `REDIS_URL`（《架构》§7 均登记为必填项）同时存在时，
+//    判定为"持久化已配置"，完整装配 `TypeOrmModule.forRootAsync` 真实连接 +
+//    `ScheduleModule.forRoot()`（供 `RetentionCleanupCron` 的 `@Cron` 生效）+
+//    `AuthModule`/`PrivacyModule`/`OrgModule`。
+// 2. 任一缺失时回退到最小装配（仅 `LlmModule`/`ImGatewayModule`/
+//    `HealthController`，三者均无持久化依赖，与 TASM 接手前的既有基线逐字
+//    一致）。
+// 3. 判定逻辑是模块顶层的一次性求值（`@Module()` 装饰器参数在类声明时求值
+//    一次，非每次请求动态判断），因此必须保证 `process.env.DATABASE_URL`/
+//    `REDIS_URL` 在本文件被 `require`/`import` 之前已经就绪：生产/本地手工
+//    启动经 `main.ts` 的第一个 side-effect import `./load-env` 从仓库根
+//    `.env` 加载（早于本文件的 `import`，见 `main.ts` 头部注释）；
+//    docker-compose 容器场景由 `env_file` 直接注入 `process.env`，同样早于
+//    Node 进程加载本文件。
+// 4. `health.spec.ts` 走 `Test.createTestingModule({ imports: [AppModule] })`
+//    直接 `import`，不经过 `main.ts`/`load-env`，测试执行环境（本机开发者
+//    shell、CI）默认不会设置 `DATABASE_URL`/`REDIS_URL` 这两个变量，因此
+//    该基线测试装配到的仍是与 TASM 接手前完全相同的最小 `AppModule`，
+//    断言不需要任何改写即可继续全绿。
+// 5. 实体清单改用 `./entities.ts` 共享全量清单（而非
+//    `TypeOrmModule.forRootAsync({ autoLoadEntities: true })` 依赖各模块
+//    `forFeature()` 自行登记的隐式拼接）——原因见该文件头部注释：本任务
+//    真实联调时曾用 `autoLoadEntities: true` 复现 "Entity metadata for
+//    Task#taskType was not found" 启动期报错（`org.module.ts` 的
+//    `forFeature` 登记了 `Task` 但未登记其 `taskType` 关系指向的
+//    `TaskType`），改用显式全量清单后此类"关系链某一环遗漏登记"的问题不再
+//    可能发生，详见任务交付报告"暴露并修复的装配缺陷清单"。
+// 6. `RetentionConfigSeedService`（`modules/privacy/retention-config-seed.service.ts`）
+//    随 `PrivacyModule` 的 `providers` 一并生效，应用启动时自动 ensure
+//    `DataRetentionConfig(timetable)` 默认行（若尚不存在），不需要本文件
+//    另行处理。
 import { Module } from "@nestjs/common";
+import { ScheduleModule } from "@nestjs/schedule";
+import { TypeOrmModule } from "@nestjs/typeorm";
 import { HealthController } from "./health/health.controller";
+import { ALL_ENTITIES } from "./entities";
 import { ImGatewayModule } from "./modules/im-gateway/im-gateway.module";
 import { LlmModule } from "./modules/llm/llm.module";
+import { AuthModule } from "./modules/auth/auth.module";
+import { PrivacyModule } from "./modules/privacy/privacy.module";
+import { OrgModule } from "./modules/org/org.module";
+
+const isPersistenceConfigured =
+  Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
+
+const persistenceImports = isPersistenceConfigured
+  ? [
+      TypeOrmModule.forRootAsync({
+        useFactory: () => ({
+          type: "postgres" as const,
+          url: process.env.DATABASE_URL,
+          entities: [...ALL_ENTITIES],
+          synchronize: false, // 判据：schema 变更一律走 migration（《行为纪律》§7）
+          logging: process.env.DATABASE_LOGGING === "true",
+        }),
+      }),
+      ScheduleModule.forRoot(),
+      AuthModule,
+      PrivacyModule,
+      OrgModule,
+    ]
+  : [];
 
 @Module({
-  imports: [LlmModule, ImGatewayModule],
+  imports: [LlmModule, ImGatewayModule, ...persistenceImports],
   controllers: [HealthController],
 })
 export class AppModule {}
