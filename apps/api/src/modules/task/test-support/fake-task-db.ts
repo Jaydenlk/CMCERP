@@ -15,6 +15,7 @@ import { TaskType } from "../entities/task-type.entity";
 import { TaskAssignment } from "../entities/task-assignment.entity";
 import { TaskStateLog } from "../entities/task-state-log.entity";
 import { TaskChecklistItem } from "../entities/task-checklist-item.entity";
+import { ApprovalRecord } from "../../approval/entities/approval-record.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -40,6 +41,8 @@ export class FakeTaskDb {
   timetableSlots: TimetableSlot[] = [];
   timetableSubmissions: TimetableSubmission[] = [];
   availabilityOverrides: AvailabilityOverride[] = [];
+  /** T13：`reviewTask()` 双审/两阶段判定回填需要真实 `ApprovalService` + 本 fake repo。 */
+  approvalRecords: ApprovalRecord[] = [];
 
   private claimMutex: Promise<unknown> = Promise.resolve();
 

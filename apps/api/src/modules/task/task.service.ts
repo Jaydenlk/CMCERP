@@ -14,11 +14,16 @@
 //    需要显式拒绝的场景（403/422）刻意区分。
 // 3. `method` 与角色/审批状态不符（干事自建未过审批却直接派发）
 //    → `BUSINESS_RULE_REJECTED`，见 `dispatchTask()`。
+// 4.（T13 补充）`reviewTask()` 双审/两阶段判定：trap-4——本方法只写
+//    `ApprovalRecord`（经 `../approval/approval.service.ts`），`Task.status`
+//    的实际迁移仍严格经 `applyTransition()`；项目组长初审通过只产生一条
+//    `ApprovalRecord`，不触碰 `Task.status`（详见方法内注释与交付报告
+//    "关键决定"一节）。
 import { Injectable } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, Repository } from "typeorm";
-import { Member } from "../org/entities/member.entity";
+import { Member, MemberBaseRole } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { TimetableSlot, Weekday } from "../org/timetable/entities/timetable-slot.entity";
 import { TimetableSubmission } from "../org/timetable/entities/timetable-submission.entity";
@@ -63,6 +68,9 @@ import {
   toStateLogView,
   toTaskView,
 } from "./task-view.util";
+import { ApprovalService } from "../approval/approval.service";
+import { ApprovalReviewRound } from "../approval/entities/approval-record.entity";
+import { toApprovalView } from "../approval/approval-view.util";
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
@@ -150,6 +158,7 @@ export class TaskService {
     private readonly timetableSubmissionRepo: Repository<TimetableSubmission>,
     @InjectRepository(AvailabilityOverride)
     private readonly availabilityOverrideRepo: Repository<AvailabilityOverride>,
+    private readonly approvalService: ApprovalService,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -336,8 +345,12 @@ export class TaskService {
     await this.assertDispatchOrReviewManagerPermission(caller, task);
 
     // 干事自建任务未过部长审批（《数据模型》§4.2 `requiresApprovalToPublish`）
-    // 不得派发；`ApprovalRecord`（T13 范围）尚未建成，本字段一旦置 true 目前
-    // 无回填为 false 的路径，属预期的阶段性限制（详见交付报告）。
+    // 不得派发。T13 范围仅回填本端点（`POST /tasks/:id/review`）的双审/两阶段
+    // 判定，`task_self_creation`（立项审批）本身触发何种 HTTP 入口翻转本字段
+    // 为 `false` 不在本任务范围（`ApprovalService.create()` 已支持
+    // `subjectType='task_self_creation'` 的写入与"审批人严格限定部长本人"
+    // 红线校验，供后续任务接线调用），本字段目前仍无回填为 `false` 的已接线
+    // 路径，属预期的阶段性限制（详见交付报告"开放问题"一节）。
     if (task.requiresApprovalToPublish) {
       throw businessRuleRejected("这个任务还没经过部长审批");
     }
@@ -647,64 +660,179 @@ export class TaskService {
   }
 
   // ---------------------------------------------------------------------
-  // POST /tasks/:id/review（《接口》§3.2 行10）
-  // 双审分支 [待T13补充]：见下方注释与交付报告"关键决定"一节。
-  // ---------------------------------------------------------------------
-
+  // POST /tasks/:id/review（《接口》§3.2 行10）—— T13 完整版：公差单审、
+  // 创意视频双审（含指导老师不可用时主席代审）、项目内任务组长初审+终审。
+  //
+  // trap-4（《任务卡》T13"禁止触碰清单"）：本方法把"写 ApprovalRecord"与
+  // "迁移 Task.status"显式拆成两件事——项目组长初审通过只产生一条
+  // `ApprovalRecord(reviewRound='initial_by_project_leader')`，不调用
+  // `applyTransition()`，`Task.status` 原地不动；只有终审分支（单审通过/
+  // 双审齐全）才会真正把 `Task.status` 推进到 `completed`。
+  //
+  // 审核轮次范围划分（交付报告"关键决定"一节）：本文档未逐字给出"项目内
+  // 创意视频任务的组长初审"应归口哪个 `subjectType`，本实现统一约定——
+  // 组长初审（`initial_by_project_leader`）恒归口 `task_delivery_review`
+  // （不论最终是单审还是双审模式，初审只是"能不能进入终审"的前置闸门）；
+  // 终审阶段再按 `taskType.deliveryReviewMode` 分流：单审模式仍归口
+  // `task_delivery_review`（`final_by_department_head`，终审人可以是部长也
+  // 可以是指导老师，身份落在 `approverMemberId`，round 名不因人而变）；双审
+  // 模式归口 `creative_video_dual_review`（`final_by_department_head` +
+  // `final_by_instructor_or_chair_deputy` 两条独立记录都需 `approved`）。
+  //
+  // 已知限制（交付报告"开放问题"一节，非本任务 8 条登记场景覆盖范围）：
+  // 审批记录的"是否已审"判定按 `../approval/approval.service.ts` 的
+  // `since` 参数收窄到"本次进入 pending_review 之后"（见下方
+  // `getCurrentReviewCycleStartAt()`），避免返工重新提交后被上一轮审核周期
+  // 的陈旧 `ApprovalRecord` 误判为"已审过"或"双审已齐全"而提前/跳过完成。
   async reviewTask(callerId: string, taskId: string, dto: ReviewTaskDto) {
     const caller = await this.getCallerContext(callerId);
     const task = await this.taskRepo.findOneBy({ id: taskId });
     if (!task) throw notFound();
 
     const hasFinalAuthority = this.isDHPlus(caller.roleCodes);
-    const hasAnyReviewRole = hasFinalAuthority || caller.roleCodes.includes("+PL");
-    if (!hasAnyReviewRole) {
+    const isProjectLeaderOfTask =
+      caller.roleCodes.includes("+PL") &&
+      task.projectId !== null &&
+      (await this.getLedProjectIds(callerId)).includes(task.projectId);
+
+    if (!hasFinalAuthority && !isProjectLeaderOfTask) {
       throw forbiddenRole("这个操作需要部长/指导老师/项目组长权限");
-    }
-    if (!hasFinalAuthority) {
-      // [待T13补充]：项目内任务"组长初审 -> 部长/指导老师终审"两阶段状态需要
-      // `ApprovalRecord`（T13 范围）持久化"初审已过"这一中间事实，本任务尚未
-      // 建成该实体，无法安全区分"这是第一轮初审"还是"越级终审"。保守起见，
-      // 仅有 `+PL`（不含 `DH+`/`IC`）的调用者一律视为"尝试跳过初审直接终审"
-      // 拒绝，T13 落地 `ApprovalRecord` 后需回填真正的两阶段判定。
-      throw forbiddenRole("这一步需要部长或指导老师来定，项目组长先初审");
     }
 
     if (dto.decision === "rejected") {
-      // 《数据模型》§13.1.1：`rejected` 仅适用于 `task_self_creation`（立项
-      // 审批）场景，交付审核（本端点）的非通过结果只有 `rework_required`，
-      // 不新增状态机未定义的弧（`pending_review` 无 `rejected` 出弧）。
+      // 《数据模型》§13.1.1：`pending_review` 状态机无 `rejected` 出弧
+      // （`../task-state-machine.ts` `LEGAL_TRANSITIONS`），交付审核（本
+      // 端点）的非通过结果只有 `rework_required`；`rejected` 仅用于任务
+      // 立项审批（`task_self_creation`），不经本端点。
       throw validationFailed("交付审核只能选择通过或返工，驳回仅用于任务立项审批");
     }
+
+    if (task.status !== "pending_review") {
+      throw stateTransitionIllegal("这个任务现在不在待审核状态，刷新看看最新情况再操作");
+    }
+
+    const cycleStart = await this.getCurrentReviewCycleStartAt(task.id);
+
+    // -------------------------------------------------------------------
+    // 项目组长初审（仅 `+PL`、无 `DH+`/`IC` 权限的调用者，《接口》§3.2 行10
+    // 权限列"`+PL`（`initial_by_project_leader`，仅初审）"）——只写
+    // `ApprovalRecord`，`Task.status` 原地不动（trap-4）。
+    // -------------------------------------------------------------------
+    if (!hasFinalAuthority) {
+      if (dto.decision !== "approved") {
+        throw forbiddenRole("项目组长初审只能标记通过，返工/驳回需要部长或指导老师来定");
+      }
+
+      const existing = await this.approvalService.findBySubject(
+        "task_delivery_review",
+        task.id,
+        cycleStart,
+      );
+      const alreadyInitialReviewed = existing.some(
+        (r) => r.reviewRound === "initial_by_project_leader" && r.decision === "approved",
+      );
+      if (alreadyInitialReviewed) {
+        throw businessRuleRejected("这个任务本轮已经初审过了，等部长/指导老师终审就行");
+      }
+
+      const approval = await this.approvalService.create({
+        subjectType: "task_delivery_review",
+        subjectId: task.id,
+        reviewRound: "initial_by_project_leader",
+        approverMemberId: callerId,
+        decision: "approved",
+        comment: dto.comment ?? null,
+      });
+      return { task: toTaskView(task), approval: toApprovalView(approval) };
+    }
+
+    // -------------------------------------------------------------------
+    // 部长/指导老师终审——项目内任务必须先有本轮初审通过记录（PRD §4.2.10
+    // "项目内任务先由项目组长初审，再由部长/指导老师终审"），否则视为越级
+    // 终审，拒绝。
+    // -------------------------------------------------------------------
+    if (task.projectId !== null) {
+      const existing = await this.approvalService.findBySubject(
+        "task_delivery_review",
+        task.id,
+        cycleStart,
+      );
+      const initialApproved = existing.some(
+        (r) => r.reviewRound === "initial_by_project_leader" && r.decision === "approved",
+      );
+      if (!initialApproved) {
+        throw businessRuleRejected("项目内任务需要先经项目组长初审，再由部长/指导老师终审");
+      }
+    }
+
+    const taskType = await this.taskTypeRepo.findOneBy({ id: task.taskTypeId });
+    const isDualReview = taskType?.deliveryReviewMode === "department_head_and_instructor_dual";
+    const finalSubjectType = isDualReview ? "creative_video_dual_review" : "task_delivery_review";
+    const finalReviewRound: ApprovalReviewRound = isDualReview
+      ? this.creativeVideoFinalReviewRoundFor(caller.member.baseRole)
+      : "final_by_department_head";
+    const isChairDeputy = isDualReview && caller.member.baseRole === "chair";
 
     if (dto.decision === "rework_required") {
       if (!dto.comment) {
         throw validationFailed("要求返工需要说明返工理由");
       }
+      const approval = await this.approvalService.create({
+        subjectType: finalSubjectType,
+        subjectId: task.id,
+        reviewRound: finalReviewRound,
+        approverMemberId: callerId,
+        decision: "rework_required",
+        comment: dto.comment,
+        isChairDeputyForInstructor: isChairDeputy,
+      });
       const saved = await this.applyTransition(task, "reworking", {
         triggerSource: "manual_web",
         triggeredByMemberId: callerId,
         reason: dto.comment,
-        // [待T13补充]：`ApprovalRecord` 尚未建成，此处生成占位 id 仅用于满足
-        // 状态机"currentReworkSourceApprovalId 非空"不变量；T13 落地后应替换
-        // 为真实 `ApprovalRecord.id`。
-        reworkSourceApprovalId: randomUUID(),
+        reworkSourceApprovalId: approval.id,
         deadlineExtendedOnRework: dto.extendDeadline ?? false,
       });
-      return { task: toTaskView(saved) };
+      return { task: toTaskView(saved), approval: toApprovalView(approval) };
     }
 
     // decision === "approved"
-    const taskType = await this.taskTypeRepo.findOneBy({ id: task.taskTypeId });
-    if (taskType?.deliveryReviewMode === "department_head_and_instructor_dual") {
-      // [待T13补充，卡片661行明文授权的 SKIP 场景]：创意视频"双审齐全"判定
-      // 依赖 `ApprovalRecord` 累计部长 + 指导老师两条独立审批意见，本任务
-      // 尚未建成该实体，无法安全判断"是否已双审齐全"、也无法支持"指导老师
-      // 不可用时主席代审"分支。为遵守红线"创意视频未双审齐全禁止
-      // completed"，本桩实现对单次通过一律拒绝直接完成（不冒险误判
-      // completed），T13 落地 `ApprovalRecord` 后须回填真正的双审累加/主席
-      // 代审逻辑并消除本 SKIP（对应测试见 `task.spec.ts` `it.skip`）。
-      throw businessRuleRejected("这是翻拍视频，需要部长和指导老师都通过才算完成");
+    if (!isDualReview) {
+      const approval = await this.approvalService.create({
+        subjectType: finalSubjectType,
+        subjectId: task.id,
+        reviewRound: finalReviewRound,
+        approverMemberId: callerId,
+        decision: "approved",
+        comment: dto.comment ?? null,
+      });
+      const saved = await this.applyTransition(task, "completed", {
+        triggerSource: "manual_web",
+        triggeredByMemberId: callerId,
+        reason: dto.comment ?? null,
+      });
+      return { task: toTaskView(saved), approval: toApprovalView(approval) };
+    }
+
+    // 创意视频双审：部长 + 指导老师（或主席代审）两条独立记录都需
+    // `approved` 才算齐全——红线"创意视频未双审齐全时禁止标记 completed"。
+    const approval = await this.approvalService.create({
+      subjectType: "creative_video_dual_review",
+      subjectId: task.id,
+      reviewRound: finalReviewRound,
+      approverMemberId: callerId,
+      decision: "approved",
+      comment: dto.comment ?? null,
+      isChairDeputyForInstructor: isChairDeputy,
+    });
+
+    const dualComplete = await this.approvalService.evaluateCreativeVideoDualReviewCompletion(
+      task.id,
+      cycleStart,
+    );
+    if (!dualComplete) {
+      // 只过一项——`Task.status` 原地保持 `pending_review`，不得误判 completed。
+      return { task: toTaskView(task), approval: toApprovalView(approval) };
     }
 
     const saved = await this.applyTransition(task, "completed", {
@@ -712,7 +840,7 @@ export class TaskService {
       triggeredByMemberId: callerId,
       reason: dto.comment ?? null,
     });
-    return { task: toTaskView(saved) };
+    return { task: toTaskView(saved), approval: toApprovalView(approval) };
   }
 
   // ---------------------------------------------------------------------
@@ -859,6 +987,41 @@ export class TaskService {
     });
     const roleCodes = computeRoleCodes(member, activeRoleAssignments);
     return { member, roleCodes };
+  }
+
+  /**
+   * `reviewTask()` 专用：创意视频终审 round 判定——`baseRole='instructor'`
+   * 时为指导老师本人终审；`baseRole='chair'` 时视为指导老师不可用的主席
+   * 代审（PRD §4.2.1/§4.2.10，对应 `ApprovalRecord.isChairDeputyForInstructor
+   * =true`）。`baseRole='department_head'` 走 `final_by_department_head`，
+   * 不经本方法（调用方已用 `isDualReview` 分流）。
+   */
+  private creativeVideoFinalReviewRoundFor(baseRole: MemberBaseRole): ApprovalReviewRound {
+    if (baseRole === "instructor" || baseRole === "chair") {
+      return "final_by_instructor_or_chair_deputy";
+    }
+    return "final_by_department_head";
+  }
+
+  /**
+   * `reviewTask()` 专用：本轮审核周期起点——取该任务最近一次迁入
+   * `pending_review` 的 `TaskStateLog.createdAt`（`submitForReview()`
+   * 首次提交、或返工重新提交时各写入一条）。用于把 `ApprovalRecord` 查询
+   * 收窄到"本轮"，避免返工重新提交后被上一轮周期的陈旧审批记录误判为
+   * "已审过"/"双审已齐全"（交付报告"开放问题"一节）。理论上调用本方法时
+   * `task.status==='pending_review'` 已由上游校验保证，至少存在一条这样的
+   * 日志；返回 `null` 仅作防御性兜底（未找到时不做时间收窄，退化为原有
+   * 全量查询）。
+   */
+  private async getCurrentReviewCycleStartAt(taskId: string): Promise<Date | undefined> {
+    const logs = await this.taskStateLogRepo.find({
+      where: { taskId, toStatus: "pending_review" },
+    });
+    if (logs.length === 0) return undefined;
+    return logs.reduce<Date>(
+      (latest, log) => (log.createdAt.getTime() > latest.getTime() ? log.createdAt : latest),
+      logs[0]!.createdAt,
+    );
   }
 
   private isDHPlus(roleCodes: RoleCode[]): boolean {

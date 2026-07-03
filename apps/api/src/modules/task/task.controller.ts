@@ -145,7 +145,7 @@ export class TaskController {
     return this.taskService.submitForReview(req.user.memberId, id, dto);
   }
 
-  // 《接口》§3.2 行10（`DH+` 已含 `IC`；双审分支 [待T13补充]，见 `task.service.ts`）
+  // 《接口》§3.2 行10（`DH+` 已含 `IC`；`+PL` 仅初审，双审/两阶段判定见 `task.service.ts` `reviewTask()`，T13）
   @Post(":id/review")
   @VisibilityScope("DH+|+PL")
   reviewTask(
