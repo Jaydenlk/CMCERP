@@ -39,7 +39,7 @@ import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { TimetableSlot, Weekday } from "../org/timetable/entities/timetable-slot.entity";
 import { TimetableSubmission } from "../org/timetable/entities/timetable-submission.entity";
 import { AvailabilityOverride } from "../org/timetable/entities/availability-override.entity";
-import { FakeTaskDb, makeFakeRepo } from "./test-support/fake-task-db";
+import { FakeTaskDb, makeFakeRepo, makeFakeTaskAssignmentRepo } from "./test-support/fake-task-db";
 
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { JwtStrategy } from "../auth/strategies/jwt.strategy";
@@ -77,7 +77,7 @@ async function buildTestHarness(): Promise<TestHarness> {
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
       { provide: getRepositoryToken(Task), useValue: makeFakeRepo(db.tasks) },
       { provide: getRepositoryToken(TaskType), useValue: makeFakeRepo(db.taskTypes) },
-      { provide: getRepositoryToken(TaskAssignment), useValue: makeFakeRepo(db.taskAssignments) },
+      { provide: getRepositoryToken(TaskAssignment), useValue: makeFakeTaskAssignmentRepo(db) },
       { provide: getRepositoryToken(TaskStateLog), useValue: makeFakeRepo(db.taskStateLogs) },
       {
         provide: getRepositoryToken(TaskChecklistItem),
@@ -648,6 +648,140 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       expect(expiredRes.status).toBe(409);
       expect(expiredRes.body.error.code).toBe("STATE_TRANSITION_ILLEGAL");
     });
+
+    // ---------------------------------------------------------------------
+    // square_claim（任务广场认领）—— 返修 T12 必修1：审计发现修复前
+    // respondAssignment() 硬性要求 inviteeMemberId===callerId，但
+    // square_claim 创建的 assignment 该字段恒为 null，广场任务无人能抢。
+    // ---------------------------------------------------------------------
+    it("[正常][返修] square_claim 任务广场认领成功——任意符合条件成员可认领（PRD §4.2.4）", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const claimer = makeMember({ baseRole: "staff" });
+      harness.db.members.push(deptHead, claimer);
+
+      const task = makeTask({ createdByMemberId: deptHead.id, status: "dispatched_pending_accept" });
+      harness.db.tasks.push(task);
+      const assignment = makeTaskAssignment({
+        taskId: task.id,
+        method: "square_claim",
+        assignedByMemberId: null,
+        inviteeMemberId: null,
+        claimedByMemberId: null,
+        confirmStatus: "awaiting_confirmation",
+      });
+      harness.db.taskAssignments.push(assignment);
+
+      const token = await issueToken(harness.jwtService, claimer.id);
+      const res = await request(harness.app.getHttpServer())
+        .post(`/tasks/assignments/${assignment.id}/respond`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ decision: "accept" })
+        .expect(201);
+
+      expect(res.body.task.status).toBe("accepted_in_progress");
+      expect(res.body.assignment.claimedByMemberId).toBe(claimer.id);
+      expect(res.body.assignment.confirmStatus).toBe("confirmed");
+    });
+
+    it("[异常][返修] square_claim 二次认领同一 assignment → RESOURCE_CONFLICT（先到先得，原子性）", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const claimerA = makeMember({ baseRole: "staff" });
+      const claimerB = makeMember({ baseRole: "staff" });
+      harness.db.members.push(deptHead, claimerA, claimerB);
+
+      const task = makeTask({ createdByMemberId: deptHead.id, status: "dispatched_pending_accept" });
+      harness.db.tasks.push(task);
+      const assignment = makeTaskAssignment({
+        taskId: task.id,
+        method: "square_claim",
+        assignedByMemberId: null,
+        inviteeMemberId: null,
+        claimedByMemberId: null,
+        confirmStatus: "awaiting_confirmation",
+      });
+      harness.db.taskAssignments.push(assignment);
+
+      const tokenA = await issueToken(harness.jwtService, claimerA.id);
+      const tokenB = await issueToken(harness.jwtService, claimerB.id);
+      const makeClaimRequest = (token: string) =>
+        request(harness.app.getHttpServer())
+          .post(`/tasks/assignments/${assignment.id}/respond`)
+          .set("Authorization", `Bearer ${token}`)
+          .send({ decision: "accept" });
+
+      const [resA, resB] = await Promise.all([makeClaimRequest(tokenA), makeClaimRequest(tokenB)]);
+
+      const statuses = [resA.status, resB.status].sort();
+      expect(statuses).toEqual([201, 409]);
+      const successCount = [resA, resB].filter((r) => r.status === 201).length;
+      expect(successCount).toBe(1); // 判据：并发二抢不得两次都成功
+
+      const conflictRes = [resA, resB].find((r) => r.status === 409);
+      expect(conflictRes?.body.error.code).toBe("RESOURCE_CONFLICT");
+    });
+
+    it("[异常][返修] 不符合条件成员（当前时段与已确认课表冲突）认领 → BUSINESS_RULE_REJECTED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const claimer = makeMember({ baseRole: "staff" });
+      harness.db.members.push(deptHead, claimer);
+
+      const shootStartAt = new Date("2026-07-06T10:00:00.000Z");
+      const task = makeTask({
+        createdByMemberId: deptHead.id,
+        status: "dispatched_pending_accept",
+        shootStartAt,
+      });
+      harness.db.tasks.push(task);
+      const assignment = makeTaskAssignment({
+        taskId: task.id,
+        method: "square_claim",
+        assignedByMemberId: null,
+        inviteeMemberId: null,
+        claimedByMemberId: null,
+        confirmStatus: "awaiting_confirmation",
+      });
+      harness.db.taskAssignments.push(assignment);
+
+      const submission = {
+        id: randomUUID(),
+        memberId: claimer.id,
+        submitChannel: "dept_head_fill",
+        submittedByMemberId: deptHead.id,
+        rawImageAttachment: null,
+        ocrRawResult: null,
+        confirmStatus: "confirmed",
+        confirmedByMemberId: claimer.id,
+        confirmedAt: new Date(),
+        correctionNote: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as TimetableSubmission;
+      harness.db.timetableSubmissions.push(submission);
+      harness.db.timetableSlots.push({
+        id: randomUUID(),
+        memberId: claimer.id,
+        submissionId: submission.id,
+        weekday: WEEKDAYS[shootStartAt.getUTCDay()],
+        startHour: shootStartAt.getUTCHours(),
+        endHour: shootStartAt.getUTCHours() + 1,
+        busyType: "class",
+        label: "冲突课程",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as TimetableSlot);
+
+      const token = await issueToken(harness.jwtService, claimer.id);
+      const res = await request(harness.app.getHttpServer())
+        .post(`/tasks/assignments/${assignment.id}/respond`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ decision: "accept" });
+
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe("BUSINESS_RULE_REJECTED");
+    });
   });
 
   // =====================================================================
@@ -725,6 +859,7 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
         .send({ newAssigneeMemberId: newAssignee.id, reason: "尝试改派" });
 
       expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("STATE_TRANSITION_ILLEGAL");
     });
   });
 
@@ -772,6 +907,66 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
 
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe("FORBIDDEN_ROLE");
+    });
+
+    it("[返修][必修2] 跳阶段（非相邻推进）留痕供复核；相邻推进不产生冗余日志", async () => {
+      harness = await buildTestHarness();
+      const holder = makeMember({ baseRole: "staff" });
+      harness.db.members.push(holder);
+
+      // 子场景 A：pre_communication 直接跳 delivery（非相邻推进）——
+      // 《接口》§3.2 本行判据要求"记录跳跃日志供复核"。
+      const skipTask = makeTask({
+        createdByMemberId: holder.id,
+        status: "accepted_in_progress",
+        progressStage: "pre_communication",
+      });
+      harness.db.tasks.push(skipTask);
+      harness.db.taskAssignments.push(
+        makeTaskAssignment({
+          taskId: skipTask.id,
+          inviteeMemberId: holder.id,
+          confirmStatus: "confirmed",
+        }),
+      );
+
+      const token = await issueToken(harness.jwtService, holder.id);
+      await request(harness.app.getHttpServer())
+        .patch(`/tasks/${skipTask.id}/progress`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ progressStage: "delivery" })
+        .expect(200);
+
+      const skipLogs = harness.db.taskStateLogs.filter((l) => l.taskId === skipTask.id);
+      expect(skipLogs).toHaveLength(1);
+      expect(skipLogs[0]?.fromStatus).toBe("accepted_in_progress");
+      expect(skipLogs[0]?.toStatus).toBe("accepted_in_progress"); // 红线：不发明新状态，status 不变
+      expect(skipLogs[0]?.reason).toContain("pre_communication");
+      expect(skipLogs[0]?.reason).toContain("delivery");
+
+      // 子场景 B：pre_communication -> shooting（相邻推进）——不应产生冗余日志。
+      const adjacentTask = makeTask({
+        createdByMemberId: holder.id,
+        status: "accepted_in_progress",
+        progressStage: "pre_communication",
+      });
+      harness.db.tasks.push(adjacentTask);
+      harness.db.taskAssignments.push(
+        makeTaskAssignment({
+          taskId: adjacentTask.id,
+          inviteeMemberId: holder.id,
+          confirmStatus: "confirmed",
+        }),
+      );
+
+      await request(harness.app.getHttpServer())
+        .patch(`/tasks/${adjacentTask.id}/progress`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ progressStage: "shooting" })
+        .expect(200);
+
+      const adjacentLogs = harness.db.taskStateLogs.filter((l) => l.taskId === adjacentTask.id);
+      expect(adjacentLogs).toHaveLength(0);
     });
   });
 
@@ -987,6 +1182,7 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
         .send({ reason: "尝试取消" });
 
       expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("STATE_TRANSITION_ILLEGAL");
     });
   });
 

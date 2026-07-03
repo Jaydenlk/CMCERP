@@ -23,7 +23,7 @@ import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { TimetableSlot, Weekday } from "../org/timetable/entities/timetable-slot.entity";
 import { TimetableSubmission } from "../org/timetable/entities/timetable-submission.entity";
 import { AvailabilityOverride } from "../org/timetable/entities/availability-override.entity";
-import { Task, TaskStatus } from "./entities/task.entity";
+import { Task, TaskProgressStage, TaskStatus } from "./entities/task.entity";
 import { TaskType } from "./entities/task-type.entity";
 import { TaskAssignment } from "./entities/task-assignment.entity";
 import { TaskStateLog } from "./entities/task-state-log.entity";
@@ -97,6 +97,20 @@ const WEEKDAY_BY_JS_DAY: Weekday[] = ["sun", "mon", "tue", "wed", "thu", "fri", 
 const ACTIVE_CONFLICT_STATUSES: readonly TaskStatus[] = [
   "dispatched_pending_accept",
   "accepted_in_progress",
+];
+
+/**
+ * `progressStage` 固定推进顺序——`PATCH /tasks/:id/progress` 用于判断本次
+ * 更新是否"相邻推进"（《接口》§3.2 该行判据："跳阶段...允许，但记录跳跃
+ * 日志供复核"）。仅用于计算日志是否需要落盘，不构成任何强制约束
+ * （红线：进度条本身允许任意跳转，PRD §4.2.7）。
+ */
+const PROGRESS_STAGE_ORDER: readonly TaskProgressStage[] = [
+  "pre_communication",
+  "shooting",
+  "rough_cut",
+  "fine_cut",
+  "delivery",
 ];
 
 function generateTaskNo(): string {
@@ -410,6 +424,15 @@ export class TaskService {
     const assignment = await this.taskAssignmentRepo.findOneBy({ id: assignmentId });
     if (!assignment) throw notFound();
 
+    // square_claim（任务广场）走独立认领分支——修复审计发现的功能缺口：
+    // square_claim 创建的 assignment `inviteeMemberId` 恒为 `null`（见
+    // `TaskAssignment` 实体字段注释"claimedByMemberId 用于抢单人"），若继续
+    // 走下方"必须是 inviteeMemberId===callerId 的受邀人"判断，广场任务永远
+    // 无人能认领。详见 `claimSquareAssignment()` 头部注释（PRD §4.2.4）。
+    if (assignment.method === "square_claim") {
+      return this.claimSquareAssignment(callerId, assignment, dto);
+    }
+
     if (assignment.inviteeMemberId !== callerId) {
       throw forbiddenRole("这个邀请不是发给你的");
     }
@@ -442,6 +465,74 @@ export class TaskService {
       reason: dto.declineReason ?? null,
     });
     return { task: toTaskView(savedTask), assignment: toAssignmentView(savedAssignment) };
+  }
+
+  /**
+   * `POST /tasks/assignments/:id/respond` 对 `method='square_claim'`
+   * assignment 的专属认领分支——PRD §4.2.4"任务广场：任务发布到公开任务池，
+   * 符合条件的成员可自主接单"。修复前 `respondAssignment()` 硬性要求
+   * `assignment.inviteeMemberId===callerId`，但 square_claim 创建的
+   * assignment 该字段恒为 `null`（`claimedByMemberId` 才是抢单人落点，见
+   * `../task/entities/task-assignment.entity.ts` 字段注释），导致广场任务
+   * 无人能抢——本方法即修复该功能缺口，任意"符合条件"成员均可调用本端点
+   * `accept` 完成认领，不要求任何预先绑定的邀请关系。
+   */
+  private async claimSquareAssignment(
+    callerId: string,
+    assignment: TaskAssignment,
+    dto: RespondAssignmentDto,
+  ) {
+    if (dto.decision !== "accept") {
+      // 任务广场没有"受邀人"，不存在可拒绝的邀请对象——PRD §4.2.4 只描述
+      // "符合条件者可自主接单"这一正向动作，不认领本身即等同于放弃。
+      throw businessRuleRejected("任务广场的任务不需要拒绝，不认领就可以了");
+    }
+
+    const task = await this.taskRepo.findOneBy({ id: assignment.taskId });
+    if (!task) throw notFound();
+
+    // 资格判定（PRD §4.2.4"符合条件的成员可自主接单"）：复用 dispatch 分支
+    // 既有的"已确认课表冲突"判定本体 `hasConfirmedTimetableConflict()`
+    // （原 `assertNoConfirmedTimetableConflict()` 抽取，逻辑与 dispatch 完全
+    // 一致，未新增判据），结果映射为 `BUSINESS_RULE_REJECTED`——与 dispatch
+    // 分支映射的 `RESOURCE_CONFLICT` 语义刻意不同：dispatch 是负责人指派
+    // 操作因目标对象状态被拒绝，claim 是认领人自身不满足接单条件。
+    // [设计决定，见交付报告]：PRD §4.2.4 未给出"符合条件"的机械可判定量化
+    // 全集；`requiredSkillTags`（Task 字段）技能维度需联表 `MemberSkill`
+    // （org 模块），本轮返修严格限定三处修复范围、不新增跨模块仓储依赖，
+    // 故仅落地本次审计明确点名可复用的"已确认课表冲突"这一维度。若产品侧
+    // 要求技能维度也硬性拦截认领资格，需另开任务补齐 `MemberSkill` 注入。
+    if (await this.hasConfirmedTimetableConflict(callerId, task)) {
+      throw businessRuleRejected("这个时间你有课，不符合认领条件");
+    }
+
+    // 原子认领（先到先得）：单条条件 UPDATE...WHERE，真实 Postgres 下由行锁
+    // 保证互斥，不做"先查后判断再写"的非原子组合——参照 T03
+    // `../auth/auth.service.ts` `registerWithInviteCode()` 邀请码 `usedCount`
+    // 原子 UPDATE 的同一精神。命中 0 行即视为已被抢先认领。
+    const claimResult = await this.taskAssignmentRepo
+      .createQueryBuilder()
+      .update(TaskAssignment)
+      .set({ claimedByMemberId: callerId, confirmStatus: "confirmed" })
+      .where(
+        'id = :id AND method = :method AND "claimedByMemberId" IS NULL AND "confirmStatus" = :awaitingStatus',
+        { id: assignment.id, method: "square_claim", awaitingStatus: "awaiting_confirmation" },
+      )
+      .execute();
+
+    if (claimResult.affected === 0) {
+      throw resourceConflictTask("这个任务已经被别人抢先认领了，看看广场里其他任务吧");
+    }
+
+    const claimedAssignment = await this.taskAssignmentRepo.findOneBy({ id: assignment.id });
+    if (!claimedAssignment) throw notFound();
+
+    const savedTask = await this.applyTransition(task, "accepted_in_progress", {
+      triggerSource: "manual_web",
+      triggeredByMemberId: callerId,
+    });
+
+    return { task: toTaskView(savedTask), assignment: toAssignmentView(claimedAssignment) };
   }
 
   // ---------------------------------------------------------------------
@@ -503,6 +594,30 @@ export class TaskService {
       if (!holderIds.includes(callerId)) {
         throw forbiddenRole("这个任务现在不是你在跟进");
       }
+    }
+
+    // 《接口》§3.2 本行判据原文："跳阶段（如 pre_communication 直接跳
+    // delivery）→ 允许（进度条阶段非强状态机，PRD §4.2.7 明确进度条与状态机
+    // 独立），但记录跳跃日志供复核"。红线：本方法不调用 `applyTransition()`/
+    // `transition()`，不发明新状态、不动状态机——留痕方式改为直接写一条
+    // `fromStatus=toStatus=当前 task.status` 的 `TaskStateLog`，`reason`
+    // 落"进度阶段跳跃"明细，供 `GET /tasks/:id/state-logs` 复核查询定位。
+    // "非相邻推进"机械判据：`dto.progressStage` 的固定顺序下标不等于当前
+    // `progressStage` 下标 +1（含同阶段重复提交、倒退、多级跳过三种情形），
+    // 相邻推进（下标恰好 +1）不写日志，避免冗余记录。
+    const fromIndex = PROGRESS_STAGE_ORDER.indexOf(task.progressStage);
+    const toIndex = PROGRESS_STAGE_ORDER.indexOf(dto.progressStage);
+    if (toIndex !== fromIndex + 1) {
+      await this.taskStateLogRepo.save(
+        this.taskStateLogRepo.create({
+          taskId: task.id,
+          fromStatus: task.status,
+          toStatus: task.status,
+          triggeredByMemberId: callerId,
+          triggerSource: "manual_web",
+          reason: `进度阶段跳跃留痕（非相邻推进，供复核）：progressStage ${task.progressStage} -> ${dto.progressStage}`,
+        }),
+      );
     }
 
     task.progressStage = dto.progressStage;
@@ -817,8 +932,21 @@ export class TaskService {
    * 《接口》§3.2 dispatch 行异常测试要点：目标成员当前时段与已 `confirmed`
    * 的课表冲突时拦截；未确认课表仅为软警告，不在此处拦截（不同分支不同
    * 严格度，符合文档字面描述"仅当明确冲突且已确认课表时才拦截"）。
+   *
+   * 本方法抽取出布尔判定本体 `hasConfirmedTimetableConflict()`，供
+   * `claimSquareAssignment()`（square_claim 认领资格判定，PRD §4.2.4）复用
+   * 同一套冲突检测逻辑；两个调用方对"命中冲突"映射的错误语义不同
+   * （dispatch→`RESOURCE_CONFLICT`，claim→`BUSINESS_RULE_REJECTED`），故各自
+   * 保留独立的抛错包装，逻辑本体不重复实现。
    */
   private async assertNoConfirmedTimetableConflict(memberId: string, task: Task): Promise<void> {
+    if (await this.hasConfirmedTimetableConflict(memberId, task)) {
+      throw resourceConflictTask("这个时间他有课，换个人？");
+    }
+  }
+
+  /** `assertNoConfirmedTimetableConflict()`/`claimSquareAssignment()` 共用的判定本体。 */
+  private async hasConfirmedTimetableConflict(memberId: string, task: Task): Promise<boolean> {
     const weekday = WEEKDAY_BY_JS_DAY[task.shootStartAt.getUTCDay()];
     const hour = task.shootStartAt.getUTCHours();
     const slots = await this.timetableSlotRepo.find({ where: { memberId, weekday } });
@@ -826,9 +954,10 @@ export class TaskService {
     for (const slot of overlapping) {
       const submission = await this.timetableSubmissionRepo.findOneBy({ id: slot.submissionId });
       if (submission?.confirmStatus === "confirmed") {
-        throw resourceConflictTask("这个时间他有课，换个人？");
+        return true;
       }
     }
+    return false;
   }
 
   /** 改派冲突判定：目标成员是否已在另一个"进行中"任务且拍摄时间重叠 */
