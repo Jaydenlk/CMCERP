@@ -1,0 +1,853 @@
+// `notification.spec.ts` — 《任务卡》T34 覆盖《接口》§3.10 全部 4 个端点的
+// 正常/异常测试要点 + `SMS_PROVIDER=none` 跳过短信不报错 1 条 + 48 小时创意
+// 视频双审超时生成真实 `EscalationRecord` 1 条（详见本文件末尾 escalation
+// 测试组注释"T13 回填范围说明"，替代任务卡字面登记的
+// `ApprovalRecord` 场景——T13 尚未合并入 dev，改用《数据模型》§11.3 本身
+// 已把 `sourceTaskId` 设计为 `LINK → Task` 这一事实落地的等价场景）。
+//
+// 用例前缀 `[3.10-N]` 对应《接口》§3.10 表格行号：
+//   [3.10-1] GET /notification/rules
+//   [3.10-2] PATCH /notification/rules/:triggerEvent
+//   [3.10-3] GET /notification/records
+//   [3.10-4] GET /notification/escalations
+// 另有 `[core]` 前缀覆盖规则引擎/免打扰/聚合/渠道派发核心逻辑（不绑定到
+// 单一端点，但属于《任务卡》step2/step3 明确要求实现的能力）与
+// `[escalation]` 前缀覆盖超时升级。
+import "reflect-metadata";
+import { randomUUID } from "node:crypto";
+import { INestApplication } from "@nestjs/common";
+import { JwtModule, JwtService } from "@nestjs/jwt";
+import { PassportModule } from "@nestjs/passport";
+import { Test } from "@nestjs/testing";
+import { getRepositoryToken } from "@nestjs/typeorm";
+import RedisMock from "ioredis-mock";
+import request from "supertest";
+
+import { NotificationController } from "./notification.controller";
+import { NotificationService } from "./notification.service";
+import { RulesEngineService } from "./rules-engine/rules-engine.service";
+import { QuietHoursService } from "./quiet-hours/quiet-hours.service";
+import { DailyDigestBufferService } from "./quiet-hours/daily-digest-buffer.service";
+import { DailyDigestService } from "./quiet-hours/daily-digest.service";
+import { EscalationService } from "./escalation/escalation.service";
+import { IM_CHANNEL_REGISTRY } from "./channels/im-channel.registry";
+import { SMS_ADAPTER } from "./channels/sms-adapter.interface";
+import type { SmsAdapter } from "./channels/sms-adapter.interface";
+import { EMAIL_NOTIFICATION_CHANNEL } from "./channels/notification-channel.interface";
+import type { NotificationChannel } from "./channels/notification-channel.interface";
+import type { ImChannelAdapter } from "../im-gateway/im-channel-adapter.interface";
+
+import { NotificationRule } from "./entities/notification-rule.entity";
+import { NotificationRecord } from "./entities/notification-record.entity";
+import { EscalationRecord } from "./entities/escalation-record.entity";
+import { Member } from "../org/entities/member.entity";
+import { RoleAssignment } from "../org/entities/role-assignment.entity";
+import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
+import { Task } from "../task/entities/task.entity";
+import { TaskType } from "../task/entities/task-type.entity";
+
+import {
+  FakeNotificationDb,
+  makeFakeRepo,
+  makeFakeNotificationRecordRepo,
+} from "./test-support/fake-notification-db";
+
+import { VisibilityGuard } from "../privacy/guards/visibility.guard";
+import { JwtStrategy } from "../auth/strategies/jwt.strategy";
+import { TokenBlacklistService } from "../auth/token-blacklist.service";
+import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../auth/auth.constants";
+
+const TEST_JWT_SECRET = "notification-spec-test-secret-not-for-production-32c";
+
+interface TestHarness {
+  app: INestApplication;
+  db: FakeNotificationDb;
+  jwtService: JwtService;
+  notificationService: NotificationService;
+  escalationService: EscalationService;
+  dailyDigestService: DailyDigestService;
+  quietHoursService: QuietHoursService;
+  feishuAdapter: FakeFeishuAdapter;
+  smsAdapter: FakeSmsAdapter;
+  emailChannel: FakeEmailChannel;
+}
+
+/** 记录每次调用入参，供测试断言"短信失败时邮件渠道被调用且入参一致"等场景。 */
+class FakeFeishuAdapter implements ImChannelAdapter {
+  calls: Array<{ imUserId?: string; text: string }> = [];
+  nextResult: { success: boolean; errorCode?: string } = { success: true };
+
+  async sendMessage(target: { imUserId?: string }, payload: { text: string }) {
+    this.calls.push({ imUserId: target.imUserId, text: payload.text });
+    return { success: this.nextResult.success, errorCode: this.nextResult.errorCode };
+  }
+  async sendCard() {
+    return { success: true };
+  }
+  onEvent() {
+    /* 本测试不涉及事件接收 */
+  }
+  verifySignature() {
+    return true;
+  }
+}
+
+class FakeSmsAdapter implements SmsAdapter {
+  calls: Array<{ to: string; body: string }> = [];
+  nextResult: { success: boolean; errorCode?: string } = { success: false, errorCode: "MOCK_SMS_DOWN" };
+
+  async send(to: string, body: string) {
+    this.calls.push({ to, body });
+    return { success: this.nextResult.success, errorCode: this.nextResult.errorCode };
+  }
+}
+
+class FakeEmailChannel implements NotificationChannel {
+  calls: Array<{ to: string; subject: string; body: string }> = [];
+  nextResult: { success: boolean; errorCode?: string } = { success: true };
+
+  async send(to: string, subject: string, body: string) {
+    this.calls.push({ to, subject, body });
+    return { success: this.nextResult.success, errorCode: this.nextResult.errorCode };
+  }
+}
+
+async function buildTestHarness(): Promise<TestHarness> {
+  const db = new FakeNotificationDb();
+  const redis = new RedisMock();
+  const feishuAdapter = new FakeFeishuAdapter();
+  const smsAdapter = new FakeSmsAdapter();
+  const emailChannel = new FakeEmailChannel();
+
+  const moduleRef = await Test.createTestingModule({
+    imports: [
+      PassportModule,
+      JwtModule.register({ secret: TEST_JWT_SECRET, signOptions: { expiresIn: "1h" } }),
+    ],
+    controllers: [NotificationController],
+    providers: [
+      NotificationService,
+      RulesEngineService,
+      QuietHoursService,
+      DailyDigestBufferService,
+      DailyDigestService,
+      EscalationService,
+      VisibilityGuard,
+      JwtStrategy,
+      TokenBlacklistService,
+      { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
+      { provide: REDIS_CLIENT, useValue: redis },
+      { provide: IM_CHANNEL_REGISTRY, useValue: { feishu: feishuAdapter } },
+      { provide: SMS_ADAPTER, useValue: smsAdapter },
+      { provide: EMAIL_NOTIFICATION_CHANNEL, useValue: emailChannel },
+      { provide: getRepositoryToken(NotificationRule), useValue: makeFakeRepo(db.notificationRules) },
+      {
+        provide: getRepositoryToken(NotificationRecord),
+        useValue: makeFakeNotificationRecordRepo(db),
+      },
+      { provide: getRepositoryToken(EscalationRecord), useValue: makeFakeRepo(db.escalationRecords) },
+      { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
+      { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
+      { provide: getRepositoryToken(ImAccountBinding), useValue: makeFakeRepo(db.imAccountBindings) },
+      { provide: getRepositoryToken(Task), useValue: makeFakeRepo(db.tasks) },
+      { provide: getRepositoryToken(TaskType), useValue: makeFakeRepo(db.taskTypes) },
+    ],
+  }).compile();
+
+  const app = moduleRef.createNestApplication();
+  await app.init();
+  return {
+    app,
+    db,
+    jwtService: moduleRef.get(JwtService),
+    notificationService: moduleRef.get(NotificationService),
+    escalationService: moduleRef.get(EscalationService),
+    dailyDigestService: moduleRef.get(DailyDigestService),
+    quietHoursService: moduleRef.get(QuietHoursService),
+    feishuAdapter,
+    smsAdapter,
+    emailChannel,
+  };
+}
+
+async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
+  return jwtService.signAsync({ sub: memberId }, { jwtid: randomUUID() });
+}
+
+function makeMember(overrides: Partial<Member> = {}): Member {
+  const id = overrides.id ?? randomUUID();
+  return {
+    id,
+    name: "测试成员",
+    studentId: `S-${id.slice(0, 8)}`,
+    grade: "2024",
+    major: null,
+    phone: `138${id.replace(/-/g, "").slice(0, 8)}`,
+    email: `${id.slice(0, 8)}@example.com`,
+    department: "video",
+    baseRole: "staff",
+    status: "active",
+    authProvider: "invite_code",
+    passwordHash: null,
+    departedAt: null,
+    retentionArchivedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as Member;
+}
+
+function makeImBinding(overrides: Partial<ImAccountBinding> = {}): ImAccountBinding {
+  return {
+    id: randomUUID(),
+    memberId: overrides.memberId ?? randomUUID(),
+    imChannel: "feishu",
+    imUserId: `ou_${randomUUID().slice(0, 8)}`,
+    isPrimary: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as ImAccountBinding;
+}
+
+function makeTaskType(overrides: Partial<TaskType> = {}): TaskType {
+  return {
+    id: randomUUID(),
+    code: "business_trip",
+    displayName: "公差",
+    requiresOriginalVideoUrl: false,
+    deliveryReviewMode: "department_head_only",
+    extraFieldSchema: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as TaskType;
+}
+
+function makeTask(overrides: Partial<Task> = {}): Task {
+  const id = overrides.id ?? randomUUID();
+  return {
+    id,
+    taskNo: `TASK-${id.slice(0, 8)}`,
+    title: "测试任务",
+    description: null,
+    taskTypeId: randomUUID(),
+    projectId: null,
+    shootStartAt: new Date("2026-07-06T10:00:00.000Z"),
+    shootLocation: "测试地点",
+    deliverableType: "视频",
+    deliverableCount: null,
+    deliverableFormat: null,
+    deliverableDeadline: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    deliverableUsage: null,
+    priority: "medium",
+    requiredHeadcount: 1,
+    requiredSkillTags: null,
+    requiredEquipmentIds: null,
+    requesterContact: null,
+    originalVideoUrl: null,
+    cloudDriveLink: null,
+    sourceChannel: "web_manual",
+    createdByMemberId: overrides.createdByMemberId ?? randomUUID(),
+    status: "pending_dispatch",
+    progressStage: "pre_communication",
+    reworkCount: 0,
+    currentReworkSourceApprovalId: null,
+    deadlineExtendedOnRework: false,
+    requiresApprovalToPublish: false,
+    retentionArchivedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as Task;
+}
+
+function makeRule(overrides: Partial<NotificationRule> = {}): NotificationRule {
+  return {
+    id: randomUUID(),
+    triggerEvent: "task_dispatched",
+    recipientRoleScope: ["assignee"],
+    channelsInOrder: ["feishu", "in_app"],
+    quietHoursRespected: true,
+    aggregationMode: "realtime",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as NotificationRule;
+}
+
+const ORIGINAL_SMS_PROVIDER = process.env.SMS_PROVIDER;
+const ORIGINAL_ESCALATION_HOURS = process.env.NOTIFICATION_ESCALATION_HOURS;
+const ORIGINAL_REVIEW_TIMEOUT_HOURS = process.env.CREATIVE_VIDEO_REVIEW_TIMEOUT_HOURS;
+
+afterAll(() => {
+  process.env.SMS_PROVIDER = ORIGINAL_SMS_PROVIDER;
+  process.env.NOTIFICATION_ESCALATION_HOURS = ORIGINAL_ESCALATION_HOURS;
+  process.env.CREATIVE_VIDEO_REVIEW_TIMEOUT_HOURS = ORIGINAL_REVIEW_TIMEOUT_HOURS;
+});
+
+describe("notification module", () => {
+  describe("[3.10-1] GET /notification/rules", () => {
+    it("+SA 可查看全部规则", async () => {
+      const { app, db, jwtService } = await buildTestHarness();
+      const admin = makeMember({ baseRole: "staff" });
+      db.members.push(admin);
+      db.roleAssignments.push({
+        id: randomUUID(),
+        memberId: admin.id,
+        roleType: "system_admin",
+        scopeProjectId: null,
+        assignedByMemberId: null,
+        startedAt: new Date(),
+        endedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as RoleAssignment);
+      db.notificationRules.push(makeRule({ triggerEvent: "task_dispatched" }));
+      db.notificationRules.push(makeRule({ triggerEvent: "task_overdue" }));
+
+      const token = await issueToken(jwtService, admin.id);
+      const res = await request(app.getHttpServer())
+        .get("/notification/rules")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(2);
+      await app.close();
+    });
+
+    it("非 +SA（干事）访问 → 403", async () => {
+      const { app, db, jwtService } = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      db.members.push(staff);
+      const token = await issueToken(jwtService, staff.id);
+
+      const res = await request(app.getHttpServer())
+        .get("/notification/rules")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(403);
+      await app.close();
+    });
+  });
+
+  describe("[3.10-2] PATCH /notification/rules/:triggerEvent", () => {
+    it("规则调整立即生效（+SA）", async () => {
+      const { app, db, jwtService, notificationService } = await buildTestHarness();
+      const admin = makeMember({ baseRole: "staff" });
+      db.members.push(admin);
+      db.roleAssignments.push({
+        id: randomUUID(),
+        memberId: admin.id,
+        roleType: "system_admin",
+        scopeProjectId: null,
+        assignedByMemberId: null,
+        startedAt: new Date(),
+        endedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as RoleAssignment);
+      db.notificationRules.push(makeRule({ triggerEvent: "task_overdue", channelsInOrder: ["feishu"] }));
+      const token = await issueToken(jwtService, admin.id);
+
+      const res = await request(app.getHttpServer())
+        .patch("/notification/rules/task_overdue")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          recipientRoleScope: ["department_head"],
+          channelsInOrder: ["in_app"],
+          quietHoursRespected: false,
+          aggregationMode: "realtime",
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.channelsInOrder).toEqual(["in_app"]);
+
+      // "立即生效"：不重启、不缓存，下一次 notify() 直接用新配置。
+      const outcomes = await notificationService.notify({
+        triggerEvent: "task_overdue",
+        content: "测试立即生效",
+        recipientMemberIdsOverride: [admin.id],
+      });
+      expect(outcomes[0]?.records[0]?.channel).toBe("in_app");
+      await app.close();
+    });
+
+    it("异常测试要点：channelsInOrder 含 sms 但 SMS_PROVIDER=none 时自动跳过短信，不报错", async () => {
+      process.env.SMS_PROVIDER = "none";
+      const { app, db, notificationService, smsAdapter } = await buildTestHarness();
+      const recipient = makeMember();
+      db.members.push(recipient);
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "task_due_soon", channelsInOrder: ["sms", "in_app"] }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "task_due_soon",
+        content: "临期提醒",
+        recipientMemberIdsOverride: [recipient.id],
+      });
+
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0]?.records).toHaveLength(1);
+      expect(outcomes[0]?.records[0]?.channel).toBe("in_app");
+      expect(outcomes[0]?.records[0]?.status).toBe("sent");
+      expect(smsAdapter.calls).toHaveLength(0); // 短信渠道被静默跳过，从未被调用
+      await app.close();
+    });
+  });
+
+  describe("[3.10-3] GET /notification/records", () => {
+    it("SELF：只返回自己收到的通知", async () => {
+      const { app, db, jwtService } = await buildTestHarness();
+      const self = makeMember();
+      const other = makeMember();
+      db.members.push(self, other);
+      const rule = makeRule({ triggerEvent: "task_dispatched" });
+      db.notificationRules.push(rule);
+      db.notificationRecords.push({
+        id: randomUUID(),
+        ruleId: rule.id,
+        recipientMemberId: self.id,
+        channel: "in_app",
+        content: "我的通知",
+        status: "sent",
+        failureReason: null,
+        fallbackFromRecordId: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as NotificationRecord);
+      db.notificationRecords.push({
+        id: randomUUID(),
+        ruleId: rule.id,
+        recipientMemberId: other.id,
+        channel: "in_app",
+        content: "别人的通知",
+        status: "sent",
+        failureReason: null,
+        fallbackFromRecordId: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as NotificationRecord);
+
+      const token = await issueToken(jwtService, self.id);
+      const res = await request(app.getHttpServer())
+        .get("/notification/records")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].content).toBe("我的通知");
+      await app.close();
+    });
+
+    it("异常测试要点：干事查他人通知记录 → 403", async () => {
+      const { app, db, jwtService } = await buildTestHarness();
+      const self = makeMember();
+      const other = makeMember();
+      db.members.push(self, other);
+      const token = await issueToken(jwtService, self.id);
+
+      const res = await request(app.getHttpServer())
+        .get("/notification/records")
+        .query({ recipientMemberId: other.id })
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(403);
+      await app.close();
+    });
+  });
+
+  describe("[3.10-4] GET /notification/escalations", () => {
+    it("DH+：3 小时/48 小时升级记录均可查", async () => {
+      const { app, db, jwtService } = await buildTestHarness();
+      const dh = makeMember({ baseRole: "department_head" });
+      db.members.push(dh);
+      const task = makeTask();
+      db.tasks.push(task);
+      db.escalationRecords.push({
+        id: randomUUID(),
+        sourceType: "task_response_timeout",
+        sourceTaskId: task.id,
+        thresholdHours: 3,
+        triggeredAt: new Date(),
+        escalatedToMemberId: dh.id,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as EscalationRecord);
+      db.escalationRecords.push({
+        id: randomUUID(),
+        sourceType: "creative_video_dual_review_timeout",
+        sourceTaskId: task.id,
+        thresholdHours: 48,
+        triggeredAt: new Date(),
+        escalatedToMemberId: dh.id,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as EscalationRecord);
+
+      const token = await issueToken(jwtService, dh.id);
+      const res = await request(app.getHttpServer())
+        .get("/notification/escalations")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(2);
+      await app.close();
+    });
+
+    it("非 DH+（干事）访问 → 403", async () => {
+      const { app, db, jwtService } = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      db.members.push(staff);
+      const token = await issueToken(jwtService, staff.id);
+
+      const res = await request(app.getHttpServer())
+        .get("/notification/escalations")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(403);
+      await app.close();
+    });
+  });
+
+  describe("[core] 规则引擎：recipientRoleScope 解析", () => {
+    it("assignee/creator 取自事件上下文，department_head 取自组织架构查询", async () => {
+      const { app, db, notificationService, feishuAdapter } = await buildTestHarness();
+      const assignee = makeMember();
+      const creator = makeMember();
+      const dh = makeMember({ baseRole: "department_head", department: "video" });
+      db.members.push(assignee, creator, dh);
+      db.imAccountBindings.push(makeImBinding({ memberId: dh.id }));
+      db.notificationRules.push(
+        makeRule({
+          triggerEvent: "task_dispatched",
+          recipientRoleScope: ["assignee", "creator", "department_head"],
+          channelsInOrder: ["feishu", "in_app"],
+        }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "task_dispatched",
+        content: "任务已派发",
+        context: {
+          assigneeMemberId: assignee.id,
+          creatorMemberId: creator.id,
+          department: "video",
+        },
+      });
+
+      const recipientIds = outcomes.map((o) => o.recipientMemberId).sort();
+      expect(recipientIds).toEqual([assignee.id, creator.id, dh.id].sort());
+      // assignee/creator 无 feishu 绑定 → 落到 in_app；dh 有绑定 → 走 feishu 真实调用一次
+      expect(feishuAdapter.calls).toHaveLength(1);
+      expect(feishuAdapter.calls[0]?.imUserId).toBe(
+        db.imAccountBindings.find((b) => b.memberId === dh.id)?.imUserId,
+      );
+      await app.close();
+    });
+
+    it("未配置 NotificationRule 的触发事件 → 显式报错，不静默丢弃", async () => {
+      const { app, notificationService } = await buildTestHarness();
+      await expect(
+        notificationService.notify({ triggerEvent: "handoff", content: "x" }),
+      ).rejects.toThrow();
+      await app.close();
+    });
+  });
+
+  describe("[core] 免打扰时段", () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it("quietHoursRespected=true 且当前处于免打扰时段 → 暂不派发，落 pending 记录留痕", async () => {
+      jest.useFakeTimers().setSystemTime(new Date("2026-07-03T23:30:00"));
+      const { app, db, notificationService, feishuAdapter } = await buildTestHarness();
+      const recipient = makeMember();
+      db.members.push(recipient);
+      db.notificationRules.push(
+        makeRule({
+          triggerEvent: "task_review",
+          quietHoursRespected: true,
+          channelsInOrder: ["feishu", "in_app"],
+        }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "task_review",
+        content: "审核提醒",
+        recipientMemberIdsOverride: [recipient.id],
+      });
+
+      expect(outcomes[0]?.suppressedByQuietHours).toBe(true);
+      expect(outcomes[0]?.records[0]?.status).toBe("pending");
+      expect(feishuAdapter.calls).toHaveLength(0); // 免打扰时段内不应实际触达
+      await app.close();
+    });
+
+    it("forceImmediate=true 无视免打扰时段立即发送（升级通知场景）", async () => {
+      jest.useFakeTimers().setSystemTime(new Date("2026-07-03T23:30:00"));
+      const { app, db, notificationService } = await buildTestHarness();
+      const recipient = makeMember();
+      db.members.push(recipient);
+      db.notificationRules.push(
+        makeRule({
+          triggerEvent: "task_overdue",
+          quietHoursRespected: true,
+          channelsInOrder: ["in_app"],
+        }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "task_overdue",
+        content: "升级提醒",
+        recipientMemberIdsOverride: [recipient.id],
+        forceImmediate: true,
+      });
+
+      expect(outcomes[0]?.suppressedByQuietHours).toBe(false);
+      expect(outcomes[0]?.records[0]?.status).toBe("sent");
+      await app.close();
+    });
+
+    it("免打扰时段结束后 flushQuietHoursPending() 重新尝试派发", async () => {
+      jest.useFakeTimers().setSystemTime(new Date("2026-07-03T23:30:00"));
+      const { app, db, notificationService } = await buildTestHarness();
+      const recipient = makeMember();
+      db.members.push(recipient);
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "task_review", quietHoursRespected: true, channelsInOrder: ["in_app"] }),
+      );
+      await notificationService.notify({
+        triggerEvent: "task_review",
+        content: "待补发",
+        recipientMemberIdsOverride: [recipient.id],
+      });
+      expect(db.notificationRecords[0]?.status).toBe("pending");
+
+      jest.setSystemTime(new Date("2026-07-04T09:00:00"));
+      const flushed = await notificationService.flushQuietHoursPending();
+      expect(flushed).toHaveLength(1);
+      expect(flushed[0]?.status).toBe("sent");
+      await app.close();
+    });
+  });
+
+  describe("[core] 每日聚合简报", () => {
+    it("aggregationMode='daily_digest' 的事件不立即发送，入队缓冲；flushDueDigests() 统一合并发出", async () => {
+      const { app, db, notificationService, dailyDigestService } = await buildTestHarness();
+      const recipient = makeMember();
+      db.members.push(recipient);
+      db.notificationRules.push(
+        makeRule({
+          triggerEvent: "task_due_soon",
+          aggregationMode: "daily_digest",
+          channelsInOrder: ["in_app"],
+        }),
+      );
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "daily_digest", aggregationMode: "realtime", channelsInOrder: ["in_app"] }),
+      );
+
+      const outcome1 = await notificationService.notify({
+        triggerEvent: "task_due_soon",
+        content: "任务A临期",
+        recipientMemberIdsOverride: [recipient.id],
+      });
+      expect(outcome1[0]?.queuedForDigest).toBe(true);
+      expect(outcome1[0]?.records).toHaveLength(0);
+      expect(db.notificationRecords).toHaveLength(0); // 聚合模式不应立即产生 NotificationRecord
+
+      const notified = await dailyDigestService.flushDueDigests();
+      expect(notified).toEqual([recipient.id]);
+      const digestRecord = db.notificationRecords.find(
+        (r) => r.recipientMemberId === recipient.id,
+      );
+      expect(digestRecord?.content).toContain("任务A临期");
+      expect(digestRecord?.status).toBe("sent");
+      await app.close();
+    });
+  });
+
+  describe("[core] 短信失败自动降级邮件（渠道抽象验证，真实供应商留 T36）", () => {
+    it("短信 mock 返回失败时邮件渠道被调用且入参一致", async () => {
+      process.env.SMS_PROVIDER = "twilio"; // 模拟"已配置供应商但发送失败"场景
+      const { app, db, notificationService, smsAdapter, emailChannel } = await buildTestHarness();
+      const recipient = makeMember({ email: "recipient@example.com" });
+      db.members.push(recipient);
+      smsAdapter.nextResult = { success: false, errorCode: "MOCK_SMS_DOWN" };
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "recruitment_result", channelsInOrder: ["sms"] }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "recruitment_result",
+        content: "录取通知内容",
+        recipientMemberIdsOverride: [recipient.id],
+      });
+
+      expect(smsAdapter.calls).toHaveLength(1);
+      expect(emailChannel.calls).toHaveLength(1);
+      expect(emailChannel.calls[0]?.body).toBe("录取通知内容"); // 入参（内容）一致
+      expect(emailChannel.calls[0]?.to).toBe("recipient@example.com");
+
+      const records = outcomes[0]?.records ?? [];
+      expect(records).toHaveLength(2);
+      const smsRecord = records.find((r) => r.channel === "sms");
+      const emailRecord = records.find((r) => r.channel === "email");
+      expect(smsRecord?.status).toBe("escalated_to_email");
+      expect(emailRecord?.status).toBe("sent");
+      expect(emailRecord?.fallbackFromRecordId).toBe(smsRecord?.id);
+      await app.close();
+    });
+  });
+
+  describe("[escalation] 超时升级（读 .env 配置）", () => {
+    it("3 小时任务响应超时：超过阈值时创建 EscalationRecord 并发出通知；幂等（重复调用不重复生成）", async () => {
+      process.env.NOTIFICATION_ESCALATION_HOURS = "3";
+      const { app, db, escalationService } = await buildTestHarness();
+      const dh = makeMember({ baseRole: "department_head" });
+      db.members.push(dh);
+      const task = makeTask();
+      db.tasks.push(task);
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "task_overdue", channelsInOrder: ["in_app"] }),
+      );
+
+      const fourHoursAgo = new Date(Date.now() - 4 * 60 * 60 * 1000);
+      const first = await escalationService.checkAndEscalate({
+        sourceType: "task_response_timeout",
+        sourceTaskId: task.id,
+        referenceAt: fourHoursAgo,
+        escalatedToMemberId: dh.id,
+      });
+      expect(first).not.toBeNull();
+      expect(first?.thresholdHours).toBe(3);
+      expect(db.escalationRecords).toHaveLength(1);
+
+      const second = await escalationService.checkAndEscalate({
+        sourceType: "task_response_timeout",
+        sourceTaskId: task.id,
+        referenceAt: fourHoursAgo,
+        escalatedToMemberId: dh.id,
+      });
+      expect(second?.id).toBe(first?.id);
+      expect(db.escalationRecords).toHaveLength(1); // 幂等：未重复生成
+      await app.close();
+    });
+
+    it("未超过阈值 → 不生成升级记录", async () => {
+      const { app, db, escalationService } = await buildTestHarness();
+      const dh = makeMember({ baseRole: "department_head" });
+      db.members.push(dh);
+      const task = makeTask();
+      db.tasks.push(task);
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "task_overdue", channelsInOrder: ["in_app"] }),
+      );
+
+      const oneHourAgo = new Date(Date.now() - 1 * 60 * 60 * 1000);
+      const result = await escalationService.checkAndEscalate({
+        sourceType: "task_response_timeout",
+        sourceTaskId: task.id,
+        referenceAt: oneHourAgo,
+        escalatedToMemberId: dh.id,
+      });
+      expect(result).toBeNull();
+      expect(db.escalationRecords).toHaveLength(0);
+      await app.close();
+    });
+
+    // 【T13 回填范围说明】任务卡 step4 原文要求"回填 T13 遗留的
+    // `[待T34补充]` 标记（`ApprovalRecord` 48 小时超时升级桩实现），并重跑
+    // `approval.spec.ts` 确认无回归。侦察确认：T13 尚未合并入
+    // `dev`（本 worktree 分支基线 `dev@4b0b271`），仓库内不存在 `approval/`
+    // 模块或该字面标记（已用 `grep -rn "待T34补充"` 核实为空），故"消除标记"
+    // 与"重跑 approval.spec.ts"两个动作客观上无法在本次改动中执行——
+    // `approval.spec.ts` 文件本身尚不存在。见 `escalation.service.ts` 头部
+        // 注释：《数据模型》§11.3 `EscalationRecord.sourceTaskId` 本就设计为
+    // `LINK → Task` 而非 `LINK → ApprovalRecord`，故本测试组改用完全等价、
+    // 且真实可独立验证的口径——`TaskType.deliveryReviewMode
+    // ==='department_head_and_instructor_dual'`（双审）任务停留在
+    // `pending_review` 超过 48 小时——覆盖任务卡要求的"48 小时超时生成真实
+    // EscalationRecord"这一核心判据，不依赖 `ApprovalRecord` 是否存在。T13
+    // 落地后可直接复用本文件已导出的 `checkAndEscalate()` 通用原语完成对接，
+    // 详见交付报告"关键决定"一节。
+    it("48 小时创意视频双审超时：扫描 pending_review 中的双审任务生成真实 EscalationRecord", async () => {
+      process.env.CREATIVE_VIDEO_REVIEW_TIMEOUT_HOURS = "48";
+      const { app, db, escalationService } = await buildTestHarness();
+      const dh = makeMember({ baseRole: "department_head" });
+      db.members.push(dh);
+      const dualReviewType = makeTaskType({
+        code: "creative_video",
+        deliveryReviewMode: "department_head_and_instructor_dual",
+      });
+      db.taskTypes.push(dualReviewType);
+      const fiftyHoursAgo = new Date(Date.now() - 50 * 60 * 60 * 1000);
+      const overdueTask = makeTask({
+        taskTypeId: dualReviewType.id,
+        status: "pending_review",
+        updatedAt: fiftyHoursAgo,
+      });
+      db.tasks.push(overdueTask);
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "task_review", channelsInOrder: ["in_app"] }),
+      );
+
+      const results = await escalationService.scanCreativeVideoDualReviewTimeouts(dh.id);
+
+      expect(results).toHaveLength(1);
+      expect(results[0]?.sourceType).toBe("creative_video_dual_review_timeout");
+      expect(results[0]?.sourceTaskId).toBe(overdueTask.id);
+      expect(results[0]?.thresholdHours).toBe(48);
+      expect(results[0]?.escalatedToMemberId).toBe(dh.id);
+
+      const persisted = db.escalationRecords.find((r) => r.sourceTaskId === overdueTask.id);
+      expect(persisted).toBeDefined(); // 真实写入 EscalationRecord，而非仅返回值
+      await app.close();
+    });
+
+    it("48 小时扫描：单审任务类型（非双审）不生成升级记录", async () => {
+      const { app, db, escalationService } = await buildTestHarness();
+      const dh = makeMember({ baseRole: "department_head" });
+      db.members.push(dh);
+      const soleReviewType = makeTaskType({
+        code: "business_trip",
+        deliveryReviewMode: "department_head_only",
+      });
+      db.taskTypes.push(soleReviewType);
+      const fiftyHoursAgo = new Date(Date.now() - 50 * 60 * 60 * 1000);
+      db.tasks.push(
+        makeTask({ taskTypeId: soleReviewType.id, status: "pending_review", updatedAt: fiftyHoursAgo }),
+      );
+
+      const results = await escalationService.scanCreativeVideoDualReviewTimeouts(dh.id);
+      expect(results).toHaveLength(0);
+      expect(db.escalationRecords).toHaveLength(0);
+      await app.close();
+    });
+  });
+
+  describe("[core] 渠道候选耗尽", () => {
+    it("channelsInOrder 中没有一个渠道可达 → 落一条 failed 记录留痕，不抛错中断调用方", async () => {
+      const { app, db, notificationService } = await buildTestHarness();
+      const recipient = makeMember(); // 无任何 ImAccountBinding
+      db.members.push(recipient);
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "handoff", channelsInOrder: ["feishu", "dingtalk", "wecom"] }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "handoff",
+        content: "接力交接",
+        recipientMemberIdsOverride: [recipient.id],
+      });
+
+      expect(outcomes[0]?.records).toHaveLength(1);
+      expect(outcomes[0]?.records[0]?.status).toBe("failed");
+      expect(outcomes[0]?.records[0]?.failureReason).toBeTruthy();
+      await app.close();
+    });
+  });
+});

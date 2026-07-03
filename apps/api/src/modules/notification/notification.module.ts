@@ -1,0 +1,72 @@
+// `notification/` 模块装配 — 与 `task/`/`org/`/`privacy/` 同样的接入约定
+// （见 `../task/task.module.ts` 头部注释）：本任务**刻意未**把
+// `NotificationModule` 注册进 `apps/api/src/app.module.ts`（《任务卡》
+// worktree 纪律"app.module.ts/package.json 零改动"）。`NotificationModule`
+// 本文件内是完整、可独立编译的产物；`notification.spec.ts` 用
+// `Test.createTestingModule({ controllers, providers })` 直接装配，同
+// `task.spec.ts`/`org.spec.ts` 既有模式，不需要真实 DB/Redis。
+//
+// 渠道适配器接线（唯一允许引用 `im-gateway/` 具体适配器类的文件——见
+// `channels/im-channel.registry.ts` 头部注释"组合根"说明）：`ImGatewayModule`
+// 当前只导出 `FeishuAdapter`（T08 范围），`dingtalk`/`wecom` 两键在 T37
+// 落地前登记为 `undefined`；`SmsAdapter`/`NotificationChannel`（email）当前
+// 均未绑定任何真实实现（留 T36/T35），对应 DI token 不提供 provider，
+// `@Optional()` 注入侧（`notification.service.ts`）将拿到 `undefined`，
+// 由渠道可达性判断（`resolveChannelTarget()`）自然处理为"跳过"。
+import { Module } from "@nestjs/common";
+import { TypeOrmModule } from "@nestjs/typeorm";
+import { ImGatewayModule } from "../im-gateway/im-gateway.module";
+import { FeishuAdapter } from "../im-gateway/feishu/feishu.adapter";
+import type { ImChannelAdapter } from "../im-gateway/im-channel-adapter.interface";
+import { Member } from "../org/entities/member.entity";
+import { RoleAssignment } from "../org/entities/role-assignment.entity";
+import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
+import { Task } from "../task/entities/task.entity";
+import { TaskType } from "../task/entities/task-type.entity";
+import { NotificationRule } from "./entities/notification-rule.entity";
+import { NotificationRecord } from "./entities/notification-record.entity";
+import { EscalationRecord } from "./entities/escalation-record.entity";
+import { RulesEngineService } from "./rules-engine/rules-engine.service";
+import { QuietHoursService } from "./quiet-hours/quiet-hours.service";
+import { DailyDigestBufferService } from "./quiet-hours/daily-digest-buffer.service";
+import { DailyDigestService } from "./quiet-hours/daily-digest.service";
+import { EscalationService } from "./escalation/escalation.service";
+import { IM_CHANNEL_REGISTRY, ImChannelRegistry } from "./channels/im-channel.registry";
+import { NotificationService } from "./notification.service";
+import { NotificationController } from "./notification.controller";
+
+@Module({
+  imports: [
+    TypeOrmModule.forFeature([
+      NotificationRule,
+      NotificationRecord,
+      EscalationRecord,
+      Member,
+      RoleAssignment,
+      ImAccountBinding,
+      Task,
+      TaskType,
+    ]),
+    ImGatewayModule,
+  ],
+  controllers: [NotificationController],
+  providers: [
+    RulesEngineService,
+    QuietHoursService,
+    DailyDigestBufferService,
+    DailyDigestService,
+    EscalationService,
+    NotificationService,
+    {
+      provide: IM_CHANNEL_REGISTRY,
+      useFactory: (feishu: ImChannelAdapter): ImChannelRegistry => ({
+        feishu,
+        dingtalk: undefined,
+        wecom: undefined,
+      }),
+      inject: [FeishuAdapter],
+    },
+  ],
+  exports: [NotificationService, EscalationService],
+})
+export class NotificationModule {}

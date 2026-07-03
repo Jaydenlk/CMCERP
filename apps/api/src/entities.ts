@@ -37,6 +37,9 @@ import { TaskStateLog } from "./modules/task/entities/task-state-log.entity";
 import { TaskChecklistItem } from "./modules/task/entities/task-checklist-item.entity";
 import { AuditLog } from "./modules/privacy/entities/audit-log.entity";
 import { DataRetentionConfig } from "./modules/privacy/entities/data-retention-config.entity";
+import { NotificationRule } from "./modules/notification/entities/notification-rule.entity";
+import { NotificationRecord } from "./modules/notification/entities/notification-record.entity";
+import { EscalationRecord } from "./modules/notification/entities/escalation-record.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -55,4 +58,8 @@ export const ALL_ENTITIES = [
   TaskChecklistItem,
   AuditLog,
   DataRetentionConfig,
+  // T34 新增（notification 域，《数据模型》§11）：
+  NotificationRule,
+  NotificationRecord,
+  EscalationRecord,
 ] as const;
