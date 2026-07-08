@@ -80,6 +80,20 @@ export class NotificationRecord {
   failureReason!: string | null;
 
   /**
+   * `channel='email'` 且发信成功时，写入 Resend 返回的邮件 id（`emails.send()`
+   * 响应 `data.id`，见 `channels/email/email.channel.ts` `send()` 返回的
+   * `NotificationChannelSendResult.messageId`）。《数据模型》§11.2 未登记本
+   * 字段（本任务 T35 新增，字段本身文档置信度依据：《接口设计》§5.4"驱动
+   * 对应 `NotificationRecord.status` 从 `sent` 更新为 `delivered`/`failed`"
+   * 这一判据本身要求存在某种方式把 Resend Webhook 回执关联回具体记录，而
+   * §11.2 建表字段清单未列出任何可用的关联键；本字段是该判据的最小实现
+   * 落点，供 `POST /webhooks/resend/events` 按 `data.email_id` 反查
+   * 目标记录，不复用/不影响既有任何字段语义）。
+   */
+  @Column({ type: "varchar", length: 255, nullable: true })
+  providerMessageId!: string | null;
+
+  /**
    * `channel='email'` 且由短信降级产生时必填（PRD §4.9/§4.12 短信失败自动
    * 降级为邮件）；不变量校验见
    * `../notification-record-status.state-machine.ts` 的
