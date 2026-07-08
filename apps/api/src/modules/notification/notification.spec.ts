@@ -829,21 +829,17 @@ describe("notification module", () => {
       await app.close();
     });
 
-    // 【T13 回填范围说明】任务卡 step4 原文要求"回填 T13 遗留的
-    // `[待T34补充]` 标记（`ApprovalRecord` 48 小时超时升级桩实现），并重跑
-    // `approval.spec.ts` 确认无回归。侦察确认：T13 尚未合并入
-    // `dev`（本 worktree 分支基线 `dev@4b0b271`），仓库内不存在 `approval/`
-    // 模块或该字面标记（已用 `grep -rn "待T34补充"` 核实为空），故"消除标记"
-    // 与"重跑 approval.spec.ts"两个动作客观上无法在本次改动中执行——
-    // `approval.spec.ts` 文件本身尚不存在。见 `escalation.service.ts` 头部
-        // 注释：《数据模型》§11.3 `EscalationRecord.sourceTaskId` 本就设计为
-    // `LINK → Task` 而非 `LINK → ApprovalRecord`，故本测试组改用完全等价、
-    // 且真实可独立验证的口径——`TaskType.deliveryReviewMode
-    // ==='department_head_and_instructor_dual'`（双审）任务停留在
-    // `pending_review` 超过 48 小时——覆盖任务卡要求的"48 小时超时生成真实
-    // EscalationRecord"这一核心判据，不依赖 `ApprovalRecord` 是否存在。T13
-    // 落地后可直接复用本文件已导出的 `checkAndEscalate()` 通用原语完成对接，
-    // 详见交付报告"关键决定"一节。
+    // 【fin6 对接后状态说明】本测试组覆盖 `EscalationService` 自身独立的
+    // "扫描 pending_review 中的双审任务"路径（`scanCreativeVideoDualReviewTimeouts()`，
+    // 不经过 `ApprovalRecord`，判据是 `Task.status`/`TaskType.deliveryReviewMode`，
+    // 见 `escalation.service.ts` 头部注释）。T13 合并后，`approval/` 域的
+    // 48 小时超时升级扫描（`ApprovalService.scanOverdueCreativeVideoReviews()`）
+    // 已完成对接——对每个真正超时且双审未齐全的候选，额外调用本文件
+    // `checkAndEscalate()` 通用原语真实写入 `EscalationRecord`，见
+    // `../approval/approval.spec.ts`"48 小时超时升级"用例与
+    // `../task/task.spec.ts` 同名用例的锚定断言。两条路径（notification 自扫描
+    // vs. approval 对接调用）复用同一条 `checkAndEscalate()` 原语与同一张
+    // `EscalationRecord` 表，不是两套重复实现。
     it("48 小时创意视频双审超时：扫描 pending_review 中的双审任务生成真实 EscalationRecord", async () => {
       process.env.CREATIVE_VIDEO_REVIEW_TIMEOUT_HOURS = "48";
       const { app, db, escalationService } = await buildTestHarness();

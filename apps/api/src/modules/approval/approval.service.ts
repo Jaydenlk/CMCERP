@@ -40,6 +40,7 @@ import {
   MissingCreativeVideoReviewRound,
 } from "./approval-escalation.event";
 import { RoleCode } from "../auth/role-code.util";
+import { EscalationService } from "../notification/escalation/escalation.service";
 
 const CREATIVE_VIDEO_FINAL_ROUNDS: readonly MissingCreativeVideoReviewRound[] = [
   "final_by_department_head",
@@ -78,6 +79,10 @@ export class ApprovalService {
   constructor(
     @InjectRepository(ApprovalRecord)
     private readonly approvalRecordRepo: Repository<ApprovalRecord>,
+    // fin6 对接：真实升级记录落库经 `EscalationService.checkAndEscalate()`
+    // 通用原语（见 `../notification/escalation/escalation.service.ts` 头部
+    // 注释），不在本服务重新实现一套幂等/阈值判定。
+    private readonly escalationService: EscalationService,
   ) {}
 
   /**
@@ -165,9 +170,26 @@ export class ApprovalService {
    * 48 小时超时升级扫描（PRD §4.2.1/§4.2.10）——`ApprovalEscalationEvent`
    * 头部注释已详述本方法"不查库找候选、由调用方提供候选"的设计边界。
    * 候选任务双审已齐全的一律跳过（不产生误报升级）。
+   *
+   * fin6 对接：每条真正超时且双审未齐全的候选，除返回可断言的
+   * `ApprovalEscalationEvent`外，还会调用
+   * `EscalationService.checkAndEscalate()` 真实写入 `EscalationRecord` 并
+   * 派发通知（`sourceType='creative_video_dual_review_timeout'`，
+   * `referenceAt` 取候选的 `enteredPendingReviewAt`，与
+   * `EscalationRecord.thresholdHours`/`triggeredAt` 判据口径一致）。该调用
+   * 本身具备幂等性（`checkAndEscalate()` 内部按 `(sourceTaskId, sourceType)`
+   * 去重），重复扫描同一超时任务不会重复生成记录/重复发送通知。
+   *
+   * `escalatedToMemberId` 由调用方在候选中提供——同
+   * `EscalationService.scanCreativeVideoDualReviewTimeouts()` 的既有设计
+   * 边界，"谁是主席"的组织架构解析不下沉到本服务。
    */
   async scanOverdueCreativeVideoReviews(
-    candidates: readonly { taskId: string; enteredPendingReviewAt: Date }[],
+    candidates: readonly {
+      taskId: string;
+      enteredPendingReviewAt: Date;
+      escalatedToMemberId: string;
+    }[],
     now: Date = new Date(),
   ): Promise<ApprovalEscalationEvent[]> {
     const events: ApprovalEscalationEvent[] = [];
@@ -178,6 +200,14 @@ export class ApprovalService {
 
       const missing = await this.getMissingCreativeVideoReviewRounds(candidate.taskId);
       if (missing.length === 0) continue;
+
+      await this.escalationService.checkAndEscalate({
+        sourceType: "creative_video_dual_review_timeout",
+        sourceTaskId: candidate.taskId,
+        referenceAt: candidate.enteredPendingReviewAt,
+        escalatedToMemberId: candidate.escalatedToMemberId,
+        now,
+      });
 
       events.push(
         new ApprovalEscalationEvent(

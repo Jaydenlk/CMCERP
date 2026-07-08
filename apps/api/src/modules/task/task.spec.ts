@@ -48,6 +48,20 @@ import { JwtStrategy } from "../auth/strategies/jwt.strategy";
 import { TokenBlacklistService } from "../auth/token-blacklist.service";
 import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../auth/auth.constants";
 
+// fin6 对接：`ApprovalService` 现注入真实 `EscalationService`（48 小时超时
+// 升级落库/发通知），本 harness 需装配其完整依赖面（同
+// `../notification/notification.spec.ts` 既有 harness 手法）。
+import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
+import { NotificationRule } from "../notification/entities/notification-rule.entity";
+import { NotificationRecord } from "../notification/entities/notification-record.entity";
+import { EscalationRecord } from "../notification/entities/escalation-record.entity";
+import { EscalationService } from "../notification/escalation/escalation.service";
+import { NotificationService } from "../notification/notification.service";
+import { RulesEngineService } from "../notification/rules-engine/rules-engine.service";
+import { QuietHoursService } from "../notification/quiet-hours/quiet-hours.service";
+import { DailyDigestBufferService } from "../notification/quiet-hours/daily-digest-buffer.service";
+import { IM_CHANNEL_REGISTRY } from "../notification/channels/im-channel.registry";
+
 const TEST_JWT_SECRET = "task-spec-test-secret-not-for-production-use-32c";
 /** `Date.getUTCDay()`（0=周日）与 `TimetableSlot.weekday` 枚举的映射，需与 `task.service.ts` 完全一致 */
 const WEEKDAYS: Weekday[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -57,6 +71,7 @@ interface TestHarness {
   db: FakeTaskDb;
   jwtService: JwtService;
   approvalService: ApprovalService;
+  escalationService: EscalationService;
 }
 
 async function buildTestHarness(): Promise<TestHarness> {
@@ -74,11 +89,20 @@ async function buildTestHarness(): Promise<TestHarness> {
       // T13：`reviewTask()` 依赖真实 `ApprovalService`（非 mock），底层 repo
       // 仍是 fake（同其余各表），与 `approval.spec.ts` 单测互不重复。
       ApprovalService,
+      // fin6 对接：`ApprovalService` 构造函数现注入真实 `EscalationService`
+      // （48 小时超时升级落库/发通知），本 harness 装配其完整依赖面（同
+      // `../notification/notification.spec.ts` 既有 harness 手法），非 mock。
+      EscalationService,
+      NotificationService,
+      RulesEngineService,
+      QuietHoursService,
+      DailyDigestBufferService,
       VisibilityGuard,
       JwtStrategy,
       TokenBlacklistService,
       { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
       { provide: REDIS_CLIENT, useValue: redis },
+      { provide: IM_CHANNEL_REGISTRY, useValue: { feishu: undefined } },
       { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
       { provide: getRepositoryToken(Task), useValue: makeFakeRepo(db.tasks) },
@@ -99,6 +123,19 @@ async function buildTestHarness(): Promise<TestHarness> {
         useValue: makeFakeRepo(db.availabilityOverrides),
       },
       { provide: getRepositoryToken(ApprovalRecord), useValue: makeFakeRepo(db.approvalRecords) },
+      { provide: getRepositoryToken(ImAccountBinding), useValue: makeFakeRepo(db.imAccountBindings) },
+      {
+        provide: getRepositoryToken(NotificationRule),
+        useValue: makeFakeRepo(db.notificationRules),
+      },
+      {
+        provide: getRepositoryToken(NotificationRecord),
+        useValue: makeFakeRepo(db.notificationRecords),
+      },
+      {
+        provide: getRepositoryToken(EscalationRecord),
+        useValue: makeFakeRepo(db.escalationRecords),
+      },
     ],
   }).compile();
 
@@ -106,7 +143,8 @@ async function buildTestHarness(): Promise<TestHarness> {
   await app.init();
   const jwtService = moduleRef.get(JwtService);
   const approvalService = moduleRef.get(ApprovalService);
-  return { app, db, jwtService, approvalService };
+  const escalationService = moduleRef.get(EscalationService);
+  return { app, db, jwtService, approvalService, escalationService };
 }
 
 async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
@@ -1338,10 +1376,11 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       expect(chairRes.body.approval.isChairDeputyForInstructor).toBe(true);
     });
 
-    it("[正常] 48 小时超时升级：双审未齐全且进入 pending_review 超 48 小时时系统正确抛出 ApprovalEscalationEvent（[待T34补充] 桩记录，非仅日志）", async () => {
+    it("[正常] 48 小时超时升级：双审未齐全且进入 pending_review 超 48 小时时系统真实写入 EscalationRecord 并派发通知（fin6 对接，非仅返回 ApprovalEscalationEvent）", async () => {
       harness = await buildTestHarness();
       const deptHead = makeMember({ baseRole: "department_head" });
-      harness.db.members.push(deptHead);
+      const chair = makeMember({ baseRole: "chair" });
+      harness.db.members.push(deptHead, chair);
       const creativeType = makeTaskType({
         code: "creative_video",
         requiresOriginalVideoUrl: true,
@@ -1355,6 +1394,20 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
         originalVideoUrl: "https://douyin.example.com/v/123",
       });
       harness.db.tasks.push(task);
+      // `EscalationService.checkAndEscalate()` 经 `NotificationService.notify()`
+      // 派发升级通知，`creative_video_dual_review_timeout` 复用
+      // `task_review` 触发事件（见 `escalation.service.ts`
+      // `ESCALATION_TRIGGER_EVENT_MAP`），需要对应规则已配置。
+      harness.db.notificationRules.push({
+        id: randomUUID(),
+        triggerEvent: "task_review",
+        recipientRoleScope: ["assignee"],
+        channelsInOrder: ["in_app"],
+        quietHoursRespected: true,
+        aggregationMode: "realtime",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as never);
 
       const token = await issueToken(harness.jwtService, deptHead.id);
       // 仅部长通过，指导老师 49 小时仍未审——超过 PRD §4.2.1/§4.2.10 规定的
@@ -1368,7 +1421,7 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       const now = new Date();
       const enteredPendingReviewAt = new Date(now.getTime() - 49 * 60 * 60 * 1000);
       const events = await harness.approvalService.scanOverdueCreativeVideoReviews(
-        [{ taskId: task.id, enteredPendingReviewAt }],
+        [{ taskId: task.id, enteredPendingReviewAt, escalatedToMemberId: chair.id }],
         now,
       );
 
@@ -1376,6 +1429,22 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       expect(events[0]?.taskId).toBe(task.id);
       expect(events[0]?.missingReviewRounds).toEqual(["final_by_instructor_or_chair_deputy"]);
       expect(events[0]?.hoursOverdue).toBeGreaterThanOrEqual(48);
+
+      // fin6 对接锚定断言：不是仅日志/仅内存事件——真实 EscalationRecord 落库。
+      const persisted = harness.db.escalationRecords.find((r) => r.sourceTaskId === task.id);
+      expect(persisted).toBeDefined();
+      expect(persisted?.sourceType).toBe("creative_video_dual_review_timeout");
+      expect(persisted?.escalatedToMemberId).toBe(chair.id);
+      expect(persisted?.thresholdHours).toBe(48);
+
+      // 幂等：对同一超时任务再扫描一次不重复生成记录（同 `checkAndEscalate()` 既有约定）。
+      await harness.approvalService.scanOverdueCreativeVideoReviews(
+        [{ taskId: task.id, enteredPendingReviewAt, escalatedToMemberId: chair.id }],
+        now,
+      );
+      expect(
+        harness.db.escalationRecords.filter((r) => r.sourceTaskId === task.id),
+      ).toHaveLength(1);
     });
   });
 
