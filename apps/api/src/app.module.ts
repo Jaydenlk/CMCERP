@@ -59,6 +59,7 @@ import { ProjectModule } from "./modules/project/project.module";
 import { NotificationModule } from "./modules/notification/notification.module";
 import { EquipmentModule } from "./modules/equipment/equipment.module";
 import { ContributionModule } from "./modules/contribution/contribution.module";
+import { ScheduleDomainModule } from "./modules/schedule/schedule.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -112,6 +113,9 @@ const persistenceImports = isPersistenceConfigured
       // 约定不同，在本 worktree 内提前接线。
       EquipmentModule,
       ContributionModule,
+      // T26（排班与日程域）：leader 派工要求本卡自证真实 DI 装配（《任务卡》
+      // T26 goal 第3条），与 T18 同一提前接线约定。
+      ScheduleDomainModule,
     ]
   : [];
 
