@@ -45,6 +45,10 @@ import { ProjectMember } from "./modules/project/entities/project-member.entity"
 import { NotificationRule } from "./modules/notification/entities/notification-rule.entity";
 import { NotificationRecord } from "./modules/notification/entities/notification-record.entity";
 import { EscalationRecord } from "./modules/notification/entities/escalation-record.entity";
+import { ContributionLedgerEntry } from "./modules/contribution/entities/contribution-ledger-entry.entity";
+import { ContributionWeightConfig } from "./modules/contribution/entities/contribution-weight-config.entity";
+import { Badge } from "./modules/contribution/entities/badge.entity";
+import { MemberBadge } from "./modules/contribution/entities/member-badge.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -77,4 +81,9 @@ export const ALL_ENTITIES = [
   NotificationRule,
   NotificationRecord,
   EscalationRecord,
+  // T20 新增（贡献度域，《数据模型》§8）：
+  ContributionLedgerEntry,
+  ContributionWeightConfig,
+  Badge,
+  MemberBadge,
 ] as const;

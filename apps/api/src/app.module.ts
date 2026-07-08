@@ -57,6 +57,7 @@ import { TaskModule } from "./modules/task/task.module";
 import { HandoffModule } from "./modules/handoff/handoff.module";
 import { ProjectModule } from "./modules/project/project.module";
 import { NotificationModule } from "./modules/notification/notification.module";
+import { ContributionModule } from "./modules/contribution/contribution.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -105,6 +106,7 @@ const persistenceImports = isPersistenceConfigured
       HandoffModule,
       ProjectModule,
       NotificationModule,
+      ContributionModule,
     ]
   : [];
 
