@@ -59,6 +59,7 @@ import { ProjectModule } from "./modules/project/project.module";
 import { NotificationModule } from "./modules/notification/notification.module";
 import { EquipmentModule } from "./modules/equipment/equipment.module";
 import { ContributionModule } from "./modules/contribution/contribution.module";
+import { DashboardModule } from "./modules/dashboard/dashboard.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -112,6 +113,12 @@ const persistenceImports = isPersistenceConfigured
       // 约定不同，在本 worktree 内提前接线。
       EquipmentModule,
       ContributionModule,
+      // T25（dashboard 域，《数据模型》§1 只读聚合定位）：与 T18 equipment 卡
+      // 同一理由——leader 派工要求本卡自证真实 DI 装配（《任务卡》T25 goal），
+      // 提前接线而非留给合并阶段收口。本模块只读聚合 task/project/equipment/
+      // contribution 四域仓储，不写业务数据（见 `dashboard.module.ts` 头部
+      // 注释"依赖面"一节）。
+      DashboardModule,
     ]
   : [];
 
