@@ -50,6 +50,14 @@ export interface NotifyInput {
   recipientMemberIdsOverride?: string[];
   /** 无视 `quietHoursRespected` 强制立即发送（升级通知场景使用），默认 `false`。 */
   forceImmediate?: boolean;
+  /**
+   * 供测试/调用方注入固定的判定时刻，默认当前时间——与 `escalation.service.ts`
+   * `checkAndEscalate()`/本文件 `flushQuietHoursPending()` 的既有 `now` 注入
+   * 约定保持一致（T34 返修：`isWithinQuietHours()` 本身早已支持传参，但
+   * `notifyOneRecipient()` 此前在方法内部硬取 `new Date()`，未把注入通道打通
+   * 到 `notify()` 入口，导致依赖真实墙钟的核心派发测试随运行时刻漂移）。
+   */
+  now?: Date;
 }
 
 export interface NotifyOutcome {
@@ -215,7 +223,7 @@ export class NotificationService {
       };
     }
 
-    const now = new Date();
+    const now = input.now ?? new Date();
     if (
       rule.quietHoursRespected &&
       !input.forceImmediate &&

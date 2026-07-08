@@ -386,6 +386,9 @@ describe("notification module", () => {
         triggerEvent: "task_due_soon",
         content: "临期提醒",
         recipientMemberIdsOverride: [recipient.id],
+        // 本用例验证渠道降级(sms→in_app)逻辑，与免打扰无关；显式注入窗口外
+        // 时刻（正午），使断言不受运行本测试的真实时刻影响（T34 返修）。
+        now: new Date("2026-07-06T12:00:00"),
       });
 
       expect(outcomes).toHaveLength(1);
@@ -535,6 +538,9 @@ describe("notification module", () => {
           creatorMemberId: creator.id,
           department: "video",
         },
+        // 本用例验证 recipientRoleScope 解析，与免打扰无关；显式注入窗口外
+        // 时刻使断言不受运行本测试的真实时刻影响（T34 返修）。
+        now: new Date("2026-07-06T12:00:00"),
       });
 
       const recipientIds = outcomes.map((o) => o.recipientMemberId).sort();
@@ -632,6 +638,67 @@ describe("notification module", () => {
       expect(flushed[0]?.status).toBe("sent");
       await app.close();
     });
+
+    // T34 返修（AUDIT-T34.md 问题1 硬性自证）：以下两条不使用 jest 假计时器，
+    // 而是直接通过 `notify({ now })` 注入固定时刻，端到端证明
+    // `notifyOneRecipient()` 已从"内部硬取 new Date()"改为"可注入时钟"—— 窗口内
+    // 走 pending 占位分支、窗口外走真实 `resolveChannelTarget`/`sendViaChannel`
+    // 分支，且结果与"这两条测试实际运行的墙钟时刻"无关（可在白天或深夜运行，
+    // 结果恒定）。
+    it("[时刻无关性自证] 显式注入窗口内时刻(23:00) → 走 pending 分支，不解析真实渠道目标", async () => {
+      const { app, db, notificationService, feishuAdapter } = await buildTestHarness();
+      const recipient = makeMember();
+      db.members.push(recipient);
+      db.imAccountBindings.push(makeImBinding({ memberId: recipient.id })); // 即使已绑定 feishu……
+      db.notificationRules.push(
+        makeRule({
+          triggerEvent: "task_review",
+          quietHoursRespected: true,
+          channelsInOrder: ["feishu", "in_app"],
+        }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "task_review",
+        content: "窗口内验证",
+        recipientMemberIdsOverride: [recipient.id],
+        now: new Date("2026-07-06T23:00:00"), // 22:00-08:00 免打扰窗口内
+      });
+
+      expect(outcomes[0]?.suppressedByQuietHours).toBe(true);
+      expect(outcomes[0]?.records[0]?.status).toBe("pending");
+      // ……也不应被实际调用：pending 分支从不触达 resolveChannelTarget/发送。
+      expect(feishuAdapter.calls).toHaveLength(0);
+      await app.close();
+    });
+
+    it("[时刻无关性自证] 显式注入窗口外时刻(12:00) → 正常走 resolveChannelTarget 派发", async () => {
+      const { app, db, notificationService, feishuAdapter } = await buildTestHarness();
+      const recipient = makeMember();
+      db.members.push(recipient);
+      db.imAccountBindings.push(makeImBinding({ memberId: recipient.id }));
+      db.notificationRules.push(
+        makeRule({
+          triggerEvent: "task_review",
+          quietHoursRespected: true,
+          channelsInOrder: ["feishu", "in_app"],
+        }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "task_review",
+        content: "窗口外验证",
+        recipientMemberIdsOverride: [recipient.id],
+        now: new Date("2026-07-06T12:00:00"), // 22:00-08:00 免打扰窗口外
+      });
+
+      expect(outcomes[0]?.suppressedByQuietHours).toBe(false);
+      expect(outcomes[0]?.records[0]?.status).toBe("sent");
+      expect(outcomes[0]?.records[0]?.channel).toBe("feishu");
+      // 真实触达 resolveChannelTarget → sendViaChannel，feishu 适配器确实被调用。
+      expect(feishuAdapter.calls).toHaveLength(1);
+      await app.close();
+    });
   });
 
   describe("[core] 每日聚合简报", () => {
@@ -685,6 +752,9 @@ describe("notification module", () => {
         triggerEvent: "recruitment_result",
         content: "录取通知内容",
         recipientMemberIdsOverride: [recipient.id],
+        // 本用例验证短信失败降级邮件，与免打扰无关；显式注入窗口外时刻使
+        // 断言不受运行本测试的真实时刻影响（T34 返修）。
+        now: new Date("2026-07-06T12:00:00"),
       });
 
       expect(smsAdapter.calls).toHaveLength(1);
@@ -842,6 +912,9 @@ describe("notification module", () => {
         triggerEvent: "handoff",
         content: "接力交接",
         recipientMemberIdsOverride: [recipient.id],
+        // 本用例验证渠道候选耗尽 → failed，与免打扰无关；显式注入窗口外
+        // 时刻使断言不受运行本测试的真实时刻影响（T34 返修）。
+        now: new Date("2026-07-06T12:00:00"),
       });
 
       expect(outcomes[0]?.records).toHaveLength(1);
