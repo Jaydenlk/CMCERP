@@ -59,6 +59,7 @@ import { ProjectModule } from "./modules/project/project.module";
 import { NotificationModule } from "./modules/notification/notification.module";
 import { EquipmentModule } from "./modules/equipment/equipment.module";
 import { ContributionModule } from "./modules/contribution/contribution.module";
+import { KnowledgeModule } from "./modules/knowledge/knowledge.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -112,6 +113,10 @@ const persistenceImports = isPersistenceConfigured
       // 约定不同，在本 worktree 内提前接线。
       EquipmentModule,
       ContributionModule,
+      // T24（knowledge 域）：leader 派工要求本卡对 BullMQ 队列真实 DI 装配
+      // 自证（《06》T24 goal 第3条），与 `EquipmentModule`（T18）同样提前
+      // 接线，不留给 leader 合并阶段收口。
+      KnowledgeModule,
     ]
   : [];
 

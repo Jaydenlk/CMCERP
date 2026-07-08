@@ -14,6 +14,8 @@ import {
   CreateDateColumn,
   Entity,
   Index,
+  JoinColumn,
+  ManyToOne,
   OneToMany,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
@@ -21,6 +23,7 @@ import {
 import { ProjectMember } from "./project-member.entity";
 import { Task } from "../../task/entities/task.entity";
 import { RoleAssignment } from "../../org/entities/role-assignment.entity";
+import { KnowledgeItem } from "../../knowledge/entities/knowledge-item.entity";
 
 /** 《数据模型》§6.1：`photo`/`video`/`joint`（联合项目，跨部门），故意不复用 `MemberDepartment`（见文件头 trap-8 提示）。 */
 export type ProjectDepartment = "photo" | "video" | "joint";
@@ -73,14 +76,22 @@ export class Project {
 
   /**
    * 结项报告存入知识库（PRD §4.4"结项报告可由 Bot 生成并存入知识库"）。
-   * `KnowledgeItem` 实体属于 T24（知识库域）范围，尚未落地，本任务暂以裸
-   * `uuid` 列落地，不声明 TypeORM 关系对象；待 T24 落地 `KnowledgeItem`
-   * 实体后由该任务补充 `@ManyToOne` 关系（与 T02 对
-   * `RoleAssignment.scopeProjectId`/`Task.currentReworkSourceApprovalId`
-   * 等"目标实体尚未建成先裸列落地"的处理先例一致）。
+   * 《数据模型》§6.1 第 362 行：`wrapupReportKnowledgeItemId | LINK →
+   * KnowledgeItem | 结项后选填`。T24 落地 `KnowledgeItem` 后补充本
+   * `@ManyToOne` 关系 + FK（`ON DELETE SET NULL`——知识条目被清理不应连坐
+   * 让项目结项记录本身失效，同 `TaskChecklistItem.sourceKnowledgeItemId`
+   * 的既有处理先例，见
+   * `../../task/entities/task-checklist-item.entity.ts`），FK 约束在
+   * `../../../migrations/1783135000000-add-project-wrapup-knowledge-fk.ts`
+   * 内以 `ALTER TABLE` 追加到既有 `projects` 表（本卡此前续跑遗漏了这一处
+   * 同批"预留给 T24"的桩点，见 `AUDIT-T24.md` FAIL 项，此处补齐）。
    */
   @Column({ type: "uuid", nullable: true })
   wrapupReportKnowledgeItemId!: string | null;
+
+  @ManyToOne(() => KnowledgeItem, { onDelete: "SET NULL", nullable: true })
+  @JoinColumn({ name: "wrapupReportKnowledgeItemId" })
+  wrapupReportKnowledgeItem!: KnowledgeItem | null;
 
   @CreateDateColumn({ type: "timestamptz" })
   createdAt!: Date;
