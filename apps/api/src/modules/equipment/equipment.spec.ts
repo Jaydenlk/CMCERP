@@ -1,0 +1,740 @@
+// `equipment.spec.ts` — 《任务卡》T18 step4/验证命令，覆盖《接口》§3.5 表格
+// 全部 11 个端点的正常/异常测试要点，另加 approve/reject 后 `ApprovalRecord`
+// 落库断言（step4 第2句）。
+//
+// 用例与表格行号对应关系见每个 `describe()` 标题前缀 `[3.5-N]`：
+//   [3.5-1]  GET  /equipment/categories
+//   [3.5-2]  PATCH /equipment/categories/:id
+//   [3.5-3]  GET  /equipment
+//   [3.5-4]  POST /equipment
+//   [3.5-5]  PATCH /equipment/:id
+//   [3.5-6]  POST /equipment/borrow-records
+//   [3.5-7]  POST /equipment/borrow-records/:id/approve
+//   [3.5-8]  POST /equipment/borrow-records/:id/reject
+//   [3.5-9]  POST /equipment/borrow-records/:id/pickup
+//   [3.5-10] POST /equipment/borrow-records/:id/return
+//   [3.5-11] GET  /equipment/borrow-records
+import "reflect-metadata";
+import { randomUUID } from "node:crypto";
+import { INestApplication } from "@nestjs/common";
+import { JwtModule, JwtService } from "@nestjs/jwt";
+import { PassportModule } from "@nestjs/passport";
+import { Test } from "@nestjs/testing";
+import { getRepositoryToken } from "@nestjs/typeorm";
+import RedisMock from "ioredis-mock";
+import request from "supertest";
+
+import { EquipmentController } from "./equipment.controller";
+import { EquipmentService } from "./equipment.service";
+import { EquipmentCategory } from "./entities/equipment-category.entity";
+import { Equipment } from "./entities/equipment.entity";
+import { BorrowRecord } from "./entities/borrow-record.entity";
+import { Member } from "../org/entities/member.entity";
+import { RoleAssignment } from "../org/entities/role-assignment.entity";
+import { FakeEquipmentDb, makeFakeRepo } from "./test-support/fake-equipment-db";
+import { ApprovalRecord } from "../approval/entities/approval-record.entity";
+import { ApprovalService } from "../approval/approval.service";
+
+import { VisibilityGuard } from "../privacy/guards/visibility.guard";
+import { JwtStrategy } from "../auth/strategies/jwt.strategy";
+import { TokenBlacklistService } from "../auth/token-blacklist.service";
+import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../auth/auth.constants";
+
+const TEST_JWT_SECRET = "equipment-spec-test-secret-not-for-production-32c";
+
+interface TestHarness {
+  app: INestApplication;
+  db: FakeEquipmentDb;
+  jwtService: JwtService;
+}
+
+async function buildTestHarness(): Promise<TestHarness> {
+  const db = new FakeEquipmentDb();
+  const redis = new RedisMock();
+
+  const moduleRef = await Test.createTestingModule({
+    imports: [
+      PassportModule,
+      JwtModule.register({ secret: TEST_JWT_SECRET, signOptions: { expiresIn: "1h" } }),
+    ],
+    controllers: [EquipmentController],
+    providers: [
+      EquipmentService,
+      ApprovalService,
+      VisibilityGuard,
+      JwtStrategy,
+      TokenBlacklistService,
+      { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
+      { provide: REDIS_CLIENT, useValue: redis },
+      { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
+      { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
+      { provide: getRepositoryToken(EquipmentCategory), useValue: makeFakeRepo(db.equipmentCategories) },
+      { provide: getRepositoryToken(Equipment), useValue: makeFakeRepo(db.equipment) },
+      { provide: getRepositoryToken(BorrowRecord), useValue: makeFakeRepo(db.borrowRecords) },
+      { provide: getRepositoryToken(ApprovalRecord), useValue: makeFakeRepo(db.approvalRecords) },
+    ],
+  }).compile();
+
+  const app = moduleRef.createNestApplication();
+  await app.init();
+  const jwtService = moduleRef.get(JwtService);
+  return { app, db, jwtService };
+}
+
+async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
+  return jwtService.signAsync({ sub: memberId }, { jwtid: randomUUID() });
+}
+
+function makeMember(overrides: Partial<Member> = {}): Member {
+  const id = overrides.id ?? randomUUID();
+  return {
+    id,
+    name: "测试成员",
+    studentId: `S-${id.slice(0, 8)}`,
+    grade: "2024",
+    major: null,
+    phone: `138${id.replace(/-/g, "").slice(0, 8)}`,
+    email: null,
+    department: "video",
+    baseRole: "staff",
+    status: "active",
+    authProvider: "invite_code",
+    passwordHash: null,
+    departedAt: null,
+    retentionArchivedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as Member;
+}
+
+function makeRoleAssignment(overrides: Partial<RoleAssignment> = {}): RoleAssignment {
+  return {
+    id: randomUUID(),
+    memberId: overrides.memberId ?? randomUUID(),
+    roleType: "equipment_manager",
+    scopeProjectId: null,
+    assignedByMemberId: randomUUID(),
+    startedAt: new Date(),
+    endedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as RoleAssignment;
+}
+
+function makeCategory(overrides: Partial<EquipmentCategory> = {}): EquipmentCategory {
+  return {
+    id: randomUUID(),
+    name: `类别-${randomUUID().slice(0, 6)}`,
+    tier: "low_value",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as EquipmentCategory;
+}
+
+function makeEquipment(overrides: Partial<Equipment> = {}): Equipment {
+  return {
+    id: randomUUID(),
+    assetNo: `EQ-${randomUUID().slice(0, 6)}`,
+    categoryId: overrides.categoryId ?? randomUUID(),
+    name: "测试设备",
+    status: "available",
+    location: null,
+    responsibleMemberId: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as Equipment;
+}
+
+function makeBorrowRecord(overrides: Partial<BorrowRecord> = {}): BorrowRecord {
+  return {
+    id: randomUUID(),
+    equipmentId: overrides.equipmentId ?? randomUUID(),
+    borrowerMemberId: overrides.borrowerMemberId ?? randomUUID(),
+    relatedTaskId: null,
+    requestedStartAt: new Date("2026-08-01T09:00:00.000Z"),
+    requestedEndAt: new Date("2026-08-01T11:00:00.000Z"),
+    approvedByMemberId: null,
+    conditionPhotoAttachment: null,
+    signatureAttachment: null,
+    status: "pending_approval",
+    pickedUpAt: null,
+    returnedAt: null,
+    overdueReminderSentAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as BorrowRecord;
+}
+
+describe("EquipmentController (e2e-lite)", () => {
+  let harness: TestHarness;
+
+  beforeEach(async () => {
+    harness = await buildTestHarness();
+  });
+
+  afterEach(async () => {
+    await harness.app.close();
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-1] GET /equipment/categories
+  // -------------------------------------------------------------------
+  describe("[3.5-1] GET /equipment/categories", () => {
+    it("已登录成员查询类别列表成功", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      harness.db.equipmentCategories.push(makeCategory({ name: "稳定器云台" }));
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/equipment/categories")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].name).toBe("稳定器云台");
+    });
+
+    it("未带 token 返回 401", async () => {
+      const res = await request(harness.app.getHttpServer()).get("/equipment/categories");
+      expect(res.status).toBe(401);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-2] PATCH /equipment/categories/:id
+  // -------------------------------------------------------------------
+  describe("[3.5-2] PATCH /equipment/categories/:id", () => {
+    it("DH+/器材管理员调整分级成功", async () => {
+      const em = makeMember({ baseRole: "staff" });
+      harness.db.members.push(em);
+      harness.db.roleAssignments.push(makeRoleAssignment({ memberId: em.id }));
+      const category = makeCategory({ tier: "low_value" });
+      harness.db.equipmentCategories.push(category);
+      const token = await issueToken(harness.jwtService, em.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/equipment/categories/${category.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ tier: "high_value" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.category.tier).toBe("high_value");
+    });
+
+    it("干事（无器材管理员角色）调整分级 → 403", async () => {
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const category = makeCategory();
+      harness.db.equipmentCategories.push(category);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/equipment/categories/${category.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ tier: "high_value" });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("FORBIDDEN_ROLE");
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-3] GET /equipment
+  // -------------------------------------------------------------------
+  describe("[3.5-3] GET /equipment", () => {
+    it("已登录成员查询设备列表并按 status 筛选成功", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const category = makeCategory();
+      harness.db.equipmentCategories.push(category);
+      harness.db.equipment.push(
+        makeEquipment({ categoryId: category.id, status: "available" }),
+        makeEquipment({ categoryId: category.id, status: "borrowed" }),
+      );
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/equipment")
+        .query({ status: "available" })
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].status).toBe("available");
+      expect(res.body.meta.total).toBe(1);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-4] POST /equipment
+  // -------------------------------------------------------------------
+  describe("[3.5-4] POST /equipment", () => {
+    it("器材管理员创建设备成功", async () => {
+      const em = makeMember();
+      harness.db.members.push(em);
+      harness.db.roleAssignments.push(makeRoleAssignment({ memberId: em.id }));
+      const category = makeCategory();
+      harness.db.equipmentCategories.push(category);
+      const token = await issueToken(harness.jwtService, em.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ categoryId: category.id, name: "佳能R5" });
+
+      expect(res.status).toBe(201);
+      expect(res.body.equipment.status).toBe("available");
+      expect(res.body.equipment.assetNo).toBeTruthy();
+    });
+
+    it("干事（无权限）创建设备 → 403", async () => {
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const category = makeCategory();
+      harness.db.equipmentCategories.push(category);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ categoryId: category.id, name: "佳能R5" });
+
+      expect(res.status).toBe(403);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-5] PATCH /equipment/:id
+  // -------------------------------------------------------------------
+  describe("[3.5-5] PATCH /equipment/:id", () => {
+    it("DH+ 合法状态迁移成功（available -> maintenance）", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const category = makeCategory();
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "available" });
+      harness.db.equipment.push(equipment);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/equipment/${equipment.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ status: "maintenance" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.equipment.status).toBe("maintenance");
+    });
+
+    it("非法状态迁移（retired -> available）→ 409", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const category = makeCategory();
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "retired" });
+      harness.db.equipment.push(equipment);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/equipment/${equipment.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ status: "available" });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("STATE_TRANSITION_ILLEGAL");
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-6] POST /equipment/borrow-records
+  // -------------------------------------------------------------------
+  describe("[3.5-6] POST /equipment/borrow-records", () => {
+    it("低价值设备提交后直接 status='picked_up'（一键借还免审批）", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const category = makeCategory({ tier: "low_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "available" });
+      harness.db.equipment.push(equipment);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/borrow-records")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          equipmentId: equipment.id,
+          requestedStartAt: "2026-08-01T09:00:00.000Z",
+          requestedEndAt: "2026-08-01T11:00:00.000Z",
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.borrowRecord.status).toBe("picked_up");
+      const updatedEquipment = harness.db.equipment.find((e) => e.id === equipment.id);
+      expect(updatedEquipment?.status).toBe("borrowed");
+    });
+
+    it("高价值设备提交后 status='pending_approval'", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const category = makeCategory({ tier: "high_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "available" });
+      harness.db.equipment.push(equipment);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/borrow-records")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          equipmentId: equipment.id,
+          requestedStartAt: "2026-08-01T09:00:00.000Z",
+          requestedEndAt: "2026-08-01T11:00:00.000Z",
+          conditionPhotoAttachment: ["https://example.com/photo.jpg"],
+          signatureAttachment: ["https://example.com/sig.jpg"],
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.borrowRecord.status).toBe("pending_approval");
+    });
+
+    it("高价值设备缺照片/签字 → VALIDATION_FAILED", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const category = makeCategory({ tier: "high_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "available" });
+      harness.db.equipment.push(equipment);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/borrow-records")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          equipmentId: equipment.id,
+          requestedStartAt: "2026-08-01T09:00:00.000Z",
+          requestedEndAt: "2026-08-01T11:00:00.000Z",
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("同一设备同一时段已存在 pending_approval 记录时再次提交 → 409 RESOURCE_CONFLICT（提交阶段拦截，非审批阶段）", async () => {
+      const staff = makeMember();
+      const otherStaff = makeMember();
+      harness.db.members.push(staff, otherStaff);
+      const category = makeCategory({ tier: "high_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "available" });
+      harness.db.equipment.push(equipment);
+      harness.db.borrowRecords.push(
+        makeBorrowRecord({
+          equipmentId: equipment.id,
+          borrowerMemberId: otherStaff.id,
+          status: "pending_approval",
+          requestedStartAt: new Date("2026-08-01T09:00:00.000Z"),
+          requestedEndAt: new Date("2026-08-01T11:00:00.000Z"),
+        }),
+      );
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/borrow-records")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          equipmentId: equipment.id,
+          requestedStartAt: "2026-08-01T10:00:00.000Z",
+          requestedEndAt: "2026-08-01T12:00:00.000Z",
+          conditionPhotoAttachment: ["https://example.com/photo.jpg"],
+          signatureAttachment: ["https://example.com/sig.jpg"],
+        });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("RESOURCE_CONFLICT");
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-7] POST /equipment/borrow-records/:id/approve
+  // -------------------------------------------------------------------
+  describe("[3.5-7] POST /equipment/borrow-records/:id/approve", () => {
+    it("高价值设备审批通过，status='approved'，且生成对应 ApprovalRecord", async () => {
+      const em = makeMember();
+      harness.db.members.push(em);
+      harness.db.roleAssignments.push(makeRoleAssignment({ memberId: em.id }));
+      const category = makeCategory({ tier: "high_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id });
+      harness.db.equipment.push(equipment);
+      const record = makeBorrowRecord({ equipmentId: equipment.id, status: "pending_approval" });
+      harness.db.borrowRecords.push(record);
+      const token = await issueToken(harness.jwtService, em.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/equipment/borrow-records/${record.id}/approve`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(201);
+      expect(res.body.borrowRecord.status).toBe("approved");
+
+      const approval = harness.db.approvalRecords.find((a) => a.subjectId === record.id);
+      expect(approval).toBeDefined();
+      expect(approval?.subjectType).toBe("equipment_borrow");
+      expect(approval?.reviewRound).toBe("sole_by_equipment_manager_or_department_head");
+      expect(approval?.decision).toBe("approved");
+    });
+
+    it("低价值设备（无需审批）调用此接口 → BUSINESS_RULE_REJECTED", async () => {
+      const em = makeMember();
+      harness.db.members.push(em);
+      harness.db.roleAssignments.push(makeRoleAssignment({ memberId: em.id }));
+      const category = makeCategory({ tier: "low_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id });
+      harness.db.equipment.push(equipment);
+      const record = makeBorrowRecord({ equipmentId: equipment.id, status: "picked_up" });
+      harness.db.borrowRecords.push(record);
+      const token = await issueToken(harness.jwtService, em.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/equipment/borrow-records/${record.id}/approve`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe("BUSINESS_RULE_REJECTED");
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-8] POST /equipment/borrow-records/:id/reject
+  // -------------------------------------------------------------------
+  describe("[3.5-8] POST /equipment/borrow-records/:id/reject", () => {
+    it("驳回后终态 rejected，且生成对应 ApprovalRecord(decision='rejected')", async () => {
+      const em = makeMember();
+      harness.db.members.push(em);
+      harness.db.roleAssignments.push(makeRoleAssignment({ memberId: em.id }));
+      const category = makeCategory({ tier: "high_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id });
+      harness.db.equipment.push(equipment);
+      const record = makeBorrowRecord({ equipmentId: equipment.id, status: "pending_approval" });
+      harness.db.borrowRecords.push(record);
+      const token = await issueToken(harness.jwtService, em.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/equipment/borrow-records/${record.id}/reject`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ reason: "设备已损坏，暂不可借" });
+
+      expect(res.status).toBe(201);
+      expect(res.body.borrowRecord.status).toBe("rejected");
+
+      const approval = harness.db.approvalRecords.find((a) => a.subjectId === record.id);
+      expect(approval).toBeDefined();
+      expect(approval?.decision).toBe("rejected");
+      expect(approval?.comment).toBe("设备已损坏，暂不可借");
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-9] POST /equipment/borrow-records/:id/pickup
+  // -------------------------------------------------------------------
+  describe("[3.5-9] POST /equipment/borrow-records/:id/pickup", () => {
+    it("领用确认成功，Equipment.status 联动 borrowed", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const category = makeCategory({ tier: "high_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "available" });
+      harness.db.equipment.push(equipment);
+      const record = makeBorrowRecord({
+        equipmentId: equipment.id,
+        borrowerMemberId: staff.id,
+        status: "approved",
+        conditionPhotoAttachment: ["https://example.com/photo.jpg"],
+        signatureAttachment: ["https://example.com/sig.jpg"],
+      });
+      harness.db.borrowRecords.push(record);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/equipment/borrow-records/${record.id}/pickup`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(201);
+      expect(res.body.borrowRecord.status).toBe("picked_up");
+      const updatedEquipment = harness.db.equipment.find((e) => e.id === equipment.id);
+      expect(updatedEquipment?.status).toBe("borrowed");
+    });
+
+    it("未经审批（pending_approval）直接领用 → 409", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const category = makeCategory({ tier: "high_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "available" });
+      harness.db.equipment.push(equipment);
+      const record = makeBorrowRecord({
+        equipmentId: equipment.id,
+        borrowerMemberId: staff.id,
+        status: "pending_approval",
+      });
+      harness.db.borrowRecords.push(record);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/equipment/borrow-records/${record.id}/pickup`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(409);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-10] POST /equipment/borrow-records/:id/return
+  // -------------------------------------------------------------------
+  describe("[3.5-10] POST /equipment/borrow-records/:id/return", () => {
+    it("归还确认成功，Equipment.status 回 available", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const category = makeCategory({ tier: "low_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "borrowed" });
+      harness.db.equipment.push(equipment);
+      const record = makeBorrowRecord({
+        equipmentId: equipment.id,
+        borrowerMemberId: staff.id,
+        status: "picked_up",
+      });
+      harness.db.borrowRecords.push(record);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/equipment/borrow-records/${record.id}/return`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(201);
+      expect(res.body.borrowRecord.status).toBe("returned");
+      const updatedEquipment = harness.db.equipment.find((e) => e.id === equipment.id);
+      expect(updatedEquipment?.status).toBe("available");
+    });
+
+    it("逾期归还（overdue -> returned）成功", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const category = makeCategory({ tier: "low_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "borrowed" });
+      harness.db.equipment.push(equipment);
+      const record = makeBorrowRecord({
+        equipmentId: equipment.id,
+        borrowerMemberId: staff.id,
+        status: "overdue",
+        overdueReminderSentAt: new Date("2026-08-02T00:00:00.000Z"),
+      });
+      harness.db.borrowRecords.push(record);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/equipment/borrow-records/${record.id}/return`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(201);
+      expect(res.body.borrowRecord.status).toBe("returned");
+    });
+
+    it("非本人也非DH+/器材管理员归还他人记录 → 403", async () => {
+      const staff = makeMember();
+      const otherStaff = makeMember();
+      harness.db.members.push(staff, otherStaff);
+      const category = makeCategory({ tier: "low_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "borrowed" });
+      harness.db.equipment.push(equipment);
+      const record = makeBorrowRecord({
+        equipmentId: equipment.id,
+        borrowerMemberId: otherStaff.id,
+        status: "picked_up",
+      });
+      harness.db.borrowRecords.push(record);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/equipment/borrow-records/${record.id}/return`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(403);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.5-11] GET /equipment/borrow-records
+  // -------------------------------------------------------------------
+  describe("[3.5-11] GET /equipment/borrow-records", () => {
+    it("器材管理员查看全部借还记录成功", async () => {
+      const em = makeMember();
+      harness.db.members.push(em);
+      harness.db.roleAssignments.push(makeRoleAssignment({ memberId: em.id }));
+      const otherStaff = makeMember();
+      harness.db.members.push(otherStaff);
+      harness.db.borrowRecords.push(
+        makeBorrowRecord({ borrowerMemberId: otherStaff.id }),
+        makeBorrowRecord({ borrowerMemberId: em.id }),
+      );
+      const token = await issueToken(harness.jwtService, em.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/equipment/borrow-records")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(2);
+    });
+
+    it("干事查他人借还记录（借 borrowerId query 试图越权）→ 403", async () => {
+      const staff = makeMember();
+      const otherStaff = makeMember();
+      harness.db.members.push(staff, otherStaff);
+      harness.db.borrowRecords.push(makeBorrowRecord({ borrowerMemberId: otherStaff.id }));
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/equipment/borrow-records")
+        .query({ borrowerId: otherStaff.id })
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(403);
+    });
+
+    it("干事查询自己的借还记录成功（不传 borrowerId，按 self 过滤）", async () => {
+      const staff = makeMember();
+      const otherStaff = makeMember();
+      harness.db.members.push(staff, otherStaff);
+      harness.db.borrowRecords.push(
+        makeBorrowRecord({ borrowerMemberId: staff.id }),
+        makeBorrowRecord({ borrowerMemberId: otherStaff.id }),
+      );
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/equipment/borrow-records")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].borrowerMemberId).toBe(staff.id);
+    });
+  });
+});
