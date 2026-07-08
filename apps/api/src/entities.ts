@@ -48,6 +48,10 @@ import { EscalationRecord } from "./modules/notification/entities/escalation-rec
 import { EquipmentCategory } from "./modules/equipment/entities/equipment-category.entity";
 import { Equipment } from "./modules/equipment/entities/equipment.entity";
 import { BorrowRecord } from "./modules/equipment/entities/borrow-record.entity";
+import { ContributionLedgerEntry } from "./modules/contribution/entities/contribution-ledger-entry.entity";
+import { ContributionWeightConfig } from "./modules/contribution/entities/contribution-weight-config.entity";
+import { Badge } from "./modules/contribution/entities/badge.entity";
+import { MemberBadge } from "./modules/contribution/entities/member-badge.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -84,4 +88,9 @@ export const ALL_ENTITIES = [
   EquipmentCategory,
   Equipment,
   BorrowRecord,
+  // T20 新增（贡献度域，《数据模型》§8）：
+  ContributionLedgerEntry,
+  ContributionWeightConfig,
+  Badge,
+  MemberBadge,
 ] as const;
