@@ -316,6 +316,7 @@ export class NotificationService {
     const sendResult = await this.sendViaChannel(record.channel, resolution, record.content);
     record.status = sendResult.success ? "sent" : "failed";
     record.failureReason = sendResult.success ? null : (sendResult.errorCode ?? "发送失败");
+    record.providerMessageId = sendResult.messageId ?? record.providerMessageId;
     return this.recordRepo.save(record);
   }
 
@@ -370,7 +371,7 @@ export class NotificationService {
     channel: NotificationChannelName,
     resolution: ChannelResolution,
     content: string,
-  ): Promise<{ success: boolean; errorCode?: string }> {
+  ): Promise<{ success: boolean; errorCode?: string; messageId?: string }> {
     try {
       switch (channel) {
         case "feishu":
@@ -401,7 +402,7 @@ export class NotificationService {
           const result = await this.withTimeout(
             this.emailChannel.send(resolution.target, "MediaHub 通知", content),
           );
-          return { success: result.success, errorCode: result.errorCode };
+          return { success: result.success, errorCode: result.errorCode, messageId: result.messageId };
         }
       }
     } catch (error) {
@@ -427,6 +428,7 @@ export class NotificationService {
       content,
       status: sendResult.success ? "sent" : "failed",
       failureReason: sendResult.success ? null : (sendResult.errorCode ?? "发送失败"),
+      providerMessageId: sendResult.messageId ?? null,
     });
     return this.recordRepo.save(record);
   }
@@ -465,6 +467,7 @@ export class NotificationService {
         status: sendResult.success ? "sent" : "failed",
         failureReason: sendResult.success ? null : (sendResult.errorCode ?? "发送失败"),
         fallbackFromRecordId: originalSmsRecord.id,
+        providerMessageId: sendResult.messageId ?? null,
       }),
     );
 

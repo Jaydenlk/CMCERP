@@ -9,10 +9,19 @@
 // 渠道适配器接线（唯一允许引用 `im-gateway/` 具体适配器类的文件——见
 // `channels/im-channel.registry.ts` 头部注释"组合根"说明）：`ImGatewayModule`
 // 当前只导出 `FeishuAdapter`（T08 范围），`dingtalk`/`wecom` 两键在 T37
-// 落地前登记为 `undefined`；`SmsAdapter`/`NotificationChannel`（email）当前
-// 均未绑定任何真实实现（留 T36/T35），对应 DI token 不提供 provider，
-// `@Optional()` 注入侧（`notification.service.ts`）将拿到 `undefined`，
-// 由渠道可达性判断（`resolveChannelTarget()`）自然处理为"跳过"。
+// 落地前登记为 `undefined`；`SmsAdapter`（sms）当前未绑定任何真实实现
+// （留 T36），对应 DI token 不提供 provider，`@Optional()` 注入侧
+// （`notification.service.ts`）将拿到 `undefined`，由渠道可达性判断
+// （`resolveChannelTarget()`）自然处理为"跳过"。
+//
+// `NotificationChannel`（email，T35 本任务落地）**已**绑定真实实现
+// `EmailChannel`（`channels/email/email.channel.ts`），构造依赖走
+// `RESEND_API_KEY`/`RESEND_FROM_EMAIL`（《架构》§7）+ `ResendSdkClient`
+// （真实发信 SDK 的薄封装，见该文件头部注释"即插即用"说明）。
+// `RESEND_API_KEY` 未配置时下方 factory 仍构造一个可用的 `EmailChannel`
+// 实例（其内部 `ResendSdkClient` 只在真正调用 `.send()` 时才会尝试解析
+// `resend` 包/发起真实请求），装配期不会因"provider 缺失"报错；真实发信
+// 成功与否由 `EmailChannel.send()` 返回的 `success` 字段体现。
 import { Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
 import { ImGatewayModule } from "../im-gateway/im-gateway.module";
@@ -32,8 +41,16 @@ import { DailyDigestBufferService } from "./quiet-hours/daily-digest-buffer.serv
 import { DailyDigestService } from "./quiet-hours/daily-digest.service";
 import { EscalationService } from "./escalation/escalation.service";
 import { IM_CHANNEL_REGISTRY, ImChannelRegistry } from "./channels/im-channel.registry";
+import { EMAIL_NOTIFICATION_CHANNEL } from "./channels/notification-channel.interface";
+import { EmailChannel } from "./channels/email/email.channel";
+import { ResendSdkClient } from "./channels/email/resend-sdk.client";
+import { ResendWebhookService } from "./channels/email/resend-webhook.service";
+import { ResendWebhookController } from "./channels/email/resend-webhook.controller";
 import { NotificationService } from "./notification.service";
 import { NotificationController } from "./notification.controller";
+
+/** 《架构》§7 默认值兜底：`RESEND_FROM_EMAIL` 未配置时的占位发信地址。 */
+const DEFAULT_FROM_EMAIL = "notify@example.com";
 
 @Module({
   imports: [
@@ -49,7 +66,7 @@ import { NotificationController } from "./notification.controller";
     ]),
     ImGatewayModule,
   ],
-  controllers: [NotificationController],
+  controllers: [NotificationController, ResendWebhookController],
   providers: [
     RulesEngineService,
     QuietHoursService,
@@ -57,6 +74,7 @@ import { NotificationController } from "./notification.controller";
     DailyDigestService,
     EscalationService,
     NotificationService,
+    ResendWebhookService,
     {
       provide: IM_CHANNEL_REGISTRY,
       useFactory: (feishu: ImChannelAdapter): ImChannelRegistry => ({
@@ -65,6 +83,14 @@ import { NotificationController } from "./notification.controller";
         wecom: undefined,
       }),
       inject: [FeishuAdapter],
+    },
+    {
+      provide: EMAIL_NOTIFICATION_CHANNEL,
+      useFactory: (): EmailChannel => {
+        const apiKey = process.env.RESEND_API_KEY ?? "";
+        const fromEmail = process.env.RESEND_FROM_EMAIL ?? DEFAULT_FROM_EMAIL;
+        return new EmailChannel(new ResendSdkClient(apiKey), fromEmail);
+      },
     },
   ],
   exports: [NotificationService, EscalationService],
