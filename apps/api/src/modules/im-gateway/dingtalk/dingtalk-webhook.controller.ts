@@ -6,6 +6,7 @@ import {
   MESSAGE_DEDUP_STORE,
   type MessageDedupStore,
 } from "../message-dedup.store";
+import { VisibilityScope } from "../../privacy/decorators/visibility-scope.decorator";
 import { DingtalkAdapter, isDingtalkCallbackParams } from "./dingtalk.adapter";
 
 /** 钉钉机器人消息回调解密后的消息体（本任务范围：机器人消息/通知/基础任务交互，见《架构》§3.2 范围收敛）。 */
@@ -60,7 +61,14 @@ export class DingtalkWebhookController {
     @Inject(MESSAGE_DEDUP_STORE) private readonly dedupStore: MessageDedupStore,
   ) {}
 
+  /**
+   * `@VisibilityScope('PUBLIC')`（《数据模型》§16 强制标注，
+   * `VisibilityScopeScannerService` 启动期扫描器要求全部路由显式声明）：
+   * 本端点无可见性范围概念——请求方是钉钉服务器而非本系统登录用户，
+   * 鉴权走 `DingtalkAdapter` 签名/解密校验而非 `JwtAuthGuard`/`VisibilityGuard`。
+   */
   @Post()
+  @VisibilityScope("PUBLIC")
   async receiveEvent(
     @Body() body: unknown,
     @Res({ passthrough: true }) res?: StatusSettableResponse,
