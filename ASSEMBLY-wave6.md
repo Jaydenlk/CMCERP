@@ -153,4 +153,5 @@ git diff --stat（相对 60259f10）:
 
 commit message：`fix(wave6): 补ApprovalModule等DI供给+接线Handoff/Project模块`
 
-最终 `integration/wave6` HEAD：见下方（commit 之后回填）。
+最终 `integration/wave6` HEAD：`fa8759f0f167002619c3919a1240c3924b54bcac`
+（父提交 `60259f105b69d9628bc353e12b581f0329e18a5b`，dev 指针未动，仍 `4b0b271`）。
