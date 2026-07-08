@@ -1,0 +1,42 @@
+// `FeishuWriteQueueService` 的 BullMQ 真实实现——生产者侧只负责 `queue.add()`
+// 入队，消费侧限速由 `feishu-write.processor.ts` 的 `@Processor`
+// `limiter: { max: 3, duration: 1000 }` 承载（《架构》§17.2）。
+//
+// 判据落实：`queue.add()` 调用本身不会因为限流而抛错/阻塞（限流只影响
+// Worker 何时取任务处理），故本服务天然满足"飞书写接口触发限流 →
+// 请求进入 BullMQ 队列排队，不报错"（《接口》§3.7 行2）。
+import { Injectable } from "@nestjs/common";
+import { InjectQueue } from "@nestjs/bullmq";
+import { Queue } from "bullmq";
+import { FeishuWriteQueueService } from "./feishu-write-queue.interface";
+import {
+  FEISHU_WRITE_BACKLOG_THRESHOLD,
+  FEISHU_WRITE_QUEUE_NAME,
+  FeishuCreateDocJobData,
+  FeishuWriteEnqueueResult,
+} from "./feishu-write-queue.constants";
+
+export const FEISHU_CREATE_DOC_JOB_NAME = "create-doc";
+
+@Injectable()
+export class BullMqFeishuWriteQueueService implements FeishuWriteQueueService {
+  constructor(
+    @InjectQueue(FEISHU_WRITE_QUEUE_NAME)
+    private readonly queue: Queue<FeishuCreateDocJobData>,
+  ) {}
+
+  async enqueueCreateDoc(data: FeishuCreateDocJobData): Promise<FeishuWriteEnqueueResult> {
+    const waitingCount = await this.queue.getWaitingCount();
+    const job = await this.queue.add(FEISHU_CREATE_DOC_JOB_NAME, data);
+    return {
+      queued: true,
+      jobId: job.id ?? "",
+      waitingCount,
+    };
+  }
+}
+
+/** 《接口》§3.7 行2 机械判据："触发限流"= 入队时刻等待任务数已达限速窗口配额。 */
+export function isFeishuWriteBacklogged(result: FeishuWriteEnqueueResult): boolean {
+  return result.waitingCount >= FEISHU_WRITE_BACKLOG_THRESHOLD;
+}

@@ -52,6 +52,7 @@ import { ContributionLedgerEntry } from "./modules/contribution/entities/contrib
 import { ContributionWeightConfig } from "./modules/contribution/entities/contribution-weight-config.entity";
 import { Badge } from "./modules/contribution/entities/badge.entity";
 import { MemberBadge } from "./modules/contribution/entities/member-badge.entity";
+import { KnowledgeItem } from "./modules/knowledge/entities/knowledge-item.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -93,4 +94,8 @@ export const ALL_ENTITIES = [
   ContributionWeightConfig,
   Badge,
   MemberBadge,
+  // T24 新增（知识库域，《数据模型》§9）：`TaskChecklistItem#sourceKnowledgeItem`
+  // 反向关系一并回填（见 `task-checklist-item.entity.ts` 头部注释），同
+  // `Project`/`ApprovalRecord` 等既有"晚到实体反向补关系"先例。
+  KnowledgeItem,
 ] as const;

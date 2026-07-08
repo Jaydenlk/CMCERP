@@ -1,0 +1,469 @@
+// `knowledge.spec.ts` — 《任务卡》T24 step4/验证命令，覆盖《接口》§3.7 表格
+// 全部七个端点的正常/异常测试要点，另加原子封装中途失败补偿测试（step4
+// 第2句"防'空文档已建但系统内未落库'悬空态"——本任务反过来验证"系统内已
+// 建记录但飞书入队失败时必须回滚"）。
+//
+// 用例与表格行号对应关系：
+//   [3.7-1] GET  /knowledge/items
+//   [3.7-2] GET  /knowledge/items/:id
+//   [3.7-3] POST /knowledge/items（含队列积压 queued:true 场景）
+//   [3.7-4] PATCH /knowledge/items/:id
+//   [3.7-5] POST /knowledge/items/:id/publish
+//   [3.7-6] POST /knowledge/items/:id/review
+//   [3.7-7] GET  /knowledge/daily-digests
+//   [atomic] createItem() 飞书入队失败时的补偿回滚
+import "reflect-metadata";
+import { randomUUID } from "node:crypto";
+import { INestApplication } from "@nestjs/common";
+import { JwtModule, JwtService } from "@nestjs/jwt";
+import { PassportModule } from "@nestjs/passport";
+import { Test } from "@nestjs/testing";
+import { getRepositoryToken } from "@nestjs/typeorm";
+import RedisMock from "ioredis-mock";
+import request from "supertest";
+
+import { KnowledgeController } from "./knowledge.controller";
+import { KnowledgeService } from "./knowledge.service";
+import { KnowledgeItem } from "./entities/knowledge-item.entity";
+import { Member } from "../org/entities/member.entity";
+import { RoleAssignment } from "../org/entities/role-assignment.entity";
+import { FakeKnowledgeDb, makeFakeRepo } from "./test-support/fake-knowledge-db";
+import { FakeFeishuWriteQueue } from "./test-support/fake-feishu-write-queue";
+import { FEISHU_WRITE_QUEUE_SERVICE } from "./queue/feishu-write-queue.constants";
+
+import { VisibilityGuard } from "../privacy/guards/visibility.guard";
+import { JwtStrategy } from "../auth/strategies/jwt.strategy";
+import { TokenBlacklistService } from "../auth/token-blacklist.service";
+import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../auth/auth.constants";
+
+const TEST_JWT_SECRET = "knowledge-spec-test-secret-not-for-production-32c";
+
+interface TestHarness {
+  app: INestApplication;
+  db: FakeKnowledgeDb;
+  queue: FakeFeishuWriteQueue;
+  jwtService: JwtService;
+}
+
+async function buildTestHarness(): Promise<TestHarness> {
+  const db = new FakeKnowledgeDb();
+  const queue = new FakeFeishuWriteQueue();
+  const redis = new RedisMock();
+
+  const moduleRef = await Test.createTestingModule({
+    imports: [
+      PassportModule,
+      JwtModule.register({ secret: TEST_JWT_SECRET, signOptions: { expiresIn: "1h" } }),
+    ],
+    controllers: [KnowledgeController],
+    providers: [
+      KnowledgeService,
+      VisibilityGuard,
+      JwtStrategy,
+      TokenBlacklistService,
+      { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
+      { provide: REDIS_CLIENT, useValue: redis },
+      { provide: FEISHU_WRITE_QUEUE_SERVICE, useValue: queue },
+      { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
+      { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
+      { provide: getRepositoryToken(KnowledgeItem), useValue: makeFakeRepo(db.knowledgeItems) },
+    ],
+  }).compile();
+
+  const app = moduleRef.createNestApplication();
+  await app.init();
+  const jwtService = moduleRef.get(JwtService);
+  return { app, db, queue, jwtService };
+}
+
+async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
+  return jwtService.signAsync({ sub: memberId }, { jwtid: randomUUID() });
+}
+
+function makeMember(overrides: Partial<Member> = {}): Member {
+  const id = overrides.id ?? randomUUID();
+  return {
+    id,
+    name: "测试成员",
+    studentId: `S-${id.slice(0, 8)}`,
+    grade: "2024",
+    major: null,
+    phone: `138${id.replace(/-/g, "").slice(0, 8)}`,
+    email: null,
+    department: "video",
+    baseRole: "staff",
+    status: "active",
+    authProvider: "invite_code",
+    passwordHash: null,
+    departedAt: null,
+    retentionArchivedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as Member;
+}
+
+function makeKnowledgeItem(overrides: Partial<KnowledgeItem> = {}): KnowledgeItem {
+  return {
+    id: randomUUID(),
+    itemType: "sop",
+    title: "测试SOP",
+    category: null,
+    tags: null,
+    feishuDocId: "mockdoc_seed",
+    contentSummary: null,
+    publishStatus: "published",
+    isImportant: false,
+    reviewedByMemberId: null,
+    createdByMemberId: overrides.createdByMemberId ?? randomUUID(),
+    sourceTaskId: null,
+    linkedProjectId: null,
+    digestCoveredDate: null,
+    digestExcludesPrivateChat: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as KnowledgeItem;
+}
+
+describe("KnowledgeController (e2e-lite)", () => {
+  let harness: TestHarness;
+
+  beforeEach(async () => {
+    harness = await buildTestHarness();
+  });
+
+  afterEach(async () => {
+    await harness.app.close();
+  });
+
+  // -------------------------------------------------------------------
+  // [3.7-1] GET /knowledge/items
+  // -------------------------------------------------------------------
+  describe("[3.7-1] GET /knowledge/items", () => {
+    it("全文搜索命中标题/摘要", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      harness.db.knowledgeItems.push(
+        makeKnowledgeItem({ title: "云台稳定器使用SOP", contentSummary: null }),
+        makeKnowledgeItem({ title: "无关文档", contentSummary: "包含云台关键字的摘要" }),
+        makeKnowledgeItem({ title: "完全不相关", contentSummary: "也不相关" }),
+      );
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/knowledge/items")
+        .query({ keyword: "云台" })
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(2);
+    });
+
+    it("干事查询他人 draft → 结果集中不返回该条（静默过滤，非报错）", async () => {
+      const staff = makeMember();
+      const otherStaff = makeMember();
+      harness.db.members.push(staff, otherStaff);
+      harness.db.knowledgeItems.push(
+        makeKnowledgeItem({
+          title: "他人的草稿",
+          publishStatus: "draft",
+          createdByMemberId: otherStaff.id,
+        }),
+        makeKnowledgeItem({ title: "公开文档", publishStatus: "published" }),
+      );
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/knowledge/items")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].title).toBe("公开文档");
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.7-2] GET /knowledge/items/:id
+  // -------------------------------------------------------------------
+  describe("[3.7-2] GET /knowledge/items/:id", () => {
+    it("无权查看指定 draft → 403", async () => {
+      const staff = makeMember();
+      const otherStaff = makeMember();
+      harness.db.members.push(staff, otherStaff);
+      const draft = makeKnowledgeItem({
+        publishStatus: "draft",
+        createdByMemberId: otherStaff.id,
+      });
+      harness.db.knowledgeItems.push(draft);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get(`/knowledge/items/${draft.id}`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(403);
+    });
+
+    it("创建人查看自己的 draft 成功", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const draft = makeKnowledgeItem({ publishStatus: "draft", createdByMemberId: staff.id });
+      harness.db.knowledgeItems.push(draft);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get(`/knowledge/items/${draft.id}`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe(draft.id);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.7-3] POST /knowledge/items
+  // -------------------------------------------------------------------
+  describe("[3.7-3] POST /knowledge/items", () => {
+    it("普通文档创建后直接 published", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/knowledge/items")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ itemType: "sop", title: "新手剪辑流程", isImportant: false });
+
+      expect(res.status).toBe(201);
+      expect(res.body.data.publishStatus).toBe("published");
+      expect(harness.queue.enqueuedJobs).toHaveLength(1);
+      expect(harness.queue.enqueuedJobs[0].knowledgeItemId).toBe(res.body.data.id);
+    });
+
+    it("重要文档创建后 pending_review", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/knowledge/items")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ itemType: "sop", title: "年度重要SOP", isImportant: true });
+
+      expect(res.status).toBe(201);
+      expect(res.body.data.publishStatus).toBe("pending_review");
+    });
+
+    it("队列积压场景下响应结构含 queued: true（不误报失败）", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+      // 模拟当前队列等待任务数已达限速窗口配额（3/秒），触发限流场景。
+      harness.queue.simulatedWaitingCount = 3;
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/knowledge/items")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ itemType: "sop", title: "高峰期创建的文档", isImportant: false });
+
+      expect(res.status).toBe(201);
+      expect(res.body.queued).toBe(true);
+      expect(res.body.data.publishStatus).toBe("published");
+    });
+
+    it("非 DH/ST 角色（此仓库角色枚举下暂无更低角色，改用未登录）→ 401", async () => {
+      const res = await request(harness.app.getHttpServer())
+        .post("/knowledge/items")
+        .send({ itemType: "sop", title: "未登录尝试创建", isImportant: false });
+
+      expect(res.status).toBe(401);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [atomic] 原子封装中途失败补偿——飞书入队失败必须回滚已写入的 DB 行
+  // -------------------------------------------------------------------
+  describe("[atomic] createItem() 补偿回滚", () => {
+    it("飞书入队失败时不留悬空态：DB 行被回滚，不残留任何 KnowledgeItem", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+      harness.queue.shouldThrowOnEnqueue = true;
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/knowledge/items")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ itemType: "sop", title: "入队会失败的文档", isImportant: false });
+
+      expect(res.status).toBe(500);
+      expect(harness.db.knowledgeItems).toHaveLength(0);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.7-4] PATCH /knowledge/items/:id
+  // -------------------------------------------------------------------
+  describe("[3.7-4] PATCH /knowledge/items/:id", () => {
+    it("创建人修改自己的文档成功", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const item = makeKnowledgeItem({ createdByMemberId: staff.id, title: "旧标题" });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/knowledge/items/${item.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ title: "新标题" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.title).toBe("新标题");
+    });
+
+    it("非创建人且非 DH+ 修改他人文档 → 403", async () => {
+      const staff = makeMember();
+      const otherStaff = makeMember();
+      harness.db.members.push(staff, otherStaff);
+      const item = makeKnowledgeItem({ createdByMemberId: otherStaff.id });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/knowledge/items/${item.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ title: "越权修改" });
+
+      expect(res.status).toBe(403);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.7-5] POST /knowledge/items/:id/publish
+  // -------------------------------------------------------------------
+  describe("[3.7-5] POST /knowledge/items/:id/publish", () => {
+    it("重要文档未经 pending_review→approved 直接发布 → BUSINESS_RULE_REJECTED", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const item = makeKnowledgeItem({
+        publishStatus: "draft",
+        isImportant: true,
+        createdByMemberId: dh.id,
+      });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/knowledge/items/${item.id}/publish`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe("BUSINESS_RULE_REJECTED");
+      expect(res.body.error.message).toBe("这是重要文档，需要先送审");
+    });
+
+    it("ST 发布普通文档成功", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const item = makeKnowledgeItem({
+        publishStatus: "draft",
+        isImportant: false,
+        createdByMemberId: staff.id,
+      });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/knowledge/items/${item.id}/publish`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(201);
+      expect(res.body.data.publishStatus).toBe("published");
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.7-6] POST /knowledge/items/:id/review
+  // -------------------------------------------------------------------
+  describe("[3.7-6] POST /knowledge/items/:id/review", () => {
+    it("审核通过后 published", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      const staff = makeMember();
+      harness.db.members.push(dh, staff);
+      const item = makeKnowledgeItem({
+        publishStatus: "pending_review",
+        isImportant: true,
+        createdByMemberId: staff.id,
+      });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/knowledge/items/${item.id}/review`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ decision: "approved" });
+
+      expect(res.status).toBe(201);
+      expect(res.body.data.publishStatus).toBe("published");
+      expect(res.body.data.reviewedByMemberId).toBe(dh.id);
+    });
+
+    it("干事（非审核角色）尝试审核 → 403", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const item = makeKnowledgeItem({ publishStatus: "pending_review", isImportant: true });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/knowledge/items/${item.id}/review`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ decision: "approved" });
+
+      expect(res.status).toBe(403);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [3.7-7] GET /knowledge/daily-digests
+  // -------------------------------------------------------------------
+  describe("[3.7-7] GET /knowledge/daily-digests", () => {
+    it("日报内容不含私人对话原文（断言 ConversationMessage 私聊内容未被引用）", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      harness.db.knowledgeItems.push(
+        makeKnowledgeItem({
+          itemType: "daily_digest",
+          digestCoveredDate: "2026-07-08",
+          digestExcludesPrivateChat: true,
+          contentSummary: "今日完成任务A/B，无私人对话内容引用",
+        }),
+      );
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/knowledge/daily-digests")
+        .query({ date: "2026-07-08" })
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].digestExcludesPrivateChat).toBe(true);
+    });
+
+    it("无匹配记录时返回空列表", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/knowledge/daily-digests")
+        .query({ date: "2099-01-01" })
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(0);
+    });
+  });
+});

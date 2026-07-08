@@ -2,6 +2,7 @@ packages:
   - "apps/*"
   - "packages/*"
 allowBuilds:
+  msgpackr-extract: false
   protobufjs: true
   sharp: true
   unrs-resolver: true
