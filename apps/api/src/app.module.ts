@@ -52,6 +52,8 @@ import { LlmModule } from "./modules/llm/llm.module";
 import { AuthModule } from "./modules/auth/auth.module";
 import { PrivacyModule } from "./modules/privacy/privacy.module";
 import { OrgModule } from "./modules/org/org.module";
+import { TimetableModule } from "./modules/org/timetable/timetable.module";
+import { TaskModule } from "./modules/task/task.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -95,6 +97,8 @@ const persistenceImports = isPersistenceConfigured
       AuthModule,
       PrivacyModule,
       OrgModule,
+      TimetableModule,
+      TaskModule,
     ]
   : [];
 
