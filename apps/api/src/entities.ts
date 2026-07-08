@@ -54,6 +54,7 @@ import { Badge } from "./modules/contribution/entities/badge.entity";
 import { MemberBadge } from "./modules/contribution/entities/member-badge.entity";
 import { KnowledgeItem } from "./modules/knowledge/entities/knowledge-item.entity";
 import { DutyRosterEntry } from "./modules/schedule/entities/duty-roster-entry.entity";
+import { RecruitmentApplication } from "./modules/recruitment/entities/recruitment-application.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -103,4 +104,10 @@ export const ALL_ENTITIES = [
   // 未登记本域实体，详见 `modules/schedule/entities/duty-roster-entry.entity.ts`
   // 头部注释"文档缺口说明"）：
   DutyRosterEntry,
+  // T39 新增（招新与邀请码域，《数据模型》§12）：`InviteCode`/
+  // `InviteCodeUsageRecord` 已由 T03 登记在本清单（见上方 `auth` 分组），
+  // 本域只新增 `RecruitmentApplication` 一个实体，`recruitment/` 模块直接
+  // 导入既有 `InviteCode`（见 `modules/recruitment/recruitment.module.ts`
+  // 头部注释"归属决定"），不重复登记。
+  RecruitmentApplication,
 ] as const;
