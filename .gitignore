@@ -29,3 +29,14 @@ pnpm-debug.log*
 
 # typescript
 *.tsbuildinfo
+
+# 夜间自治开发的过程产物(交付/审计/集成报告、断点日志)——放仓库根仅供本地留痕,
+# 禁止 commit 进分支(否则合并时 TASKLOG.md 等反复 add/add 冲突、污染 dev 根)。
+# 真正的项目文档在 CMC_ERP\docs\ 与 CMC_ERP 根,不在本 mediahub 仓库根。
+/DELIVER-*.md
+/AUDIT-*.md
+/FIN*.md
+/FIX-*.md
+/ASSEMBLY-*.md
+/INTEGRATION-*.md
+/TASKLOG.md
