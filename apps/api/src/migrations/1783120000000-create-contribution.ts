@@ -48,8 +48,8 @@
 //    输出（`MIGVERIFY_RESULT_JSON`），非仅静态审阅。
 import { MigrationInterface, QueryRunner } from "typeorm";
 
-export class CreateContribution1783110000000 implements MigrationInterface {
-  name = "CreateContribution1783110000000";
+export class CreateContribution1783120000000 implements MigrationInterface {
+  name = "CreateContribution1783120000000";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
