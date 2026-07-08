@@ -42,6 +42,9 @@ import { HandoffPacket } from "./modules/handoff/entities/handoff-packet.entity"
 import { HoldingTraceRecord } from "./modules/handoff/entities/holding-trace-record.entity";
 import { Project } from "./modules/project/entities/project.entity";
 import { ProjectMember } from "./modules/project/entities/project-member.entity";
+import { NotificationRule } from "./modules/notification/entities/notification-rule.entity";
+import { NotificationRecord } from "./modules/notification/entities/notification-record.entity";
+import { EscalationRecord } from "./modules/notification/entities/escalation-record.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -70,4 +73,8 @@ export const ALL_ENTITIES = [
   // 与 `Project`/`ProjectMember` 同批登记，不遗漏。
   Project,
   ProjectMember,
+  // T34 新增（notification 域，《数据模型》§11）：
+  NotificationRule,
+  NotificationRecord,
+  EscalationRecord,
 ] as const;
