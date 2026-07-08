@@ -54,6 +54,8 @@ import { PrivacyModule } from "./modules/privacy/privacy.module";
 import { OrgModule } from "./modules/org/org.module";
 import { TimetableModule } from "./modules/org/timetable/timetable.module";
 import { TaskModule } from "./modules/task/task.module";
+import { HandoffModule } from "./modules/handoff/handoff.module";
+import { ProjectModule } from "./modules/project/project.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -99,6 +101,8 @@ const persistenceImports = isPersistenceConfigured
       OrgModule,
       TimetableModule,
       TaskModule,
+      HandoffModule,
+      ProjectModule,
     ]
   : [];
 

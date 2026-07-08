@@ -11,13 +11,27 @@
 // 即可复用同一套 `ApprovalRecord` 状态机与服务，不需要各自重新实现。
 import { Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
+import { Member } from "../org/entities/member.entity";
+import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { ApprovalRecord } from "./entities/approval-record.entity";
 import { PrivacyModule } from "../privacy/privacy.module";
 import { ApprovalController } from "./approval.controller";
 import { ApprovalService } from "./approval.service";
 
 @Module({
-  imports: [TypeOrmModule.forFeature([ApprovalRecord]), PrivacyModule],
+  // 装配修复（integration/wave6 真实 boot 检查定位，见
+  // `ASSEMBLY-wave6.md`）：`ApprovalController` 用 `VisibilityGuard`（来自
+  // `PrivacyModule`），但 `VisibilityGuard` 构造函数注入的
+  // `Member`/`RoleAssignment` Repository 不在 `PrivacyModule.exports` 里
+  // （`PrivacyModule` 只 export `[PrivacyService, VisibilityGuard,
+  // AuditInterceptor]`，`TypeOrmModule.forFeature` 结果不会被自动
+  // re-export）。与 `../task/task.module.ts` 同一手法：本模块自己也显式
+  // `TypeOrmModule.forFeature([Member, RoleAssignment, ...])` 补供给，
+  // 不依赖 `PrivacyModule` 透传。
+  imports: [
+    TypeOrmModule.forFeature([Member, RoleAssignment, ApprovalRecord]),
+    PrivacyModule,
+  ],
   controllers: [ApprovalController],
   providers: [ApprovalService],
   exports: [ApprovalService],
