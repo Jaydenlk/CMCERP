@@ -12,7 +12,7 @@
 //   [3.2-7]  POST /tasks/:id/reassign
 //   [3.2-8]  PATCH /tasks/:id/progress
 //   [3.2-9]  POST /tasks/:id/submit-for-review
-//   [3.2-10] POST /tasks/:id/review（双审分支 [待T13补充]，见下方 SKIP 用例）
+//   [3.2-10] POST /tasks/:id/review（T13：双审/项目组长初审+终审两阶段判定完整版）
 //   [3.2-11] POST /tasks/:id/cancel
 //   [3.2-12] GET /tasks/:id/state-logs
 //   [3.2-13] POST /tasks/:id/checklist-items
@@ -40,6 +40,8 @@ import { TimetableSlot, Weekday } from "../org/timetable/entities/timetable-slot
 import { TimetableSubmission } from "../org/timetable/entities/timetable-submission.entity";
 import { AvailabilityOverride } from "../org/timetable/entities/availability-override.entity";
 import { FakeTaskDb, makeFakeRepo, makeFakeTaskAssignmentRepo } from "./test-support/fake-task-db";
+import { ApprovalRecord } from "../approval/entities/approval-record.entity";
+import { ApprovalService } from "../approval/approval.service";
 
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { JwtStrategy } from "../auth/strategies/jwt.strategy";
@@ -54,6 +56,7 @@ interface TestHarness {
   app: INestApplication;
   db: FakeTaskDb;
   jwtService: JwtService;
+  approvalService: ApprovalService;
 }
 
 async function buildTestHarness(): Promise<TestHarness> {
@@ -68,6 +71,9 @@ async function buildTestHarness(): Promise<TestHarness> {
     controllers: [TaskController],
     providers: [
       TaskService,
+      // T13：`reviewTask()` 依赖真实 `ApprovalService`（非 mock），底层 repo
+      // 仍是 fake（同其余各表），与 `approval.spec.ts` 单测互不重复。
+      ApprovalService,
       VisibilityGuard,
       JwtStrategy,
       TokenBlacklistService,
@@ -92,13 +98,15 @@ async function buildTestHarness(): Promise<TestHarness> {
         provide: getRepositoryToken(AvailabilityOverride),
         useValue: makeFakeRepo(db.availabilityOverrides),
       },
+      { provide: getRepositoryToken(ApprovalRecord), useValue: makeFakeRepo(db.approvalRecords) },
     ],
   }).compile();
 
   const app = moduleRef.createNestApplication();
   await app.init();
   const jwtService = moduleRef.get(JwtService);
-  return { app, db, jwtService };
+  const approvalService = moduleRef.get(ApprovalService);
+  return { app, db, jwtService, approvalService };
 }
 
 async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
@@ -213,6 +221,26 @@ function makeTaskAssignment(overrides: Partial<TaskAssignment> = {}): TaskAssign
     updatedAt: new Date(),
     ...overrides,
   } as TaskAssignment;
+}
+
+/**
+ * T13 新增：`reviewTask()` 的 `getCurrentReviewCycleStartAt()` 依赖
+ * `TaskStateLog` 找"本轮最近一次迁入 pending_review 的时间"，部分新增测试
+ * 场景需要手工造一条这样的日志（模拟"任务已经提交过一次待审核"的既有事实）。
+ */
+function makeStateLog(overrides: Partial<TaskStateLog> = {}): TaskStateLog {
+  return {
+    id: randomUUID(),
+    taskId: overrides.taskId ?? randomUUID(),
+    fromStatus: "accepted_in_progress",
+    toStatus: "pending_review",
+    triggeredByMemberId: null,
+    triggerSource: "manual_web",
+    reason: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as TaskStateLog;
 }
 
 function baseCreateTaskBody(taskTypeId: string, overrides: Record<string, unknown> = {}) {
@@ -1058,7 +1086,18 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       expect(reworkRes.body.task.currentReworkSourceApprovalId).not.toBeNull();
     });
 
-    it("[异常] 项目组长（仅 +PL，无 DH+/IC）尝试跳过初审直接终审 → 403", async () => {
+    // ---------------------------------------------------------------------
+    // T13 回填：项目内任务"组长初审 -> 部长/指导老师终审"两阶段判定。
+    // 原 T12 桩测试（"项目组长尝试跳过初审直接终审 → 403"）测的是 T12 桩
+    // 实现本身（当时任一 +PL-only 调用者一律 403，见 T12 交付报告/代码头部
+    // 注释：当时 ApprovalRecord 尚未建成，T13 落地后需回填真正的两阶段
+    // 判定——桩行为本身就是本卡要求替换的对象，故按
+    // 《任务卡》T13 与用户任务指令"task.service.ts 的 reviewTask 对 +PL
+    // 初审 403 的桩也按 §13 两阶段判定回填"明文授权重写为下列真实场景，
+    // 断言强度不低于原桩（原桩只验证"被拒绝"，新场景额外验证"合法初审
+    // 成功+正确越权路径仍被拒绝+完整两阶段流程"，覆盖范围更广）。
+    // ---------------------------------------------------------------------
+    it("[正常] 项目内任务：项目组长初审通过只写 ApprovalRecord，Task.status 原地保持 pending_review（trap-4）", async () => {
       harness = await buildTestHarness();
       const projectId = randomUUID();
       const projectLeader = makeMember({ baseRole: "staff" });
@@ -1079,8 +1118,51 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
         status: "pending_review",
       });
       harness.db.tasks.push(task);
+      harness.db.taskStateLogs.push(
+        makeStateLog({ taskId: task.id, triggeredByMemberId: projectLeader.id }),
+      );
 
       const token = await issueToken(harness.jwtService, projectLeader.id);
+      const res = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ decision: "approved" })
+        .expect(201);
+
+      expect(res.body.task.status).toBe("pending_review");
+      expect(res.body.approval.reviewRound).toBe("initial_by_project_leader");
+      expect(res.body.approval.decision).toBe("approved");
+      expect(
+        harness.db.approvalRecords.some(
+          (r) => r.subjectId === task.id && r.reviewRound === "initial_by_project_leader",
+        ),
+      ).toBe(true);
+    });
+
+    it("[异常] 非本组项目组长（+PL 但未领导该项目）尝试初审 → 403", async () => {
+      harness = await buildTestHarness();
+      const projectId = randomUUID();
+      const otherProjectId = randomUUID();
+      const outsiderLeader = makeMember({ baseRole: "staff" });
+      harness.db.members.push(outsiderLeader);
+      harness.db.roleAssignments.push(
+        makeRoleAssignment({
+          memberId: outsiderLeader.id,
+          roleType: "project_leader",
+          scopeProjectId: otherProjectId,
+        }),
+      );
+      const toleranceType = makeTaskType();
+      harness.db.taskTypes.push(toleranceType);
+      const task = makeTask({
+        createdByMemberId: outsiderLeader.id,
+        taskTypeId: toleranceType.id,
+        projectId,
+        status: "pending_review",
+      });
+      harness.db.tasks.push(task);
+
+      const token = await issueToken(harness.jwtService, outsiderLeader.id);
       const res = await request(harness.app.getHttpServer())
         .post(`/tasks/${task.id}/review`)
         .set("Authorization", `Bearer ${token}`)
@@ -1090,7 +1172,101 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       expect(res.body.error.code).toBe("FORBIDDEN_ROLE");
     });
 
-    it("[异常] 创意视频未双审齐全时尝试标记 completed → BUSINESS_RULE_REJECTED（[待T13补充] 桩实现）", async () => {
+    it("[正常+异常] 项目内任务：部长在组长初审之前终审 → 越级终审被拒绝；组长初审后部长终审成功转 completed", async () => {
+      harness = await buildTestHarness();
+      const projectId = randomUUID();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const projectLeader = makeMember({ baseRole: "staff" });
+      harness.db.members.push(deptHead, projectLeader);
+      harness.db.roleAssignments.push(
+        makeRoleAssignment({
+          memberId: projectLeader.id,
+          roleType: "project_leader",
+          scopeProjectId: projectId,
+        }),
+      );
+      const toleranceType = makeTaskType();
+      harness.db.taskTypes.push(toleranceType);
+      const task = makeTask({
+        createdByMemberId: projectLeader.id,
+        taskTypeId: toleranceType.id,
+        projectId,
+        status: "pending_review",
+      });
+      harness.db.tasks.push(task);
+
+      const deptHeadToken = await issueToken(harness.jwtService, deptHead.id);
+      const skipInitialRes = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${deptHeadToken}`)
+        .send({ decision: "approved" });
+      expect(skipInitialRes.status).toBe(422);
+      expect(skipInitialRes.body.error.code).toBe("BUSINESS_RULE_REJECTED");
+
+      const plToken = await issueToken(harness.jwtService, projectLeader.id);
+      await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${plToken}`)
+        .send({ decision: "approved" })
+        .expect(201);
+
+      const finalRes = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${deptHeadToken}`)
+        .send({ decision: "approved" })
+        .expect(201);
+      expect(finalRes.body.task.status).toBe("completed");
+    });
+
+    // ---------------------------------------------------------------------
+    // T13 回填：创意视频双审（原 T12 桩测试"未双审齐全 → 422"测的是桩
+    // 实现本身，见代码头部注释：卡片 661 行明文授权的 SKIP 场景下，本桩
+    // 实现对单次通过一律拒绝直接完成——按《数据模型》§13.1.1 判据
+    // "仅部长通过、指导老师未审时 Task.status 仍为 pending_review（不得
+    // 误判 completed）"，正确行为是 201 成功但不完成，而非 422 拒绝，故重写；
+    // 同时消除 T12 STOP 点授权的 `it.skip`，回填为下列 4 个真实场景，与
+    // SKIP 用例头部注释登记的"意图断言"逐条对应）。
+    // ---------------------------------------------------------------------
+    it("[正常] 创意视频双审：部长 + 指导老师都通过后进入 completed", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const instructor = makeMember({ baseRole: "instructor" });
+      harness.db.members.push(deptHead, instructor);
+      const creativeType = makeTaskType({
+        code: "creative_video",
+        requiresOriginalVideoUrl: true,
+        deliveryReviewMode: "department_head_and_instructor_dual",
+      });
+      harness.db.taskTypes.push(creativeType);
+      const task = makeTask({
+        createdByMemberId: deptHead.id,
+        taskTypeId: creativeType.id,
+        status: "pending_review",
+        originalVideoUrl: "https://douyin.example.com/v/123",
+      });
+      harness.db.tasks.push(task);
+
+      const deptHeadToken = await issueToken(harness.jwtService, deptHead.id);
+      const firstRes = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${deptHeadToken}`)
+        .send({ decision: "approved" })
+        .expect(201);
+      expect(firstRes.body.task.status).toBe("pending_review");
+      expect(firstRes.body.approval.reviewRound).toBe("final_by_department_head");
+
+      const instructorToken = await issueToken(harness.jwtService, instructor.id);
+      const secondRes = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${instructorToken}`)
+        .send({ decision: "approved" })
+        .expect(201);
+      expect(secondRes.body.task.status).toBe("completed");
+      expect(secondRes.body.approval.reviewRound).toBe("final_by_instructor_or_chair_deputy");
+      expect(secondRes.body.approval.isChairDeputyForInstructor).toBe(false);
+    });
+
+    it("[正常] 创意视频双审：仅部长通过、指导老师未审时 Task.status 仍为 pending_review（不得误判 completed）", async () => {
       harness = await buildTestHarness();
       const deptHead = makeMember({ baseRole: "department_head" });
       harness.db.members.push(deptHead);
@@ -1112,26 +1288,94 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       const res = await request(harness.app.getHttpServer())
         .post(`/tasks/${task.id}/review`)
         .set("Authorization", `Bearer ${token}`)
-        .send({ decision: "approved" });
+        .send({ decision: "approved" })
+        .expect(201);
 
-      expect(res.status).toBe(422);
-      expect(res.body.error.code).toBe("BUSINESS_RULE_REJECTED");
-      expect(res.body.error.message).toContain("翻拍视频");
+      expect(res.body.task.status).toBe("pending_review");
+
+      const stillPending = await request(harness.app.getHttpServer())
+        .get(`/tasks/${task.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+      expect(stillPending.body.task.status).toBe("pending_review");
     });
 
-    // [待T13补充]（《任务卡》T12 STOP 点明文授权 SKIP，卡 661 行）：创意视频
-    // "部长 + 指导老师双审都通过后才进入 completed"、"仅过一项不得完成"、
-    // "指导老师不可用时主席可代审"、"48 小时未完成双审自动触发
-    // EscalationRecord 升级通知主席" 四类场景，均依赖 `ApprovalRecord`
-    // （T13 范围）持久化累计的独立审批意见与超时扫描机制，本任务尚未建成
-    // 该实体/定时任务，无法安全落地与断言，故整体跳过。T13 完成后必须
-        // 回填本用例为真实断言并消除本 SKIP，否则按《任务卡》T13 残留扫描判违规。
-    it.skip("[SKIP][待T13补充] 创意视频双审都通过后进入 completed；仅过一项不得完成；48 小时超时触发 EscalationRecord 升级 — 需 ApprovalRecord（T13）落地后回填", () => {
-      // 意图断言（T13 回填时启用）：
-      // 1. 部长通过 + 指导老师通过（两条独立 ApprovalRecord）后 Task.status === 'completed'。
-      // 2. 仅部长通过、指导老师未审时 Task.status 仍为 'pending_review'（不得误判 completed）。
-      // 3. 指导老师不可用（请假/联系不上）时主席代审，ApprovalRecord.isChairDeputyForInstructor=true。
-      // 4. 双审超过 48 小时未完成，断言系统生成 EscalationRecord（或等价领域事件）。
+    it("[正常] 创意视频双审：指导老师不可用时主席代审，isChairDeputyForInstructor=true 且计入双审齐全", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const chair = makeMember({ baseRole: "chair" });
+      harness.db.members.push(deptHead, chair);
+      const creativeType = makeTaskType({
+        code: "creative_video",
+        requiresOriginalVideoUrl: true,
+        deliveryReviewMode: "department_head_and_instructor_dual",
+      });
+      harness.db.taskTypes.push(creativeType);
+      const task = makeTask({
+        createdByMemberId: deptHead.id,
+        taskTypeId: creativeType.id,
+        status: "pending_review",
+        originalVideoUrl: "https://douyin.example.com/v/123",
+      });
+      harness.db.tasks.push(task);
+
+      const deptHeadToken = await issueToken(harness.jwtService, deptHead.id);
+      await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${deptHeadToken}`)
+        .send({ decision: "approved" })
+        .expect(201);
+
+      const chairToken = await issueToken(harness.jwtService, chair.id);
+      const chairRes = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${chairToken}`)
+        .send({ decision: "approved" })
+        .expect(201);
+
+      expect(chairRes.body.task.status).toBe("completed");
+      expect(chairRes.body.approval.reviewRound).toBe("final_by_instructor_or_chair_deputy");
+      expect(chairRes.body.approval.isChairDeputyForInstructor).toBe(true);
+    });
+
+    it("[正常] 48 小时超时升级：双审未齐全且进入 pending_review 超 48 小时时系统正确抛出 ApprovalEscalationEvent（[待T34补充] 桩记录，非仅日志）", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const creativeType = makeTaskType({
+        code: "creative_video",
+        requiresOriginalVideoUrl: true,
+        deliveryReviewMode: "department_head_and_instructor_dual",
+      });
+      harness.db.taskTypes.push(creativeType);
+      const task = makeTask({
+        createdByMemberId: deptHead.id,
+        taskTypeId: creativeType.id,
+        status: "pending_review",
+        originalVideoUrl: "https://douyin.example.com/v/123",
+      });
+      harness.db.tasks.push(task);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      // 仅部长通过，指导老师 49 小时仍未审——超过 PRD §4.2.1/§4.2.10 规定的
+      // 48 小时阈值。
+      await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ decision: "approved" })
+        .expect(201);
+
+      const now = new Date();
+      const enteredPendingReviewAt = new Date(now.getTime() - 49 * 60 * 60 * 1000);
+      const events = await harness.approvalService.scanOverdueCreativeVideoReviews(
+        [{ taskId: task.id, enteredPendingReviewAt }],
+        now,
+      );
+
+      expect(events).toHaveLength(1);
+      expect(events[0]?.taskId).toBe(task.id);
+      expect(events[0]?.missingReviewRounds).toEqual(["final_by_instructor_or_chair_deputy"]);
+      expect(events[0]?.hoursOverdue).toBeGreaterThanOrEqual(48);
     });
   });
 

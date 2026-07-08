@@ -17,6 +17,7 @@ import {
 } from "typeorm";
 import { Member } from "../../org/entities/member.entity";
 import { TaskType } from "./task-type.entity";
+import { ApprovalRecord } from "../../approval/entities/approval-record.entity";
 
 /**
  * `Task.status` 状态机取值集合 — 严格对齐《数据模型》§4.2.1 状态图原文，
@@ -254,12 +255,26 @@ export class Task {
 
   /**
    * 仅当前处于返工态时必填，指向触发返工的 `ApprovalRecord`（返工来源标记，
-   * PRD §4.2.7）。`ApprovalRecord` 属于 T13 范围，尚未落地，暂以裸 `uuid` 列
-   * 落地，待 T13 落地后补充 `@ManyToOne` 关系。不变量校验见
-   * `../task-state-machine.ts` 的 `assertTaskReworkInvariant()`。
+   * PRD §4.2.7）。不变量校验见 `../task-state-machine.ts` 的
+   * `assertTaskReworkInvariant()`。
+   *
+   * T13 落地 `ApprovalRecord` 后补充本 `@ManyToOne` 关系 + FK（`ON DELETE
+   * SET NULL`，返工来源记录被清理不应连坐删除本条业务任务，同
+   * `AvailabilityOverride.sourceTask` 对 `Task` 的既有处理先例，见该实体
+   * 文件头注释），FK 约束在
+   * `../../../migrations/1783100000000-create-approval-records.ts` 内以
+   * `ADD CONSTRAINT` 追加到既有 `tasks` 表（与该迁移创建 `AvailabilityOverride
+   * .sourceTaskId` 外键的做法完全对称，仅这次是"晚到的实体反过来给早到的表
+   * 补外键"）。`subjectId`（`ApprovalRecord` 自身字段）刻意保持弱引用不建
+   * FK（多态目标表），与本处"单一确定目标"的强引用是两个不同场景，互不
+   * 影响，见 `../../approval/entities/approval-record.entity.ts` 头部注释。
    */
   @Column({ type: "uuid", nullable: true })
   currentReworkSourceApprovalId!: string | null;
+
+  @ManyToOne(() => ApprovalRecord, { onDelete: "SET NULL", nullable: true })
+  @JoinColumn({ name: "currentReworkSourceApprovalId" })
+  currentReworkSourceApproval!: ApprovalRecord | null;
 
   /** 返工时由审核人指定是否顺延截止时间（PRD §4.2.7），默认 `false`。 */
   @Column({ type: "boolean", default: false })

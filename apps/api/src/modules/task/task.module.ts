@@ -33,6 +33,7 @@ import { TaskAssignment } from "./entities/task-assignment.entity";
 import { TaskStateLog } from "./entities/task-state-log.entity";
 import { TaskChecklistItem } from "./entities/task-checklist-item.entity";
 import { PrivacyModule } from "../privacy/privacy.module";
+import { ApprovalModule } from "../approval/approval.module";
 import { TaskController } from "./task.controller";
 import { TaskService } from "./task.service";
 
@@ -52,6 +53,10 @@ import { TaskService } from "./task.service";
       AvailabilityOverride,
     ]),
     PrivacyModule,
+    // T13：`reviewTask()` 双审/两阶段判定回填需要 `ApprovalService`（见
+    // `task.service.ts` 头部注释），`ApprovalModule` 导出该服务，同
+    // `PrivacyModule` 一样的复用方式。
+    ApprovalModule,
   ],
   controllers: [TaskController],
   providers: [TaskService],
