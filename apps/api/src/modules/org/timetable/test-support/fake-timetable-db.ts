@@ -10,6 +10,9 @@ import { Member } from "../../entities/member.entity";
 import { RoleAssignment } from "../../entities/role-assignment.entity";
 import { TimetableSlot } from "../entities/timetable-slot.entity";
 import { TimetableSubmission } from "../entities/timetable-submission.entity";
+// T19 回填：`TimetableService` 现真实注入 `ProjectMember` 仓储，测试替身
+// 随之补充（见 `../project-leader-delegate.util.ts` 文件头注释）。
+import { ProjectMember } from "../../../project/entities/project-member.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -29,6 +32,7 @@ export class FakeTimetableDb {
   roleAssignments: RoleAssignment[] = [];
   submissions: TimetableSubmission[] = [];
   slots: TimetableSlot[] = [];
+  projectMembers: ProjectMember[] = [];
 }
 
 export class FakeMemberRepo {
@@ -114,5 +118,18 @@ export class FakeTimetableSlotRepo {
       this.db.slots.push(slot);
     }
     return slot;
+  }
+}
+
+/** T19 回填新增——供 `isMemberInProjectLeaderGroup()` 真实联表查询测试替身使用。 */
+export class FakeProjectMemberRepo {
+  constructor(private readonly db: FakeTimetableDb) {}
+
+  async findOneBy(where: Partial<ProjectMember>): Promise<ProjectMember | null> {
+    return this.db.projectMembers.find((m) => matchesPartial(m, where)) ?? null;
+  }
+
+  async find(opts: { where?: Partial<ProjectMember> } = {}): Promise<ProjectMember[]> {
+    return this.db.projectMembers.filter((m) => matchesPartial(m, opts.where ?? {}));
   }
 }

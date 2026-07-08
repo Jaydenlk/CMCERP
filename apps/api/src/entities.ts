@@ -40,6 +40,8 @@ import { DataRetentionConfig } from "./modules/privacy/entities/data-retention-c
 import { ApprovalRecord } from "./modules/approval/entities/approval-record.entity";
 import { HandoffPacket } from "./modules/handoff/entities/handoff-packet.entity";
 import { HoldingTraceRecord } from "./modules/handoff/entities/holding-trace-record.entity";
+import { Project } from "./modules/project/entities/project.entity";
+import { ProjectMember } from "./modules/project/entities/project-member.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -61,4 +63,11 @@ export const ALL_ENTITIES = [
   ApprovalRecord,
   HandoffPacket,
   HoldingTraceRecord,
+  // T19 新增（项目域）——`Task#project`/`RoleAssignment#scopeProject` 两个
+  // 反向关系此次一并补齐（见 `task.entity.ts`/`role-assignment.entity.ts`
+  // 头部注释"T19 回填"），装配运行期缺失 `Project` 元数据会复现本文件头部
+  // 注释记录的同类历史事故（"Entity metadata for X#y was not found"），故
+  // 与 `Project`/`ProjectMember` 同批登记，不遗漏。
+  Project,
+  ProjectMember,
 ] as const;

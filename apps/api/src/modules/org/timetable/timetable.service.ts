@@ -13,15 +13,16 @@
 //    字段，无论 `confirmStatus` 取何值都显式携带该字段，不存在"某分支
 //    遗漏标注"的可能（该判据在《任务卡》T06 明文标为 blocking 项）。
 // 3. 项目组长代填校验：`createSubmission()` 对 `+PL` 场景调用
-//    `isMemberInProjectLeaderGroup()`（`./project-leader-delegate.util.ts`，
-//    含 `[待T19补充]` 标记），该函数当前保守恒返回 `false`，不因
-//    `Project`/`ProjectMember` 未就绪而放宽本文件里"是否允许代填"这一判断
-//    本身的框架结构。
+//    `isMemberInProjectLeaderGroup()`（`./project-leader-delegate.util.ts`）。
+//    T19 回填：`Project`/`ProjectMember` 实体已落地，本文件改为注入真实
+//    `ProjectMember` 仓储并 `await` 该函数的真实联表查询结果（消除此前恒
+//    `false` 的安全默认桩，见该工具函数文件头注释）。
 import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { FindOptionsWhere, IsNull, Repository } from "typeorm";
 import { Member } from "../entities/member.entity";
 import { RoleAssignment } from "../entities/role-assignment.entity";
+import { ProjectMember } from "../../project/entities/project-member.entity";
 import { computeRoleCodes, RoleCode } from "../../auth/role-code.util";
 import {
   TimetableSlot,
@@ -101,6 +102,8 @@ export class TimetableService {
     private readonly submissionRepo: Repository<TimetableSubmission>,
     @InjectRepository(TimetableSlot)
     private readonly slotRepo: Repository<TimetableSlot>,
+    @InjectRepository(ProjectMember)
+    private readonly projectMemberRepo: Repository<ProjectMember>,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -328,7 +331,11 @@ export class TimetableService {
     if (
       !activePL ||
       !activePL.scopeProjectId ||
-      !isMemberInProjectLeaderGroup(activePL.scopeProjectId, targetMemberId)
+      !(await isMemberInProjectLeaderGroup(
+        this.projectMemberRepo,
+        activePL.scopeProjectId,
+        targetMemberId,
+      ))
     ) {
       throw forbiddenVisibility(deniedMessage);
     }

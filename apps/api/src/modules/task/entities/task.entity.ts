@@ -16,6 +16,7 @@ import {
   UpdateDateColumn,
 } from "typeorm";
 import { Member } from "../../org/entities/member.entity";
+import { Project } from "../../project/entities/project.entity";
 import { TaskType } from "./task-type.entity";
 import { ApprovalRecord } from "../../approval/entities/approval-record.entity";
 
@@ -114,13 +115,23 @@ export class Task {
   taskType!: TaskType;
 
   /**
-   * `Project` 实体属于 T19（项目域）范围，尚未落地，本任务暂以裸 `uuid` 列
-   * 落地（挂靠专项小组时选填改必填的业务规则由 T19/服务层负责），待 T19
-   * 落地 `Project` 实体后由该任务补充 `@ManyToOne` 关系（与 T02 对
-   * `AvailabilityOverride.sourceTaskId` 的处理先例一致）。
+   * T19 回填（`Project` 实体落地后由本次改动补充 `@ManyToOne` 关系，与 T02
+   * 对 `AvailabilityOverride.sourceTaskId` 的处理先例一致）：项目被删除时
+   * 仅解除关联、不级联删除任务本身（`ON DELETE SET NULL`）——任务是否挂靠
+   * 某专项小组是可选的软分组关系，`Project` 硬删除（现实中极少发生，正常
+   * 走 §6.1.1 `active→closed→archived` 状态机而非物理删除）不应连带清空
+   * 已存在的任务记录，与 `AvailabilityOverride.sourceTaskId`
+   * "任务被删除时仅解除关联"的裁量理由同一精神。
    */
   @Column({ type: "uuid", nullable: true })
   projectId!: string | null;
+
+  @ManyToOne(() => Project, (project) => project.tasks, {
+    onDelete: "SET NULL",
+    nullable: true,
+  })
+  @JoinColumn({ name: "projectId" })
+  project!: Project | null;
 
   @Column({ type: "timestamptz" })
   shootStartAt!: Date;

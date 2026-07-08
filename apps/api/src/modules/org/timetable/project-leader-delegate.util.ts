@@ -4,30 +4,31 @@
 // NULL)` 且目标成员在 `ProjectMember(projectId=X)` 当前有效名单内时成立；
 // 任一条件不满足即拒绝例外查询。"
 //
-// 《任务卡》T06 禁止触碰清单第3条 + STOP 点（逐字）："此时 `Project`/
-// `ProjectMember` 实体尚未建成（T19 才建），本任务需声明依赖但可先实现
-// 校验逻辑框架，留 `[待T19补充]` 标记于代码注释，不得因 `Project` 未就绪
-// 而放宽校验逻辑本身"；STOP 点续："允许桩函数返回'暂不允许代填'作为保守
-// 默认（安全默认值），待 T19 完成后回填真实逻辑（在代码 TODO 中登记，T19
-// 交付时必须消除此 TODO，否则 T19 残留扫描判违规）"。
+// T19 回填（消除 T06 遗留的"待 T19 补充"TODO 标记，见《任务卡》T06 STOP 点
+// 原文"T19 交付时必须消除此 TODO"）：`Project`/`ProjectMember` 实体已由 T19
+// 落地（`../../project/entities/project-member.entity.ts`），本函数从此前
+// 恒 `false` 的安全默认桩改为真实联表查询——
+// `ProjectMember.projectId = scopeProjectId AND ProjectMember.memberId =
+// targetMemberId AND ProjectMember.leftAt IS NULL`，命中即视为"目标成员在
+// 本组当前有效名单内"，返回 `true`；未命中（含目标成员从未加入、或已被
+// 移出写入 `leftAt`）一律返回 `false`。
 //
 // 调用方（`timetable.service.ts`）负责先确认调用者存在生效的
 // `RoleAssignment(roleType='project_leader', endedAt IS NULL)` 并取出其
 // `scopeProjectId`，本函数只负责"目标成员是否在该项目当前有效名单内"这一
-// 半边判断——这一半边在 `ProjectMember` 未建成前无法查真实数据，故保守
-// 返回 `false`（拒绝），不得放宽为默认允许。
-// 桩函数签名保留真实参数名（供 T19 落地时直接补写查询逻辑），故意先声明
-// 未使用；整个函数体范围内关闭 `no-unused-vars`，落地真实逻辑后一并移除
-// 本行禁用注释（与下方 TODO 同批清理）。
-/* eslint-disable @typescript-eslint/no-unused-vars */
-export function isMemberInProjectLeaderGroup(
+// 半边判断，函数本身改为 `async`（需要一次真实仓储查询）。
+import { IsNull, Repository } from "typeorm";
+import { ProjectMember } from "../../project/entities/project-member.entity";
+
+export async function isMemberInProjectLeaderGroup(
+  projectMemberRepo: Pick<Repository<ProjectMember>, "findOneBy">,
   scopeProjectId: string,
   targetMemberId: string,
-): boolean {
-  // TODO[待T19补充]：`ProjectMember` 实体落地后，在此处补充真实联表查询——
-  // `ProjectMember.projectId = scopeProjectId AND ProjectMember.memberId =
-  // targetMemberId AND ProjectMember.leftAt IS NULL`。T19 交付时必须消除
-  // 本 TODO（否则 T19 残留扫描判违规，见《任务卡》T06 STOP 点原文）。
-  return false;
+): Promise<boolean> {
+  const row = await projectMemberRepo.findOneBy({
+    projectId: scopeProjectId,
+    memberId: targetMemberId,
+    leftAt: IsNull(),
+  });
+  return row !== null;
 }
-/* eslint-enable @typescript-eslint/no-unused-vars */

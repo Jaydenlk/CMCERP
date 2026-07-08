@@ -26,8 +26,10 @@ import { Member } from "../entities/member.entity";
 import { RoleAssignment } from "../entities/role-assignment.entity";
 import { TimetableSlot } from "./entities/timetable-slot.entity";
 import { TimetableSubmission } from "./entities/timetable-submission.entity";
+import { ProjectMember } from "../../project/entities/project-member.entity";
 import {
   FakeMemberRepo,
+  FakeProjectMemberRepo,
   FakeRoleAssignmentRepo,
   FakeTimetableDb,
   FakeTimetableSlotRepo,
@@ -73,6 +75,7 @@ async function buildTestHarness(): Promise<TestHarness> {
       { provide: getRepositoryToken(RoleAssignment), useValue: roleAssignmentRepo },
       { provide: getRepositoryToken(TimetableSubmission), useValue: new FakeTimetableSubmissionRepo(db) },
       { provide: getRepositoryToken(TimetableSlot), useValue: new FakeTimetableSlotRepo(db) },
+      { provide: getRepositoryToken(ProjectMember), useValue: new FakeProjectMemberRepo(db) },
     ],
   }).compile();
 
@@ -140,6 +143,19 @@ function makeSubmission(overrides: Partial<TimetableSubmission> = {}): Timetable
     updatedAt: new Date(),
     ...overrides,
   } as TimetableSubmission;
+}
+
+function makeProjectMember(overrides: Partial<ProjectMember> = {}): ProjectMember {
+  return {
+    id: randomUUID(),
+    projectId: overrides.projectId ?? randomUUID(),
+    memberId: overrides.memberId ?? randomUUID(),
+    joinedAt: new Date(),
+    leftAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as ProjectMember;
 }
 
 function makeSlot(overrides: Partial<TimetableSlot> = {}): TimetableSlot {
@@ -214,14 +230,53 @@ describe("org/timetable 模块（《接口》§3.1.1 全部 4 端点）", () => 
       expect(res.body.submission.confirmStatus).toBe("pending_confirmation");
     });
 
-    it("[异常] 项目组长尝试代填非本组成员 → 403 FORBIDDEN_VISIBILITY（`ProjectMember` 未建成前安全默认拒绝，[待T19补充]）", async () => {
+    // T19 回填（消除 T06 遗留的"待 T19 补充"TODO 标记）：`isMemberInProjectLeaderGroup()`
+    // 从此前恒 `false` 的安全默认桩升级为真实 `Project`/`ProjectMember` 联表
+    // 查询，原"安全默认拒绝"单条用例现拆为"本组成员代填成功"/"非本组拒绝"
+    // 两条真实场景，见《任务卡》T19 step3 明文要求。
+    it("[正常] 项目组长为本组当前有效成员代填课表成功（真实 ProjectMember 联表判定）", async () => {
       harness = await buildTestHarness();
       const projectLeader = makeMember({ baseRole: "staff" });
       const target = makeMember({ baseRole: "staff" });
       harness.db.members.push(projectLeader, target);
+      const scopeProjectId = randomUUID();
       harness.db.roleAssignments.push(
-        makeRoleAssignment({ memberId: projectLeader.id, roleType: "project_leader" }),
+        makeRoleAssignment({
+          memberId: projectLeader.id,
+          roleType: "project_leader",
+          scopeProjectId,
+        }),
       );
+      harness.db.projectMembers.push(
+        makeProjectMember({ projectId: scopeProjectId, memberId: target.id }),
+      );
+
+      const token = await issueToken(harness.jwtService, projectLeader.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ memberId: target.id, submitChannel: "project_leader_fill" })
+        .expect(201);
+
+      expect(res.body.submission.memberId).toBe(target.id);
+      expect(res.body.submission.submittedByMemberId).toBe(projectLeader.id);
+      expect(harness.db.submissions).toHaveLength(1);
+    });
+
+    it("[异常] 项目组长尝试代填非本组成员 → 403 FORBIDDEN_VISIBILITY（真实联表判定：目标成员不在 ProjectMember 当前有效名单内）", async () => {
+      harness = await buildTestHarness();
+      const projectLeader = makeMember({ baseRole: "staff" });
+      const target = makeMember({ baseRole: "staff" });
+      harness.db.members.push(projectLeader, target);
+      const scopeProjectId = randomUUID();
+      harness.db.roleAssignments.push(
+        makeRoleAssignment({
+          memberId: projectLeader.id,
+          roleType: "project_leader",
+          scopeProjectId,
+        }),
+      );
+      // 目标成员从未加入 `scopeProjectId` 对应的项目——`projectMembers` 无匹配记录。
 
       const token = await issueToken(harness.jwtService, projectLeader.id);
       const res = await request(harness.app.getHttpServer())
@@ -232,6 +287,35 @@ describe("org/timetable 模块（《接口》§3.1.1 全部 4 端点）", () => 
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe("FORBIDDEN_VISIBILITY");
       expect(harness.db.submissions).toHaveLength(0);
+    });
+
+    it("[异常] 项目组长尝试代填已被移出本组的成员（leftAt 非空）→ 403 FORBIDDEN_VISIBILITY", async () => {
+      harness = await buildTestHarness();
+      const projectLeader = makeMember({ baseRole: "staff" });
+      const target = makeMember({ baseRole: "staff" });
+      harness.db.members.push(projectLeader, target);
+      const scopeProjectId = randomUUID();
+      harness.db.roleAssignments.push(
+        makeRoleAssignment({
+          memberId: projectLeader.id,
+          roleType: "project_leader",
+          scopeProjectId,
+        }),
+      );
+      // 目标成员曾是本组成员，但已被移出（`leftAt` 非空，联动
+      // `DELETE /projects/:id/members/:memberId`，见《接口》§3.4 行6判据）。
+      harness.db.projectMembers.push(
+        makeProjectMember({ projectId: scopeProjectId, memberId: target.id, leftAt: new Date() }),
+      );
+
+      const token = await issueToken(harness.jwtService, projectLeader.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ memberId: target.id, submitChannel: "project_leader_fill" });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("FORBIDDEN_VISIBILITY");
     });
 
     it("[异常] 项目组长角色已卸任后仍尝试代填 → 403 FORBIDDEN_VISIBILITY", async () => {
