@@ -57,6 +57,7 @@ import { TaskModule } from "./modules/task/task.module";
 import { HandoffModule } from "./modules/handoff/handoff.module";
 import { ProjectModule } from "./modules/project/project.module";
 import { NotificationModule } from "./modules/notification/notification.module";
+import { EquipmentModule } from "./modules/equipment/equipment.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -105,6 +106,10 @@ const persistenceImports = isPersistenceConfigured
       HandoffModule,
       ProjectModule,
       NotificationModule,
+      // T18（equipment 域）：leader 派工要求本卡自证真实 DI 装配（《任务卡》
+      // T18 goal 第3条），与其余并行任务"留给 leader 合并阶段收口"的默认
+      // 约定不同，在本 worktree 内提前接线。
+      EquipmentModule,
     ]
   : [];
 

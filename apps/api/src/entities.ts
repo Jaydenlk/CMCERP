@@ -45,6 +45,9 @@ import { ProjectMember } from "./modules/project/entities/project-member.entity"
 import { NotificationRule } from "./modules/notification/entities/notification-rule.entity";
 import { NotificationRecord } from "./modules/notification/entities/notification-record.entity";
 import { EscalationRecord } from "./modules/notification/entities/escalation-record.entity";
+import { EquipmentCategory } from "./modules/equipment/entities/equipment-category.entity";
+import { Equipment } from "./modules/equipment/entities/equipment.entity";
+import { BorrowRecord } from "./modules/equipment/entities/borrow-record.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -77,4 +80,8 @@ export const ALL_ENTITIES = [
   NotificationRule,
   NotificationRecord,
   EscalationRecord,
+  // T18 新增（设备域，《数据模型》§7）：
+  EquipmentCategory,
+  Equipment,
+  BorrowRecord,
 ] as const;
