@@ -40,6 +40,25 @@ import { JwtStrategy } from "../auth/strategies/jwt.strategy";
 import { TokenBlacklistService } from "../auth/token-blacklist.service";
 import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../auth/auth.constants";
 
+// 集成合并（integration/wave7）补充：fin6 给 `ApprovalService` 构造函数新增
+// 注入真实 `EscalationService`（48h 超时升级对接，见
+// `../approval/approval.service.ts`），本 harness 直接实例化 `ApprovalService`
+// 需装配其完整依赖面（同 `../approval/approval.spec.ts` 既有手法）。
+// equipment 的 approve/reject 只调用 `ApprovalService.create()`，不触达
+// `escalationService`，这里纯粹是满足 DI 编译期依赖，不改变任何业务断言。
+import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
+import { Task } from "../task/entities/task.entity";
+import { TaskType } from "../task/entities/task-type.entity";
+import { NotificationRule } from "../notification/entities/notification-rule.entity";
+import { NotificationRecord } from "../notification/entities/notification-record.entity";
+import { EscalationRecord } from "../notification/entities/escalation-record.entity";
+import { EscalationService } from "../notification/escalation/escalation.service";
+import { NotificationService } from "../notification/notification.service";
+import { RulesEngineService } from "../notification/rules-engine/rules-engine.service";
+import { QuietHoursService } from "../notification/quiet-hours/quiet-hours.service";
+import { DailyDigestBufferService } from "../notification/quiet-hours/daily-digest-buffer.service";
+import { IM_CHANNEL_REGISTRY } from "../notification/channels/im-channel.registry";
+
 const TEST_JWT_SECRET = "equipment-spec-test-secret-not-for-production-32c";
 
 interface TestHarness {
@@ -61,17 +80,40 @@ async function buildTestHarness(): Promise<TestHarness> {
     providers: [
       EquipmentService,
       ApprovalService,
+      // 集成合并（integration/wave7）补充：见文件头注释——`ApprovalService`
+      // 现需要真实 `EscalationService` 完整依赖面（非 mock）。
+      EscalationService,
+      NotificationService,
+      RulesEngineService,
+      QuietHoursService,
+      DailyDigestBufferService,
       VisibilityGuard,
       JwtStrategy,
       TokenBlacklistService,
       { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
       { provide: REDIS_CLIENT, useValue: redis },
+      { provide: IM_CHANNEL_REGISTRY, useValue: { feishu: undefined } },
       { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
       { provide: getRepositoryToken(EquipmentCategory), useValue: makeFakeRepo(db.equipmentCategories) },
       { provide: getRepositoryToken(Equipment), useValue: makeFakeRepo(db.equipment) },
       { provide: getRepositoryToken(BorrowRecord), useValue: makeFakeRepo(db.borrowRecords) },
       { provide: getRepositoryToken(ApprovalRecord), useValue: makeFakeRepo(db.approvalRecords) },
+      { provide: getRepositoryToken(ImAccountBinding), useValue: makeFakeRepo(db.imAccountBindings) },
+      { provide: getRepositoryToken(Task), useValue: makeFakeRepo(db.tasks) },
+      { provide: getRepositoryToken(TaskType), useValue: makeFakeRepo(db.taskTypes) },
+      {
+        provide: getRepositoryToken(NotificationRule),
+        useValue: makeFakeRepo(db.notificationRules),
+      },
+      {
+        provide: getRepositoryToken(NotificationRecord),
+        useValue: makeFakeRepo(db.notificationRecords),
+      },
+      {
+        provide: getRepositoryToken(EscalationRecord),
+        useValue: makeFakeRepo(db.escalationRecords),
+      },
     ],
   }).compile();
 

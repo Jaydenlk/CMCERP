@@ -11,6 +11,19 @@ import { EquipmentCategory } from "../entities/equipment-category.entity";
 import { Equipment } from "../entities/equipment.entity";
 import { BorrowRecord } from "../entities/borrow-record.entity";
 import { ApprovalRecord } from "../../approval/entities/approval-record.entity";
+// 集成合并（integration/wave7）补充：fin6 给 `ApprovalService` 构造函数新增
+// 注入 `EscalationService`（48h 超时升级对接），本 harness 直接实例化
+// `ApprovalService`（非经 `ApprovalModule` import），需补齐 `EscalationService`
+// 完整依赖面，同 `../../approval/test-support/fake-approval-db.ts` 手法。
+// equipment 业务路径（`approve`/`reject` → `ApprovalService.create()`）本身
+// 不触达 `escalationService`（仅 `scanOverdueCreativeVideoReviews()` 使用），
+// 这里只是满足 DI 编译期依赖，不改变任何业务断言。
+import { ImAccountBinding } from "../../org/entities/im-account-binding.entity";
+import { Task } from "../../task/entities/task.entity";
+import { TaskType } from "../../task/entities/task-type.entity";
+import { NotificationRule } from "../../notification/entities/notification-rule.entity";
+import { NotificationRecord } from "../../notification/entities/notification-record.entity";
+import { EscalationRecord } from "../../notification/entities/escalation-record.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -32,6 +45,14 @@ export class FakeEquipmentDb {
   equipment: Equipment[] = [];
   borrowRecords: BorrowRecord[] = [];
   approvalRecords: ApprovalRecord[] = [];
+  // 集成合并（integration/wave7）补充：满足 `EscalationService`/`NotificationService`
+  // 完整依赖面所需的空表（equipment 业务路径不产生这些表的数据）。
+  imAccountBindings: ImAccountBinding[] = [];
+  tasks: Task[] = [];
+  taskTypes: TaskType[] = [];
+  notificationRules: NotificationRule[] = [];
+  notificationRecords: NotificationRecord[] = [];
+  escalationRecords: EscalationRecord[] = [];
 }
 
 export interface FakeRepo<T> {
