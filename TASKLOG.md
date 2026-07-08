@@ -12,19 +12,17 @@ worktree：`E:\Agent program\CMC_ERP\wt\t20`
 - [x] `scoring.ts` 危险区计分引擎（纯函数，同 task-state-machine.ts 设计原则）
 - [x] `contribution-scoring.spec.ts` 13条全绿（TDD：先RED后GREEN，commit 2b0af0f）
 
-## 下一步（按顺序）
-1. 迁移文件 `create-contribution.ts`（先读 authoring-migrations 技能，已读）：
-   - 4个新枚举类型：contribution_source_type_enum / contribution_rating_role_enum / contribution_weight_dimension_enum（`Badge`/`MemberBadge` 无枚举字段）
-   - 4张新表 + 索引 + FK（含 `sourceTaskId->tasks` RESTRICT、`sourceHoldingTraceId->holding_trace_records` RESTRICT）
-   - uuid 默认值用 gen_random_uuid()，down() 严格反依赖序
-   - 加入 `apps/api/src/entities.ts` ALL_ENTITIES
-2. `contribution.service.ts` + `contribution.controller.ts`（《接口》§3.6 七个端点）+ `contribution-http-error.util.ts` + DTO
-3. `contribution.module.ts` + 接入 `app.module.ts`（§2.6 要求真实boot验DI + curl 401）
-4. `contribution.spec.ts`（REST层，覆盖§3.6表格7个端点正常/异常要点）
-5. 跑 `node "E:\Agent program\CMC_ERP\scripts\gates.mjs" --mod "(contribution|contribution-scoring)\.spec\.ts$" --expect <N> --regress-min 267`
-6. 跑 `node "E:\Agent program\CMC_ERP\scripts\verify-migration.mjs" --reverts 1`
-7. 真实 boot + curl 401 证据
-8. 写 `DELIVER-T20.md`
+## 全部完成，任务 PASS
+- [x] 迁移 `1783110000000-create-contribution.ts`（4表+3枚举，gen_random_uuid，down严格反依赖序）+ `entities.ts` 登记
+- [x] `contribution.service/controller/module.ts` + `contribution-http-error.util.ts` + DTO（《接口》§3.6 七端点全部落地）
+- [x] 接入 `app.module.ts`（persistenceImports）
+- [x] `contribution.spec.ts` 14条全绿（REST层，覆盖§3.6七端点正常/异常要点）
+- [x] gates.mjs：锚定27条 + 全量回归294条，GATES_RESULT_JSON pass:true
+- [x] verify-migration.mjs --reverts 1：MIGVERIFY_RESULT_JSON pass:true
+- [x] 真实boot（disposable PG+Redis容器）+ curl 401 证据（无DI报错，ContributionController路由全部映射成功）
+- [x] `DELIVER-T20.md` 已写（含全部证据原文、关键设计决定留痕、开发原则五条自查）
+
+分支 head：见 `git log --oneline -1`（task/t20）。leader 另派审计，本实现 agent 不自行合并 dev。
 
 ## 验证坐标
 - 锚定：`pnpm --filter api test -- --config apps/api/jest.config.ts --testPathPattern="(contribution|contribution-scoring)\.spec\.ts$"`
