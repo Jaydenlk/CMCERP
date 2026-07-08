@@ -61,6 +61,7 @@ import { EquipmentModule } from "./modules/equipment/equipment.module";
 import { ContributionModule } from "./modules/contribution/contribution.module";
 import { KnowledgeModule } from "./modules/knowledge/knowledge.module";
 import { DashboardModule } from "./modules/dashboard/dashboard.module";
+import { ScheduleDomainModule } from "./modules/schedule/schedule.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -124,6 +125,9 @@ const persistenceImports = isPersistenceConfigured
       // contribution 四域仓储，不写业务数据（见 `dashboard.module.ts` 头部
       // 注释"依赖面"一节）。
       DashboardModule,
+      // T26（排班与日程域）：leader 派工要求本卡自证真实 DI 装配（《任务卡》
+      // T26 goal 第3条），与 T18 同一提前接线约定。
+      ScheduleDomainModule,
     ]
   : [];
 

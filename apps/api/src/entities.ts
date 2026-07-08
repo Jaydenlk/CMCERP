@@ -53,6 +53,7 @@ import { ContributionWeightConfig } from "./modules/contribution/entities/contri
 import { Badge } from "./modules/contribution/entities/badge.entity";
 import { MemberBadge } from "./modules/contribution/entities/member-badge.entity";
 import { KnowledgeItem } from "./modules/knowledge/entities/knowledge-item.entity";
+import { DutyRosterEntry } from "./modules/schedule/entities/duty-roster-entry.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -98,4 +99,8 @@ export const ALL_ENTITIES = [
   // 反向关系一并回填（见 `task-checklist-item.entity.ts` 头部注释），同
   // `Project`/`ApprovalRecord` 等既有"晚到实体反向补关系"先例。
   KnowledgeItem,
+  // T26 新增（排班与日程域，《接口》§3.9，PRD §4.11；数据模型文档本身
+  // 未登记本域实体，详见 `modules/schedule/entities/duty-roster-entry.entity.ts`
+  // 头部注释"文档缺口说明"）：
+  DutyRosterEntry,
 ] as const;
