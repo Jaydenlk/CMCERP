@@ -31,18 +31,57 @@
     `--regress-min 267`（267/267，0 skip 0 fail）+
     `--residue 待T34补充`（0 命中）→ `GATES_RESULT_JSON {"pass":true}`。
 
-## 下一步
-- 任务B：MT-T13a since 窗口边界测试（同一任务两轮 pending_review + 上一轮
-  陈旧 ApprovalRecord，断言 since 收窄后不误判为本轮）。
-- 真实 boot 验证（§2.6）：build + `node apps/api/dist/main.js`
-  （docker compose up -d postgres/redis），确认无 DI/metadata 报错。
-- 本卡未新增/修改迁移文件，迁移真验非必需（需在 boot 验证后再次确认无
-  新增 `apps/api/src/migrations/*`）。
-- 写 FIN6.md 交付报告。
+- 任务B：MT-T13a since 窗口边界测试
+  - 新增 1 条锚定测试于 `task.spec.ts`（`POST /tasks/:id/review` 组）：创意
+    视频双审任务第一轮仅部长通过、指导老师要求返工（`rework_required` →
+    `reworking`）；返工重新提交后进入第二轮 `pending_review`（新
+    `TaskStateLog`，`since` cycleStart 前移）；第二轮仅指导老师审批通过，
+    部长未在本轮重审。
+  - 端到端 HTTP 层断言：第二轮指导老师审批后 `Task.status` 仍停留
+    `pending_review`（未被第一轮陈旧的部长 approved 记录误判为双审齐全，
+    未误判 `completed`，红线）。
+  - 独立对照复核：以第二轮真实 cycleStart 为 `since` 时
+    `evaluateCreativeVideoDualReviewCompletion()` 判定未齐全；不传
+    `since`（退化为全量历史查询）时同一批数据被误判为齐全——两次对照
+    证明"收窄"这一行为本身确实生效，不是两轮巧合都不齐全。
+  - commit: `3497be6 feat(fin6): MT-T13a since窗口收窄边界测试`
+  - GATES 重跑：回归 268/268（267 基线 + 1 新增），0 skip 0 fail，其余步骤
+    同上不变。
+
+- 真实 boot 验证（§2.6）
+  - `.env` 从 mediahub 根目录复制到 worktree（gitignore，未提交）；发现
+    `.env` 的 `DATABASE_URL`/`REDIS_URL` 用 5433/6380（避让同机 wire1
+    worktree 已占用的默认 5432/6379），临时建了一个不提交的
+    `docker-compose.override.yml`（用 compose spec `!override` 标签整体替换
+    ports 列表，验证后已删除，`git status` 干净）。
+  - `docker compose -p fin6 up -d postgres redis` → `pnpm --filter api
+    migration:run`（9 个迁移全部执行成功，无新增迁移）→
+    `pnpm --filter api build` → `node dist/main.js`。
+  - 启动日志：`ApprovalModule dependencies initialized`、
+    `NotificationModule dependencies initialized`、`TaskModule dependencies
+    initialized` 均无报错；`ApprovalController {/api/v1/approvals}`、
+    `NotificationController {/api/v1/notification}` 路由正确挂载；末行
+    `Nest application successfully started`，无任何
+    `UnknownDependenciesException`/DI/metadata 报错。
+  - curl 验证：`GET /api/v1/approvals` → 401、`GET
+    /api/v1/notification/rules` → 401（鉴权拦截，证明路由真实可达）、
+    `GET /health` → 200。
+  - 已停止进程 + `docker compose down` 清理容器，工作区干净。
+
+- 未新增/修改任何 `apps/api/src/migrations/*` 文件（`git diff dev --stat --
+  apps/api/src/migrations` 为空），迁移真验（`verify-migration.mjs`）非本卡
+  必需项，已跳过。
+
+- 已写 `FIN6.md` 交付报告。
 
 ## 验证坐标
-- Gates 命令：见上文"已完成"最后一条。
-- Boot 命令：`pnpm --filter api build && docker compose up -d postgres redis`
-  （或已在跑的容器）+ `node apps/api/dist/main.js`，观察启动日志无
-  `Nest can't resolve dependencies`/`UnknownDependenciesException` 等 DI 报错，
-  出现 `Nest application successfully started` 后关进程。
+- Gates 命令：`node "E:\Agent program\CMC_ERP\scripts\gates.mjs" --mod
+  "modules/approval/approval\.spec\.ts$" --expect 9 --mod
+  "modules/notification/notification\.spec\.ts$" --expect 22 --regress-min
+  267 --residue "待T34补充"` → `GATES_RESULT_JSON {"pass":true}`（268/268
+  回归）。
+- Boot 命令：`docker compose -p fin6 up -d postgres redis` + `pnpm --filter
+  api migration:run` + `pnpm --filter api build` + `node
+  apps/api/dist/main.js`，观察启动日志无 DI/metadata 报错，出现 `Nest
+  application successfully started` 后关进程 + `docker compose down`。
+- 残留扫描：`grep -rn "待T34补充" apps/api/src` → 0 命中。
