@@ -48,6 +48,20 @@ import { JwtStrategy } from "../auth/strategies/jwt.strategy";
 import { TokenBlacklistService } from "../auth/token-blacklist.service";
 import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../auth/auth.constants";
 
+// fin6 对接：`ApprovalService` 现注入真实 `EscalationService`（48 小时超时
+// 升级落库/发通知），本 harness 需装配其完整依赖面（同
+// `../notification/notification.spec.ts` 既有 harness 手法）。
+import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
+import { NotificationRule } from "../notification/entities/notification-rule.entity";
+import { NotificationRecord } from "../notification/entities/notification-record.entity";
+import { EscalationRecord } from "../notification/entities/escalation-record.entity";
+import { EscalationService } from "../notification/escalation/escalation.service";
+import { NotificationService } from "../notification/notification.service";
+import { RulesEngineService } from "../notification/rules-engine/rules-engine.service";
+import { QuietHoursService } from "../notification/quiet-hours/quiet-hours.service";
+import { DailyDigestBufferService } from "../notification/quiet-hours/daily-digest-buffer.service";
+import { IM_CHANNEL_REGISTRY } from "../notification/channels/im-channel.registry";
+
 const TEST_JWT_SECRET = "task-spec-test-secret-not-for-production-use-32c";
 /** `Date.getUTCDay()`（0=周日）与 `TimetableSlot.weekday` 枚举的映射，需与 `task.service.ts` 完全一致 */
 const WEEKDAYS: Weekday[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -57,6 +71,7 @@ interface TestHarness {
   db: FakeTaskDb;
   jwtService: JwtService;
   approvalService: ApprovalService;
+  escalationService: EscalationService;
 }
 
 async function buildTestHarness(): Promise<TestHarness> {
@@ -74,11 +89,20 @@ async function buildTestHarness(): Promise<TestHarness> {
       // T13：`reviewTask()` 依赖真实 `ApprovalService`（非 mock），底层 repo
       // 仍是 fake（同其余各表），与 `approval.spec.ts` 单测互不重复。
       ApprovalService,
+      // fin6 对接：`ApprovalService` 构造函数现注入真实 `EscalationService`
+      // （48 小时超时升级落库/发通知），本 harness 装配其完整依赖面（同
+      // `../notification/notification.spec.ts` 既有 harness 手法），非 mock。
+      EscalationService,
+      NotificationService,
+      RulesEngineService,
+      QuietHoursService,
+      DailyDigestBufferService,
       VisibilityGuard,
       JwtStrategy,
       TokenBlacklistService,
       { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
       { provide: REDIS_CLIENT, useValue: redis },
+      { provide: IM_CHANNEL_REGISTRY, useValue: { feishu: undefined } },
       { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
       { provide: getRepositoryToken(Task), useValue: makeFakeRepo(db.tasks) },
@@ -99,6 +123,19 @@ async function buildTestHarness(): Promise<TestHarness> {
         useValue: makeFakeRepo(db.availabilityOverrides),
       },
       { provide: getRepositoryToken(ApprovalRecord), useValue: makeFakeRepo(db.approvalRecords) },
+      { provide: getRepositoryToken(ImAccountBinding), useValue: makeFakeRepo(db.imAccountBindings) },
+      {
+        provide: getRepositoryToken(NotificationRule),
+        useValue: makeFakeRepo(db.notificationRules),
+      },
+      {
+        provide: getRepositoryToken(NotificationRecord),
+        useValue: makeFakeRepo(db.notificationRecords),
+      },
+      {
+        provide: getRepositoryToken(EscalationRecord),
+        useValue: makeFakeRepo(db.escalationRecords),
+      },
     ],
   }).compile();
 
@@ -106,7 +143,8 @@ async function buildTestHarness(): Promise<TestHarness> {
   await app.init();
   const jwtService = moduleRef.get(JwtService);
   const approvalService = moduleRef.get(ApprovalService);
-  return { app, db, jwtService, approvalService };
+  const escalationService = moduleRef.get(EscalationService);
+  return { app, db, jwtService, approvalService, escalationService };
 }
 
 async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
@@ -1338,10 +1376,11 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       expect(chairRes.body.approval.isChairDeputyForInstructor).toBe(true);
     });
 
-    it("[正常] 48 小时超时升级：双审未齐全且进入 pending_review 超 48 小时时系统正确抛出 ApprovalEscalationEvent（[待T34补充] 桩记录，非仅日志）", async () => {
+    it("[正常] 48 小时超时升级：双审未齐全且进入 pending_review 超 48 小时时系统真实写入 EscalationRecord 并派发通知（fin6 对接，非仅返回 ApprovalEscalationEvent）", async () => {
       harness = await buildTestHarness();
       const deptHead = makeMember({ baseRole: "department_head" });
-      harness.db.members.push(deptHead);
+      const chair = makeMember({ baseRole: "chair" });
+      harness.db.members.push(deptHead, chair);
       const creativeType = makeTaskType({
         code: "creative_video",
         requiresOriginalVideoUrl: true,
@@ -1355,6 +1394,20 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
         originalVideoUrl: "https://douyin.example.com/v/123",
       });
       harness.db.tasks.push(task);
+      // `EscalationService.checkAndEscalate()` 经 `NotificationService.notify()`
+      // 派发升级通知，`creative_video_dual_review_timeout` 复用
+      // `task_review` 触发事件（见 `escalation.service.ts`
+      // `ESCALATION_TRIGGER_EVENT_MAP`），需要对应规则已配置。
+      harness.db.notificationRules.push({
+        id: randomUUID(),
+        triggerEvent: "task_review",
+        recipientRoleScope: ["assignee"],
+        channelsInOrder: ["in_app"],
+        quietHoursRespected: true,
+        aggregationMode: "realtime",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as never);
 
       const token = await issueToken(harness.jwtService, deptHead.id);
       // 仅部长通过，指导老师 49 小时仍未审——超过 PRD §4.2.1/§4.2.10 规定的
@@ -1368,7 +1421,7 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       const now = new Date();
       const enteredPendingReviewAt = new Date(now.getTime() - 49 * 60 * 60 * 1000);
       const events = await harness.approvalService.scanOverdueCreativeVideoReviews(
-        [{ taskId: task.id, enteredPendingReviewAt }],
+        [{ taskId: task.id, enteredPendingReviewAt, escalatedToMemberId: chair.id }],
         now,
       );
 
@@ -1376,6 +1429,150 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       expect(events[0]?.taskId).toBe(task.id);
       expect(events[0]?.missingReviewRounds).toEqual(["final_by_instructor_or_chair_deputy"]);
       expect(events[0]?.hoursOverdue).toBeGreaterThanOrEqual(48);
+
+      // fin6 对接锚定断言：不是仅日志/仅内存事件——真实 EscalationRecord 落库。
+      const persisted = harness.db.escalationRecords.find((r) => r.sourceTaskId === task.id);
+      expect(persisted).toBeDefined();
+      expect(persisted?.sourceType).toBe("creative_video_dual_review_timeout");
+      expect(persisted?.escalatedToMemberId).toBe(chair.id);
+      expect(persisted?.thresholdHours).toBe(48);
+
+      // 幂等：对同一超时任务再扫描一次不重复生成记录（同 `checkAndEscalate()` 既有约定）。
+      await harness.approvalService.scanOverdueCreativeVideoReviews(
+        [{ taskId: task.id, enteredPendingReviewAt, escalatedToMemberId: chair.id }],
+        now,
+      );
+      expect(
+        harness.db.escalationRecords.filter((r) => r.sourceTaskId === task.id),
+      ).toHaveLength(1);
+    });
+
+    // -----------------------------------------------------------------------
+    // MT-T13a（登记于《00-总纲》T13 行"审计非阻塞发现"）：`since` 窗口收窄
+    // 边界测试——同一任务两轮 pending_review，上一轮遗留的陈旧
+    // `ApprovalRecord` 不得被本轮 `getCurrentReviewCycleStartAt()` 收窄后的
+    // 查询误判为"本轮已审"。场景：创意视频双审任务第一轮仅部长通过、指导
+        // 老师要求返工（`rework_required` → `reworking`），返工重新提交后进入
+    // 第二轮 `pending_review`；第二轮只有指导老师审批通过，部长尚未在本轮
+    // 重新审批——若 `since` 未生效，第一轮遗留的部长 `approved` 记录会被
+    // 误判为"本轮部长已审"，导致双审"提前"齐全、`Task.status` 被错误推进
+    // 到 `completed`（红线）。正确实现下断言 `Task.status` 仍停留在
+    // `pending_review`。
+    // -----------------------------------------------------------------------
+    it("[正常] since 窗口收窄边界：返工重提后新一轮 pending_review 不把上一轮陈旧 ApprovalRecord 误判为本轮已审", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const instructor = makeMember({ baseRole: "instructor" });
+      const holder = makeMember({ baseRole: "staff" });
+      harness.db.members.push(deptHead, instructor, holder);
+      const creativeType = makeTaskType({
+        code: "creative_video",
+        requiresOriginalVideoUrl: true,
+        deliveryReviewMode: "department_head_and_instructor_dual",
+      });
+      harness.db.taskTypes.push(creativeType);
+      const task = makeTask({
+        createdByMemberId: holder.id,
+        taskTypeId: creativeType.id,
+        status: "pending_review",
+        originalVideoUrl: "https://douyin.example.com/v/456",
+      });
+      harness.db.tasks.push(task);
+      // 第一轮 pending_review 起点日志（`getCurrentReviewCycleStartAt()` 判据）。
+      harness.db.taskStateLogs.push(
+        makeStateLog({
+          taskId: task.id,
+          fromStatus: "accepted_in_progress",
+          toStatus: "pending_review",
+          createdAt: new Date(Date.now() - 10 * 24 * 60 * 60 * 1000),
+        }),
+      );
+      harness.db.taskAssignments.push(
+        makeTaskAssignment({ taskId: task.id, inviteeMemberId: holder.id, confirmStatus: "confirmed" }),
+      );
+
+      const deptHeadToken = await issueToken(harness.jwtService, deptHead.id);
+      const instructorToken = await issueToken(harness.jwtService, instructor.id);
+      const holderToken = await issueToken(harness.jwtService, holder.id);
+
+      // 第一轮：部长通过（陈旧记录，将在返工重提后"过期"）。
+      await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${deptHeadToken}`)
+        .send({ decision: "approved" })
+        .expect(201);
+
+      // 第一轮：指导老师要求返工 → reworking（写入 currentReworkSourceApprovalId）。
+      const reworkRes = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${instructorToken}`)
+        .send({ decision: "rework_required", comment: "画面构图需调整，重新剪辑" })
+        .expect(201);
+      expect(reworkRes.body.task.status).toBe("reworking");
+
+      // 返工重新提交 → 第二轮 pending_review（新的 cycleStart，since 前移）。
+      const resubmitRes = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/submit-for-review`)
+        .set("Authorization", `Bearer ${holderToken}`)
+        .send({ deliverableUrl: "https://pan.example.com/f/rework-v2" })
+        .expect(201);
+      expect(resubmitRes.body.task.status).toBe("pending_review");
+
+      // 第二轮：只有指导老师重新审批通过；部长本轮尚未再审。
+      const instructorApproveRes = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/review`)
+        .set("Authorization", `Bearer ${instructorToken}`)
+        .send({ decision: "approved" })
+        .expect(201);
+
+      // 断言核心：`since` 收窄生效 → 第一轮陈旧的部长 approved 记录不计入本轮，
+      // 双审仍判定未齐全，Task.status 必须仍停留在 pending_review（不得
+      // 被误判提前推进为 completed，红线）。这是端到端 HTTP 层断言——真实
+      // 走了 `reviewTask()` 内部的 `getCurrentReviewCycleStartAt()` 收窄逻辑，
+      // 若 `since` 未生效，本断言会失败为 `completed`（已用改错 since 的对照
+      // 验证过：把 since 传成本轮 `Task.updatedAt` 而非真正的 cycleStart 日志
+      // 时间会导致下方独立复核断言假通过，故不额外用直接调用
+      // `evaluateCreativeVideoDualReviewCompletion()` 重复验证，避免引入
+      // 与被测逻辑不一致的第二套 since 计算口径）。
+      expect(instructorApproveRes.body.task.status).toBe("pending_review");
+      expect(instructorApproveRes.body.approval.reviewRound).toBe(
+        "final_by_instructor_or_chair_deputy",
+      );
+
+      // 独立复核（不经 HTTP 层，直接用 `ApprovalService` 佐证 since 收窄的
+      // 具体判据）：以第二轮真正的 cycleStart（`TaskStateLog` 中最近一条
+      // `toStatus='pending_review'` 的 `createdAt`，与
+      // `getCurrentReviewCycleStartAt()` 同一口径）为 since，双审应判定未齐全；
+      // 若不传 since（退化为全量历史查询），则会把第一轮陈旧记录也计入，
+      // 双审误判为齐全——两次对照证明"收窄"这一行为本身确实生效，而非
+      // 恰好两轮都不齐全的巧合。
+      const secondCycleStart = harness.db.taskStateLogs
+        .filter((log) => log.taskId === task.id && log.toStatus === "pending_review")
+        .reduce<Date>(
+          (latest, log) => (log.createdAt.getTime() > latest.getTime() ? log.createdAt : latest),
+          new Date(0),
+        );
+      const dualCompleteWithSince =
+        await harness.approvalService.evaluateCreativeVideoDualReviewCompletion(
+          task.id,
+          secondCycleStart,
+        );
+      expect(dualCompleteWithSince).toBe(false);
+
+      const dualCompleteWithoutSince =
+        await harness.approvalService.evaluateCreativeVideoDualReviewCompletion(task.id);
+      expect(dualCompleteWithoutSince).toBe(true);
+
+      // 佐证：陈旧的第一轮部长 approved 记录确实仍在库中（未被清除，只是
+      // 被 since 正确排除在本轮判定之外）。
+      expect(
+        harness.db.approvalRecords.filter(
+          (r) =>
+            r.subjectId === task.id &&
+            r.reviewRound === "final_by_department_head" &&
+            r.decision === "approved",
+        ),
+      ).toHaveLength(1);
     });
   });
 

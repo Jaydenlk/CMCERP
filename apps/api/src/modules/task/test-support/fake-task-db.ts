@@ -16,6 +16,10 @@ import { TaskAssignment } from "../entities/task-assignment.entity";
 import { TaskStateLog } from "../entities/task-state-log.entity";
 import { TaskChecklistItem } from "../entities/task-checklist-item.entity";
 import { ApprovalRecord } from "../../approval/entities/approval-record.entity";
+import { ImAccountBinding } from "../../org/entities/im-account-binding.entity";
+import { NotificationRule } from "../../notification/entities/notification-rule.entity";
+import { NotificationRecord } from "../../notification/entities/notification-record.entity";
+import { EscalationRecord } from "../../notification/entities/escalation-record.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -43,6 +47,15 @@ export class FakeTaskDb {
   availabilityOverrides: AvailabilityOverride[] = [];
   /** T13：`reviewTask()` 双审/两阶段判定回填需要真实 `ApprovalService` + 本 fake repo。 */
   approvalRecords: ApprovalRecord[] = [];
+  /**
+   * fin6 对接：`ApprovalService` 现注入真实 `EscalationService`（48 小时超时
+   * 升级落库/发通知），本 harness 需为其完整依赖面补齐 fake repo（同
+   * `../../notification/test-support/fake-notification-db.ts` 的表清单）。
+   */
+  imAccountBindings: ImAccountBinding[] = [];
+  notificationRules: NotificationRule[] = [];
+  notificationRecords: NotificationRecord[] = [];
+  escalationRecords: EscalationRecord[] = [];
 
   private claimMutex: Promise<unknown> = Promise.resolve();
 

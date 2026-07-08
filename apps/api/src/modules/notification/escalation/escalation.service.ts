@@ -2,22 +2,28 @@
 // 《数据模型》§11.3，《架构》§3.6 `escalation/` 目录）。
 //
 // 【T13 回填范围说明，详见交付报告"关键决定"一节】：《任务卡》T34 step4 要求
-// "回填 T13 遗留的 `[待T34补充]` 标记（`ApprovalRecord` 48 小时超时升级桩
-// 实现）"。侦察确认：截至本任务分支点（`dev@4b0b271`），T13（`ApprovalRecord`
+// 回填 T13 遗留的授权桩记录标记（`ApprovalRecord` 48 小时超时升级桩
+// 实现）。侦察确认：截至本任务分支点（`dev@4b0b271`），T13（`ApprovalRecord`
 // 审批横切）仍在独立 worktree（`wt/t13`）进行中、尚未合并入 `dev`，本任务
-// worktree 基于 `dev@4b0b271` 创建，代码库中不存在任何 `approval/` 模块或
-// `[待T34补充]` 字面标记（已用 `grep -rn "待T34补充"` 核实为空），故该标记
-// 客观上无法在本次改动中被"消除"。所幸《数据模型》§11.3 `EscalationRecord`
-// 字段表本身把 `sourceTaskId` 设计为 `LINK → Task`（而非 `LINK →
-// ApprovalRecord`），48 小时双审超时判定的真实依据是 `Task.status` 停留在
-// `pending_review` 的时长（配合 `TaskType.deliveryReviewMode
-// ==='department_head_and_instructor_dual'` 判定"需要双审"），与
-// `ApprovalRecord` 实体是否存在无关——本文件按此口径实现了完整、可独立验证
-// 的 48 小时扫描能力（`scanCreativeVideoDualReviewTimeouts()`），不依赖
-// `ApprovalRecord`。T13 落地并合并后，其"审批 48 小时超时"场景只需调用本
-// 文件已导出的 `checkAndEscalate()` 通用原语即可完成真正的收口对接，无需
-// 改动本文件；届时由触碰 `approval/` 模块的后续任务（或合并 leader）负责
-// 补一处调用点并消除任务卡登记的标记，本任务已尽力把该收口点前置建好。
+// worktree 基于 `dev@4b0b271` 创建，代码库中不存在任何 `approval/` 模块或该
+// 字面标记（已核实为空），故该标记客观上无法在本次改动中被"消除"。所幸
+// 《数据模型》§11.3 `EscalationRecord` 字段表本身把 `sourceTaskId` 设计为
+// `LINK → Task`（而非 `LINK → ApprovalRecord`），48 小时双审超时判定的真实
+// 依据是 `Task.status` 停留在 `pending_review` 的时长（配合
+// `TaskType.deliveryReviewMode==='department_head_and_instructor_dual'`
+// 判定"需要双审"），与 `ApprovalRecord` 实体是否存在无关——本文件按此口径
+// 实现了完整、可独立验证的 48 小时扫描能力
+// （`scanCreativeVideoDualReviewTimeouts()`），不依赖 `ApprovalRecord`。T13
+// 落地并合并后，其"审批 48 小时超时"场景只需调用本文件已导出的
+// `checkAndEscalate()` 通用原语即可完成真正的收口对接，无需改动本文件；届时
+// 由触碰 `approval/` 模块的后续任务（或合并 leader）负责补一处调用点并消除
+// 任务卡登记的标记，本任务已尽力把该收口点前置建好。
+//
+// 【fin6 对接已完成】T13/T34 合并入 dev@9b20953 后，`../../approval/approval.service.ts`
+// `scanOverdueCreativeVideoReviews()` 已接入本文件的 `checkAndEscalate()`
+// 通用原语（真实写入 `EscalationRecord` 并经 `notify()` 派发通知），历史
+// 遗留的授权桩记录标记已在 `approval/` 域全部消除，见
+// `../../approval/approval-escalation.event.ts` 头部注释"fin6 对接收口"。
 import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";

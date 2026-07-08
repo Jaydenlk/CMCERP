@@ -15,6 +15,7 @@ import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { ApprovalRecord } from "./entities/approval-record.entity";
 import { PrivacyModule } from "../privacy/privacy.module";
+import { NotificationModule } from "../notification/notification.module";
 import { ApprovalController } from "./approval.controller";
 import { ApprovalService } from "./approval.service";
 
@@ -28,9 +29,15 @@ import { ApprovalService } from "./approval.service";
   // re-export）。与 `../task/task.module.ts` 同一手法：本模块自己也显式
   // `TypeOrmModule.forFeature([Member, RoleAssignment, ...])` 补供给，
   // 不依赖 `PrivacyModule` 透传。
+  //
+  // fin6 对接：`NotificationModule` 导出 `EscalationService`（`ApprovalService`
+  // 构造函数注入，用于 48 小时超时升级真实落库/发通知，见
+  // `approval.service.ts` `scanOverdueCreativeVideoReviews()`）。无反向依赖
+  // ——`NotificationModule` 不导入 `ApprovalModule`，不构成循环。
   imports: [
     TypeOrmModule.forFeature([Member, RoleAssignment, ApprovalRecord]),
     PrivacyModule,
+    NotificationModule,
   ],
   controllers: [ApprovalController],
   providers: [ApprovalService],

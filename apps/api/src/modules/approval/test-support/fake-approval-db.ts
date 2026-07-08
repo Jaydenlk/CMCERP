@@ -8,6 +8,12 @@ import { FindOperator } from "typeorm";
 import { Member } from "../../org/entities/member.entity";
 import { RoleAssignment } from "../../org/entities/role-assignment.entity";
 import { ApprovalRecord } from "../entities/approval-record.entity";
+import { ImAccountBinding } from "../../org/entities/im-account-binding.entity";
+import { Task } from "../../task/entities/task.entity";
+import { TaskType } from "../../task/entities/task-type.entity";
+import { NotificationRule } from "../../notification/entities/notification-rule.entity";
+import { NotificationRecord } from "../../notification/entities/notification-record.entity";
+import { EscalationRecord } from "../../notification/entities/escalation-record.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -26,6 +32,17 @@ export class FakeApprovalDb {
   members: Member[] = [];
   roleAssignments: RoleAssignment[] = [];
   approvalRecords: ApprovalRecord[] = [];
+  /**
+   * fin6 对接：`ApprovalService` 现注入真实 `EscalationService`（48 小时超时
+   * 升级落库/发通知），本 fake db 需补齐其完整依赖面（同
+   * `../../notification/test-support/fake-notification-db.ts` 的表清单）。
+   */
+  imAccountBindings: ImAccountBinding[] = [];
+  tasks: Task[] = [];
+  taskTypes: TaskType[] = [];
+  notificationRules: NotificationRule[] = [];
+  notificationRecords: NotificationRecord[] = [];
+  escalationRecords: EscalationRecord[] = [];
 }
 
 export interface FakeRepo<T> {
