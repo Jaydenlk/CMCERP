@@ -13,6 +13,11 @@
 // `TaskService.updateProgress()` 抛出的 `HttpException`，识别其中的
 // `FORBIDDEN_ROLE` 错误码后重新包装为不含内部字段名/错误码的自然语言错误，
 // 交由 `orchestrator.service.ts` 汇总回复用户（PRD §7"反馈说人话"）。
+//
+// 已知偏离披露（AUDIT-T29.md 发现2，非阻塞）：入参 `note`（§4.5 schema 可选
+// 字段）当前被 `execute()` 解析后静默丢弃，不落库——见 `execute()` 内联
+// 注释，根因是 T12 `UpdateProgressDto` 尚无 `note` 字段，留给 leader 决定
+// 是否派后续卡扩展。
 import { Injectable } from "@nestjs/common";
 import { HttpException } from "@nestjs/common";
 import type {
@@ -76,6 +81,18 @@ export class UpdateTaskProgressAction implements BotAction<"low"> {
   async execute(context: ActionExecutionContext): Promise<ActionExecutionResult> {
     const args = asArgs(context.args);
 
+    // [AUDIT-T29.md 发现2 披露]：`args.note`（§4.5 schema 可选字段，见本
+    // 文件 35 行 `note: { type: "string" }`）在此**当前被静默丢弃**，
+    // 不传给 `taskService.updateProgress()`——根因是 T12
+    // `UpdateProgressDto`（`apps/api/src/modules/task/dto/update-progress.dto.ts`）
+    // 本身只有 `progressStage` 一个字段，不接受 `note`。本卡（T29）刻意
+    // 不扩 T12 DTO（避免 scope creep 越界改动其他任务卡负责的交付物），
+    // 也不在 Bot 侧另起一条绕过 REST 服务层的平行写路径去落 `note`。
+    // 影响：GLM 若按 schema 填了 `note`（如"传网盘了，密码是xxx"），该备注
+    // 会被无声吞掉，出参 `{ updated: true }` 不会提示用户备注未保存。
+    // 留给 leader 决策：是否派后续卡给 T12 `UpdateProgressDto` 补
+    // `note?: string` 字段后再回来接线本处（届时只需把 `note: args.note`
+    // 加进下面的调用参数，无需改动本文件其余逻辑）。
     try {
       const { task } = await this.taskService.updateProgress(context.memberId, args.taskId, {
         progressStage: args.progressStage,
