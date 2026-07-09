@@ -4,3 +4,4 @@ export * from "./tokens";
 export * from "./components/BigButton";
 export * from "./components/Card";
 export * from "./components/TabBar";
+export * from "./components/TaskCard";
