@@ -63,7 +63,14 @@ export class PublishDocumentAction implements BotAction<"high"> {
 
   async execute(context: ActionExecutionContext): Promise<ActionExecutionResult> {
     const args = asArgs(context.args);
-    const item = await this.knowledgeService.publishItem(context.memberId, args.knowledgeItemId);
+    // `KnowledgeService.publishItem()` 出参形状是 `{ data: KnowledgeItem }`
+    // （同该服务其余 REST 端点方法一致的包裹形状，见 `knowledge.service.ts`
+    // 87-251行 `listItems`/`updateItem`/`publishItem`/`reviewItem` 等
+    // 统一返回 `{ data }`），解构取 `data` 而非直接当作 `KnowledgeItem`。
+    const { data: item } = await this.knowledgeService.publishItem(
+      context.memberId,
+      args.knowledgeItemId,
+    );
 
     // 出参《接口设计》§4.11："{ publishStatus: 'published', botActionLogId }"
     // ——`botActionLogId` 由确认卡片流程（`confirmation-flow.ts`

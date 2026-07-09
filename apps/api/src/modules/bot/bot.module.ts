@@ -27,12 +27,23 @@ import { TaskService } from "../task/task.service";
 import { Task } from "../task/entities/task.entity";
 import { TaskType } from "../task/entities/task-type.entity";
 import { TaskAssignment } from "../task/entities/task-assignment.entity";
+// T32 工具集 D（文档）——`KnowledgeModule` 已 export `KnowledgeService`
+// （`../knowledge/knowledge.module.ts` 39行），复用同 `TaskModule` 一样的
+// "整模块 import + 注入其 export 的 Service" 接线方式，不重复声明
+// `KnowledgeItem` 等表的 `forFeature`（`KnowledgeModule` 内部已声明）。
+import { KnowledgeModule } from "../knowledge/knowledge.module";
+import { KnowledgeService } from "../knowledge/knowledge.service";
 import { ConversationSession } from "./entities/conversation-session.entity";
 import { ConversationMessage } from "./entities/conversation-message.entity";
 import { BotActionLog } from "./entities/bot-action-log.entity";
 import { OrchestratorService } from "./orchestrator/orchestrator.service";
-import { registerTaskTools, makeTaskTypeCodeResolver } from "./orchestrator/actions";
+import {
+  registerTaskTools,
+  makeTaskTypeCodeResolver,
+  registerDocumentTools,
+} from "./orchestrator/actions";
 import { TASK_TOOLS_MOCK_RULES } from "./orchestrator/actions/task-tools.mock-rules";
+import { DOCUMENT_TOOLS_MOCK_RULES } from "./orchestrator/actions/document-tools.mock-rules";
 
 @Module({
   imports: [
@@ -62,6 +73,8 @@ import { TASK_TOOLS_MOCK_RULES } from "./orchestrator/actions/task-tools.mock-ru
     // update_task_progress）复用该服务层，不重新实现校验/状态机逻辑
     // （《接口设计》§4.0 第3点不变量）。
     TaskModule,
+    // T32 工具集 D（文档）三个工具复用 `KnowledgeService`，同上不变量。
+    KnowledgeModule,
   ],
   providers: [OrchestratorService],
   exports: [OrchestratorService],
@@ -71,6 +84,7 @@ export class BotModule implements OnModuleInit {
     private readonly orchestrator: OrchestratorService,
     private readonly feishuAdapter: FeishuAdapter,
     private readonly taskService: TaskService,
+    private readonly knowledgeService: KnowledgeService,
     private readonly mockProvider: MockProvider,
     @InjectRepository(TaskType) private readonly taskTypeRepo: Repository<TaskType>,
     @InjectRepository(Task) private readonly taskRepo: Repository<Task>,
@@ -117,10 +131,19 @@ export class BotModule implements OnModuleInit {
       taskAssignmentRepo: this.taskAssignmentRepo,
     });
 
+    // T32 工具集 D（文档）：generate_document/publish_document/
+    // delete_knowledge_item 对 GLM 可见。
+    registerDocumentTools(this.orchestrator.registry, {
+      knowledgeService: this.knowledgeService,
+    });
+
     // Mock 阶段固定规则注册（《接口设计》§4.0 第5点，仅当 LLM_PROVIDER=mock
     // 生效时才会被 `MockProvider.chat()` 消费；新工具域在此追加自己的规则
     // 数组，不修改本行）：
     for (const rule of TASK_TOOLS_MOCK_RULES) {
+      this.mockProvider.registerRule(rule);
+    }
+    for (const rule of DOCUMENT_TOOLS_MOCK_RULES) {
       this.mockProvider.registerRule(rule);
     }
   }
