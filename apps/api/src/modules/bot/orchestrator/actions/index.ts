@@ -1,0 +1,88 @@
+// Action 注册集中装配点 — 《任务卡》T29"★试点核心职责：确立 action DI
+// 注册约定"，T30/T31/T32 照抄本文件的模式。
+//
+// 约定（供 T30-T32 复制，3-5 行）：
+// 1. 每个工具域自己的 `actions/*.action.ts` 文件里，写一个 `@Injectable()`
+//    类实现 `BotAction`（依赖通过构造函数注入，如 `TaskService`）。
+// 2. 每个工具域自己写一个 `registerXxxTools(registry, deps)` 函数（本文件
+//    `registerTaskTools()` 即 T29 的版本），deps 是"这批工具需要哪些已在
+//    Nest DI 容器里的实例"的显式清单，函数体内 `new Xxx(...deps)` 后
+//    `registry.register(...)` ——不反向查询容器，保持纯函数、易单测。
+// 3. `bot.module.ts` 的 `onModuleInit()` 里追加一行
+//    `registerXxxTools(this.orchestrator.registry, { ... })`——**只追加新
+//    行，不改已有工具域的调用行**，天然 append-only、多卡并行合并冲突面
+//    降到最小（不同任务卡的新增行大概率落在文件不同位置，git 三方合并可
+//    自动处理；即使落在同一 import 区块相邻行，也只是"新增行"级别冲突，
+//    不是"同一函数体内部逻辑"级别冲突）。
+// 4. 本文件（`actions/index.ts`）只做"实例化 + 注册"，不写业务逻辑；新增
+//    工具域时只需在本文件追加一个新的 `registerXxxTools` 导出（不改动本文件
+//    已有函数体），并在 `bot.module.ts` 追加一行调用——这就是"新工具在此
+//    追加"的物理落点。
+import type { ActionRegistry } from "../action-registry";
+import { TaskService } from "../../../task/task.service";
+import { Task } from "../../../task/entities/task.entity";
+import { TaskAssignment } from "../../../task/entities/task-assignment.entity";
+import { Member } from "../../../org/entities/member.entity";
+import { MemberSkill } from "../../../org/entities/member-skill.entity";
+import { TimetableSlot } from "../../../org/timetable/entities/timetable-slot.entity";
+import { TimetableSubmission } from "../../../org/timetable/entities/timetable-submission.entity";
+import type { Repository } from "typeorm";
+
+import { CreateTaskAction, type TaskTypeCodeResolver } from "./create-task.action";
+import { RequestMissingInfoAction, type RoundCountTracker } from "./request-missing-info.action";
+import { RecommendAssigneesAction } from "./recommend-assignees.action";
+import { DispatchTaskInvitationAction } from "./dispatch-task-invitation.action";
+import { UpdateTaskProgressAction } from "./update-task-progress.action";
+
+/** `create_task` 的 `taskTypeCode → taskTypeId` 解析器的最小可用实现（按 `code` 唯一索引查表，见 `TaskType` 实体注释）。 */
+export function makeTaskTypeCodeResolver(taskTypeRepo: {
+  findOneBy(where: { code: string }): Promise<{ id: string } | null>;
+}): TaskTypeCodeResolver {
+  return {
+    async resolveIdByCode(code: string) {
+      const row = await taskTypeRepo.findOneBy({ code });
+      return row?.id;
+    },
+  };
+}
+
+/** T29 工具集 A（任务与派发）所需的外部依赖显式清单——`bot.module.ts` 按此形状组装真实 Nest provider 实例。 */
+export interface TaskToolsDeps {
+  taskService: TaskService;
+  taskTypeResolver: TaskTypeCodeResolver;
+  roundCountTracker: RoundCountTracker;
+  taskRepo: Repository<Task>;
+  memberRepo: Repository<Member>;
+  memberSkillRepo: Repository<MemberSkill>;
+  timetableSlotRepo: Repository<TimetableSlot>;
+  timetableSubmissionRepo: Repository<TimetableSubmission>;
+  taskAssignmentRepo: Repository<TaskAssignment>;
+}
+
+/**
+ * T29 五个工具（create_task/request_missing_info/recommend_assignees/
+ * dispatch_task_invitation/update_task_progress）注册入口——`bot.module.ts`
+ * `onModuleInit()` 调用本函数一次即可让全部五个工具对 GLM 可见
+ * （`registry.toToolDefinitions()` 自动纳入）。
+ */
+export function registerTaskTools(registry: ActionRegistry, deps: TaskToolsDeps): void {
+  registry.register(new CreateTaskAction(deps.taskService, deps.taskTypeResolver));
+  registry.register(new RequestMissingInfoAction(deps.roundCountTracker));
+  registry.register(
+    new RecommendAssigneesAction(
+      deps.taskRepo,
+      deps.memberRepo,
+      deps.memberSkillRepo,
+      deps.timetableSlotRepo,
+      deps.timetableSubmissionRepo,
+      deps.taskAssignmentRepo,
+    ),
+  );
+  registry.register(new DispatchTaskInvitationAction(deps.taskService));
+  registry.register(new UpdateTaskProgressAction(deps.taskService));
+}
+
+// 新工具在此追加（T30/T31/T32）：
+//   export function registerTimetableTools(registry: ActionRegistry, deps: TimetableToolsDeps): void { ... }
+//   export function registerHandoffTools(registry: ActionRegistry, deps: HandoffToolsDeps): void { ... }
+//   ……各自独立函数，不修改 `registerTaskTools()` 函数体。
