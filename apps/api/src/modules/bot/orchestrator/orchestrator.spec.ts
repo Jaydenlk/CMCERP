@@ -569,10 +569,13 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
     expect(adapter.sentCards[0]?.text.length).toBeGreaterThan(0);
     expect(result.replyText).toBe(adapter.sentCards[0]?.text);
     // 轻量卡片：schema 2.0 + 单个 markdown 元素，不含按钮。
-    const card = adapter.sentCards[0]?.card as any;
+    const card = adapter.sentCards[0]?.card as {
+      schema: string;
+      body: { elements: Array<{ tag: string }> };
+    };
     expect(card.schema).toBe("2.0");
     expect(card.body.elements).toHaveLength(1);
-    expect(card.body.elements[0].tag).toBe("markdown");
+    expect(card.body.elements[0]?.tag).toBe("markdown");
     // ⑤ 撤掉 👀
     expect(adapter.reactionsRemoved).toEqual([
       { messageId: "om_e2e_test", reactionId: "reaction_om_e2e_test" },
