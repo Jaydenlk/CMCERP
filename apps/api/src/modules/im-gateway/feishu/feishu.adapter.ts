@@ -285,11 +285,19 @@ export class FeishuAdapter implements ImChannelAdapter {
    * `im_feishu.py` `add_reaction`：飞书 `POST /open-apis/im/v1/messages/
    * :message_id/reactions`，SDK 暴露为 `client.im.messageReaction.create`，
    * 与 `sendRaw()` 用同一个已鉴权 `Client` 实例，不额外发明 HTTP 封装）。
-   * 用于 `bot/orchestrator/` 收到消息后立即回 👀（EYES）表示"处理中"。
+   * 用于 `bot/orchestrator/` 收到消息后立即回一个"处理中"表情。
    * 失败（网络错误/无权限）时静默返回 `undefined`，不抛出——表情反馈是
    * 增强体验而非核心链路，不应因表情 API 故障阻断主回复流程。
+   *
+   * 默认值（《任务卡》T47 交付物②修复）：原默认 `"EYES"` 在 2026-07-09
+   * 真机 demo 实测返回 code 231001"reaction type is invalid"——查官方
+   * 《表情文案说明》（https://open.feishu.cn/document/server-docs/im-v1/
+   * message-reaction/emojis-introduce）确认表格里根本没有 `EYES` 这个
+   * emoji_type；改用文档确认存在且已被真实飞书 API 实测 `code=0` 的
+   * `"OneSecond"`（语义"稍等"）。调用方（`orchestrator.service.ts`）
+   * 始终显式传参，此处默认值只兜底未来其他调用方遗漏传参的情况。
    */
-  async addReaction(messageId: string, emojiType = "EYES"): Promise<string | undefined> {
+  async addReaction(messageId: string, emojiType = "OneSecond"): Promise<string | undefined> {
     try {
       const client = this.getClient();
       const response = await client.im.messageReaction.create({
@@ -314,7 +322,7 @@ export class FeishuAdapter implements ImChannelAdapter {
   /**
    * 撤除消息表情回复（《任务卡》T28，对应 PrismV3 `remove_reaction`：
    * `DELETE /open-apis/im/v1/messages/:message_id/reactions/:reaction_id`）。
-   * 用于 `bot/orchestrator/` 完成回复后撤掉 👀。同样失败静默吞掉，不抛出。
+   * 用于 `bot/orchestrator/` 完成回复后撤掉"处理中"表情。同样失败静默吞掉，不抛出。
    */
   async removeReaction(messageId: string, reactionId: string): Promise<void> {
     try {

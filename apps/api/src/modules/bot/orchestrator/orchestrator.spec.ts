@@ -74,25 +74,50 @@ function makeImBinding(overrides: Partial<ImAccountBinding> = {}): ImAccountBind
   } as ImAccountBinding;
 }
 
+/**
+ * 把卡片 JSON（`bot-reply-card.ts` 产出的 `body.elements[]`）拍平成一段
+ * 纯文本，供测试断言"卡片里有没有出现某段文案"，不必逐条断言卡片内部结构
+ * （结构本身由 `bot-reply-card.spec.ts` 覆盖）。
+ */
+function flattenCardText(card: Record<string, unknown>): string {
+  const body = (card as { body?: { elements?: unknown[] } }).body;
+  const elements = body?.elements ?? [];
+  return elements
+    .map((el) => {
+      const e = el as Record<string, unknown>;
+      if (typeof e.content === "string") return e.content;
+      if (e.tag === "button") {
+        const text = e.text as { content?: string } | undefined;
+        return text?.content ?? "";
+      }
+      return "";
+    })
+    .join(" ");
+}
+
 /** 最小可用的 stub `ImChannelAdapter`，记录调用轨迹供断言使用。 */
 function makeFakeAdapter(): ImChannelAdapter & {
   sentMessages: { target: unknown; text: string }[];
+  sentCards: { target: unknown; card: Record<string, unknown>; text: string }[];
   reactionsAdded: string[];
   reactionsRemoved: { messageId: string; reactionId: string }[];
 } {
   const sentMessages: { target: unknown; text: string }[] = [];
+  const sentCards: { target: unknown; card: Record<string, unknown>; text: string }[] = [];
   const reactionsAdded: string[] = [];
   const reactionsRemoved: { messageId: string; reactionId: string }[] = [];
   return {
     sentMessages,
+    sentCards,
     reactionsAdded,
     reactionsRemoved,
     async sendMessage(target, payload) {
       sentMessages.push({ target, text: payload.text });
       return { success: true, messageId: `mid_${randomUUID().slice(0, 8)}` };
     },
-    async sendCard() {
-      return { success: true };
+    async sendCard(target, payload) {
+      sentCards.push({ target, card: payload.card, text: flattenCardText(payload.card) });
+      return { success: true, messageId: `mid_${randomUUID().slice(0, 8)}` };
     },
     onEvent() {
       // 本测试文件不依赖真实事件注册，`bot.module.ts` 单独覆盖接线。
@@ -512,13 +537,14 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
     expect(first.handled).toBe(true);
     expect(second.handled).toBe(false);
     expect(second.reason).toBe("duplicate");
-    expect(adapter.sentMessages).toHaveLength(1);
+    // T47：回复改走 sendCard()（交互式卡片），不再是 sendMessage()。
+    expect(adapter.sentCards).toHaveLength(1);
   });
 
   // ---------------------------------------------------------------------
   // [7] 端到端 loop：收→👀→GLM→回→撤👀
   // ---------------------------------------------------------------------
-  it("[7] 端到端 loop：收到消息后依次触发 addReaction→GLM→sendMessage→removeReaction", async () => {
+  it("[7] 端到端 loop：收到消息后依次触发 addReaction→GLM→sendCard→removeReaction", async () => {
     const member = makeMember();
     const binding = makeImBinding({ memberId: member.id, imUserId: "ou_e2e_sender" });
     db.members.push(member);
@@ -537,10 +563,16 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
     expect(result.sessionId).toBeDefined();
     // ② 立刻回 👀
     expect(adapter.reactionsAdded).toEqual(["om_e2e_test"]);
-    // ③④ GLM 回复 + send（mock provider 兜底文本，非空）
-    expect(adapter.sentMessages).toHaveLength(1);
-    expect(adapter.sentMessages[0]?.text.length).toBeGreaterThan(0);
-    expect(result.replyText).toBe(adapter.sentMessages[0]?.text);
+    // ③④ GLM 回复 + send——T47：走 sendCard()（轻量卡片，GLM 未产出
+    // tool_calls），落库的 replyText 仍是纯文本，卡片是"投递时的包装"。
+    expect(adapter.sentCards).toHaveLength(1);
+    expect(adapter.sentCards[0]?.text.length).toBeGreaterThan(0);
+    expect(result.replyText).toBe(adapter.sentCards[0]?.text);
+    // 轻量卡片：schema 2.0 + 单个 markdown 元素，不含按钮。
+    const card = adapter.sentCards[0]?.card as any;
+    expect(card.schema).toBe("2.0");
+    expect(card.body.elements).toHaveLength(1);
+    expect(card.body.elements[0].tag).toBe("markdown");
     // ⑤ 撤掉 👀
     expect(adapter.reactionsRemoved).toEqual([
       { messageId: "om_e2e_test", reactionId: "reaction_om_e2e_test" },
@@ -556,7 +588,13 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
   // ---------------------------------------------------------------------
   // [8] 无 Member 绑定的发送者：不处理
   // ---------------------------------------------------------------------
-  it("[8] 发送者未绑定任何 Member 时，不建会话、不回复、不报错", async () => {
+  // T47 交付物④：未绑定发送者此前静默 WARN+return（不回复），2026-07-09
+  // 真机 demo 实测发现体验差——用户发消息毫无反应，不知道发生了什么。
+  // 改为回一张引导卡片说明"先登录 ERP 绑定飞书账号"，不再静默丢弃；
+  // 仍然不建会话（未绑定用户没有 Member 身份，无法落 ConversationSession），
+  // 也不触发处理中表情（表情反馈属于"已建立会话的对话流程"语义，未绑定
+  // 场景不适用）。
+  it("[8] 发送者未绑定任何 Member 时，不建会话、不触发处理中表情，但回一张引导卡片", async () => {
     const adapter = makeFakeAdapter();
     const event = makeMessageEvent({ senderImUserId: "ou_unbound_stranger" });
 
@@ -564,9 +602,32 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
 
     expect(result.handled).toBe(false);
     expect(result.reason).toBe("no_member_binding");
-    expect(adapter.sentMessages).toHaveLength(0);
+    expect(result.guidanceCardSent).toBe(true);
     expect(adapter.reactionsAdded).toHaveLength(0);
     expect(db.sessions).toHaveLength(0);
+    // 引导卡片文案含"登录"/"绑定"关键词，不暴露内部字段名。
+    expect(adapter.sentCards).toHaveLength(1);
+    expect(adapter.sentCards[0]?.text).toContain("登录");
+    expect(adapter.sentCards[0]?.text).toContain("绑定");
+  });
+
+  it("[8c] 同一未绑定用户短时间内重复发消息，只回一次引导卡片（去重窗口内第二次跳过，不刷屏）", async () => {
+    const adapter = makeFakeAdapter();
+    const first = await orchestrator.handleMessageReceive(
+      makeMessageEvent({ senderImUserId: "ou_unbound_repeat", messageId: "om_u1" }),
+      adapter,
+    );
+    const second = await orchestrator.handleMessageReceive(
+      makeMessageEvent({ senderImUserId: "ou_unbound_repeat", messageId: "om_u2" }),
+      adapter,
+    );
+
+    expect(first.reason).toBe("no_member_binding");
+    expect(first.guidanceCardSent).toBe(true);
+    expect(second.reason).toBe("no_member_binding");
+    expect(second.guidanceCardSent).toBe(false);
+    // 两次调用合计只发出一张卡片。
+    expect(adapter.sentCards).toHaveLength(1);
   });
 
   it("[8b] 空文本消息（如纯图片消息未来扩展）：不处理", async () => {
@@ -646,8 +707,9 @@ describe("OrchestratorService — GLM tool_calls 端到端路由（T28 返修）
     // 落库为 pending_confirmation，而非 executed。
     expect(db.actionLogs).toHaveLength(1);
     expect(db.actionLogs[0]?.status).toBe("pending_confirmation");
-    // 回复用户的文案是"需要确认"而非"已完成"。
-    expect(adapter.sentMessages[0]?.text).toContain("确认");
+    // 回复用户的卡片文案是"需要确认"而非"已完成"（T47：走 sendCard，
+    // tool_calls 非空场景用富卡片，fields 里带工具名+"待你确认"状态）。
+    expect(adapter.sentCards[0]?.text).toContain("确认");
   });
 
   it("[10] GLM mock 返回 low 风险 tool_call → 断言经 dispatchToolCall 直接执行", async () => {
@@ -698,7 +760,7 @@ describe("OrchestratorService — GLM tool_calls 端到端路由（T28 返修）
     ]);
     // 低风险场景不落 BotActionLog（本卡框架职责边界：低风险 action 自身
     // 若需要留痕由 T29-T32 具体工具在 execute() 内部决定，非本方法强加）。
-    expect(adapter.sentMessages[0]?.text).toContain("处理好");
+    expect(adapter.sentCards[0]?.text).toContain("处理好");
   });
 
   it("[11] GLM 产出未注册工具名的 tool_call → 不报错崩溃，礼貌拒绝回复", async () => {
@@ -729,7 +791,7 @@ describe("OrchestratorService — GLM tool_calls 端到端路由（T28 返修）
         error: expect.stringContaining("未注册"),
       },
     ]);
-    expect(adapter.sentMessages[0]?.text).not.toContain("delete_everything");
+    expect(adapter.sentCards[0]?.text).not.toContain("delete_everything");
   });
 
   it("[12] GLM 未产出 tool_calls（纯文本）→ 仍按原有纯文本路径回复，不受本次改动影响", async () => {

@@ -13,8 +13,21 @@
 //      已打通：`chatResult.toolCalls` 非空时逐个按 riskLevel 路由——
 //      low 经 `dispatchToolCall()` 直接执行；high 改走
 //      `submitHighRiskAction()` 转确认卡片，物理禁止直接 execute()）。
-//   ④ send 回复给用户（`ImChannelAdapter.sendMessage`）
+//   ④ send 回复给用户——飞书交互式卡片（`ImChannelAdapter.sendCard`，
+//      `msg_type=interactive`；《任务卡》T47 交付物①，原先走
+//      `sendMessage()` 纯文本，飞书不渲染 markdown，GLM 回复里的
+//      `**加粗**` 原样显示星号）。场景化选择卡片形态（不滥用富卡片，见
+//      `selectReplyCard()`/`bot-reply-card.ts` 头部注释）：纯对话（无
+//      `tool_calls`）用轻量卡片（一个 markdown 元素包住 GLM 回复，只为让
+//      markdown 真正渲染）；产出了 `tool_calls`（建任务/查询/需确认等
+//      结构化场景）用富卡片（结构化字段，必要时带按钮）。
 //   ⑤ 撤掉 👀 表情（`ImChannelAdapter.removeReaction`）
+//
+// 未绑定发送者（《任务卡》T47 交付物④）：此前静默 WARN+return，2026-07-09
+// 真机 demo 实测发现陌生 open_id 消息被静默丢弃、用户不知道发生了什么。
+// 改为回一张引导卡片说明"请先登录 ERP 并绑定飞书账号"；同一未绑定用户短
+// 时间内重复发消息只回一次（复用幂等中间件同一套机制，`scope` 用更长的
+// 窗口避免刷屏，见 `UNBOUND_GUIDANCE_DEDUP_WINDOW_MS`）。
 //
 // 危险区不变量落地：
 // - 幂等（《接口设计》§1.2）：以 `messageId` 为幂等键，10 分钟窗口内同一条
@@ -61,13 +74,42 @@ import {
   type ConfirmationCardPort,
 } from "./confirmation-flow";
 import { claimIdempotency, InMemoryIdempotencyStore, type IdempotencyStore } from "./idempotency";
+import {
+  buildLightweightReplyCard,
+  buildStructuredCard,
+  buildUnboundGuidanceCard,
+  type CardField,
+} from "./bot-reply-card";
 
 export const IDEMPOTENCY_STORE = Symbol("BOT_IDEMPOTENCY_STORE");
 
 /** 默认追问轮数上限（PRD §8 验收基线"Bot 立项对话轮数不超过 5 轮"）。 */
 export const MAX_ROUND_COUNT_BEFORE_ESCALATION = 5;
 
-const DEFAULT_EYES_EMOJI = "EYES";
+/**
+ * "处理中"表情反馈的默认 emoji_type（《任务卡》T47 交付物②）。
+ *
+ * 原为 `"EYES"`：2026-07-09 真机 demo 实测飞书返回 code 231001
+ * "reaction type is invalid"——查官方《表情文案说明》
+ * （https://open.feishu.cn/document/server-docs/im-v1/message-reaction/
+ * emojis-introduce）确认该文档表格中根本没有 `EYES` 这个 emoji_type
+ * （不是租户权限问题，是拼写/枚举本身不存在）；文档表格中确认存在
+ * `OneSecond`/`OnIt`/`Get` 三个候选，均已被 leader 用真实飞书 API 实测
+ * `code=0` 可用。改用 `OneSecond`（语义最贴近"稍等"，用户明确要的中文
+ * 语义）。常量名同步从 `DEFAULT_EYES_EMOJI` 改为 `DEFAULT_PROCESSING_EMOJI`，
+ * 避免继续用"EYES"误导后来者以为飞书支持这个值。
+ */
+const DEFAULT_PROCESSING_EMOJI = "OneSecond";
+
+/**
+ * 未绑定用户引导卡片去重窗口（《任务卡》T47 交付物④）——同一
+ * `senderImUserId` 在此窗口内重复发消息，只回一次引导卡片，避免刷屏。
+ * 比 `IDEMPOTENCY_WINDOW_MS`（10 分钟，`idempotency.ts`）更长：这里防的是
+ * "用户没看懂提示反复发消息"的场景，不是网络重试去重，窗口拉长到 1 小时
+ * 更符合"别刷屏"的产品意图，同时不阻断用户绑定完成后的正常对话（绑定完成
+ * 是另一个 senderImUserId→Member 映射生效的动作，不受本窗口影响）。
+ */
+const UNBOUND_GUIDANCE_DEDUP_WINDOW_MS = 60 * 60 * 1000;
 
 /** GLM 系统提示词：约束 Bot 的对话风格与工具使用边界（《接口设计》§4.0）。 */
 const SYSTEM_PROMPT =
@@ -88,6 +130,12 @@ export interface HandleMessageResult {
   replyText?: string;
   /** GLM 本次产出的 `tool_calls` 路由结果（未产出 tool_calls 时为空数组），供测试/审计断言路由是否命中 riskLevel 闸。 */
   toolOutcomes?: ToolCallOutcome[];
+  /**
+   * `reason==="no_member_binding"` 时，是否真的发出了引导卡片（`false`
+   * 表示命中去重窗口、本次跳过发送）——供测试/审计断言"未绑定"分支的
+   * 卡片发送与去重两条路径都被正确覆盖。
+   */
+  guidanceCardSent?: boolean;
 }
 
 /** 单个 `ToolCall` 经风险闸路由后的结果——测试/日志用，不影响端到端回复文案之外的行为。 */
@@ -156,9 +204,10 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     const member = await this.resolveMember(event);
     if (!member) {
       this.logger.warn(
-        `[bot] senderImUserId=${event.senderImUserId} 未绑定任何 Member，无法建立会话，忽略`,
+        `[bot] senderImUserId=${event.senderImUserId} 未绑定任何 Member，回引导卡片`,
       );
-      return { handled: false, reason: "no_member_binding" };
+      const guidanceCardSent = await this.sendUnboundGuidanceCardOnce(event, adapter);
+      return { handled: false, reason: "no_member_binding", guidanceCardSent };
     }
 
     const target: ImTarget = { chatId: event.chatId, imUserId: event.senderImUserId };
@@ -166,7 +215,7 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     // ① 立刻回 👀 表情（处理中反馈）。
     let reactionId: string | undefined;
     if (event.messageId && isReactionCapable(adapter)) {
-      reactionId = await adapter.addReaction(event.messageId, DEFAULT_EYES_EMOJI);
+      reactionId = await adapter.addReaction(event.messageId, DEFAULT_PROCESSING_EMOJI);
     }
 
     try {
@@ -204,8 +253,11 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
         replyText = chatResult.content;
       }
 
-      // ④ send 回复给用户。
-      await adapter.sendMessage(target, { text: replyText });
+      // ④ send 回复给用户——飞书交互式卡片（《任务卡》T47 交付物①）。
+      // `replyText` 仍然是纯文本落库（会话历史/断言口径不变），只是投递
+      // 给用户时经 `selectReplyCard()` 包成场景化卡片，让 markdown 真正渲染。
+      const card = this.selectReplyCard(replyText, toolOutcomes);
+      await adapter.sendCard(target, card);
       await this.appendMessage(session.id, "bot", replyText);
 
       return { handled: true, sessionId: session.id, replyText, toolOutcomes };
@@ -398,6 +450,79 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     return parts.join(" ");
   }
 
+  /**
+   * 场景化选择回复卡片形态（《任务卡》T47 交付物①，用户明确要求"卡片按
+   * 场景适当出现，不滥用"）：
+   * - GLM 未产出 `tool_calls`，或产出的 `tool_calls` 里没有一个是"已识别
+   *   的已注册工具"（例如 GLM 幻觉出一个未注册工具名，`routedTo ===
+   *   "rejected_unknown_tool"`）→ 轻量卡片：一个 markdown 元素包住
+   *   `replyText`，只为让 `**加粗**` 等 GLM 常用 markdown 语法真正渲染，
+   *   不额外堆砌结构化字段/按钮。未识别工具场景刻意不落 `fields`——
+   *   `toolName` 是内部工具注册名，直接展示等于把内部实现细节泄露给用户
+   *   （PRD §7"反馈说人话，不暴露内部字段名"，`orchestrator.spec.ts` [11]
+   *   锚定了这条判据：断言回复文案里不出现被拒绝的工具名）。
+   * - 至少有一个 `tool_calls` 命中已注册工具（建任务/查询/需确认等结构化、
+   *   可能需要用户决策的场景）→ 富卡片：`summary` 放这次回复的自然语言
+   *   概述，`fields` 逐条列出已识别工具的名称与路由结果（已处理/待确认），
+   *   让用户一眼看清"刚才发生了什么"。未识别的工具调用仍计入 `summary`
+   *   文案（`summarizeToolOutcomes()` 已经把它转译成"暂不支持"这句不含
+   *   工具名的自然语言），只是不在 `fields` 里单独起一行暴露其工具名。
+   *   （高风险 action 的"确认/取消"按钮走独立的 `submitForConfirmation()`
+   *   → `sendConfirmationCard()` 流程单独发一张卡片，不在这里重复放按钮。）
+   */
+  private selectReplyCard(replyText: string, toolOutcomes: ToolCallOutcome[] | undefined) {
+    const recognized = (toolOutcomes ?? []).filter(
+      (outcome) => outcome.routedTo !== "rejected_unknown_tool",
+    );
+    if (recognized.length === 0) {
+      return buildLightweightReplyCard({ markdownText: replyText });
+    }
+    const fields: CardField[] = recognized.map((outcome) => ({
+      label: outcome.toolName,
+      value: outcome.deferred ? "待你确认" : "已处理",
+    }));
+    return buildStructuredCard({
+      title: "处理结果",
+      template: "blue",
+      summary: replyText,
+      fields,
+    });
+  }
+
+  /**
+   * 未绑定用户引导卡片（《任务卡》T47 交付物④）——同一 `senderImUserId`
+   * 在 `UNBOUND_GUIDANCE_DEDUP_WINDOW_MS` 窗口内只发一次，避免用户没看懂
+   * 提示反复发消息导致刷屏。复用 `idempotency.ts` 同一套
+   * `claimIdempotency()` 机制，`scope` 与 `bot:message`/`bot:card_action`
+   * 区分开，互不干扰。飞书渠道之外（缺 `senderImUserId`）或 adapter 不支持
+   * `sendCard`（理论上不会发生，`ImChannelAdapter` 接口强制要求）时静默跳过，
+   * 不抛错阻断主流程。
+   */
+  private async sendUnboundGuidanceCardOnce(
+    event: NormalizedImEvent,
+    adapter: ImChannelAdapter,
+  ): Promise<boolean> {
+    if (!event.senderImUserId) {
+      return false;
+    }
+    const claimed = await claimIdempotency(
+      this.idempotencyStore,
+      "bot:unbound_guidance",
+      { senderImUserId: event.senderImUserId },
+      event.senderImUserId,
+      UNBOUND_GUIDANCE_DEDUP_WINDOW_MS,
+    );
+    if (!claimed) {
+      this.logger.debug(
+        `[bot] senderImUserId=${event.senderImUserId} 未绑定引导卡片去重窗口内重复，跳过`,
+      );
+      return false;
+    }
+    const target: ImTarget = { chatId: event.chatId, imUserId: event.senderImUserId };
+    await adapter.sendCard(target, buildUnboundGuidanceCard());
+    return true;
+  }
+
   // -------------------------------------------------------------------
   // 高风险确认卡片提交（供 T29-T32 具体工具调用；本卡本身不注册业务工具，
   // 只暴露该入口给未来工具实现使用）
@@ -476,10 +601,12 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
 
   // -------------------------------------------------------------------
   // ConfirmationCardPort 实现：渲染确认卡片并通过 IM 发送。
-  // 本卡不接线具体 adapter 到本方法（缺少 chatId→adapter 的路由上下文，
-  // 属于 T29-T32/T33 卡片渲染细节），提供最小可用实现：把确认摘要转成
-  // 纯文本提示（`sendConfirmationCard` 的 IM 投递本身留给具体调用方按需
-  // 扩展为真正 `sendCard()` 富文本卡片，本卡只保证接口形状与流程正确）。
+  // 本 service 自身不持有 `chatId→adapter` 的路由上下文（`handleMessageReceive()`
+  // 的 `adapter` 是逐次调用传入的，不是常驻依赖），所以投递逻辑通过
+  // `setCardSink()` 由装配层（`bot.module.ts`）注入——`bot.module.ts` 已
+  // 接线为 `buildConfirmationCard()`（`bot-reply-card.ts`，《任务卡》T47）
+  // + `FeishuAdapter.sendCard()` 的真实实现；本文件保留"未接线时 WARN 不
+  // 抛错"的兜底，供未接线场景（如某些单元测试）不因此崩溃。
   // -------------------------------------------------------------------
 
   private pendingCardSink: ((params: {
