@@ -11,12 +11,26 @@
 //   draft --isImportant=false，直接发布--> published
 //   draft --isImportant=true，提交审核--> pending_review --审核通过--> published
 //   pending_review --审核不通过--> draft
+//
+// T32 追加（append-only，不改动上述原文状态图，只补一条回滚边）：《接口》
+// §4.11 `publish_document` 回滚方式="unpublish_document（转回 draft）"、
+// §4.12 `delete_knowledge_item` 回滚方式="软删除（保留记录，rollback()
+// 恢复可见性）"——T32 卡"无新表无迁移，走 knowledge 现有表"，两个高风险
+// action 的回滚与"已删除态"均复用本状态机现有的 draft 状态承载（delete
+// 语义=迁回 draft，从 `GET /knowledge/items` 面向"全体可见"的 published
+// 列表中消失，创建人/DH+/ST 仍可见，天然满足"软删除、保留记录"，见
+// 《数据模型》§9.1"draft/pending_review 仅创建人与审核角色可见"），不新增
+// 字段/表。`published --> draft` 此前是终态（无出边），本卡按接口文档
+// 显式要求补一条边，供 `knowledge.service.ts` 新增的
+// `unpublishItem()`/`softDeleteItem()` 调用（`bot/orchestrator/actions/
+// {publish-document,delete-knowledge-item}.action.ts` 的 `rollback()`
+// 复用该服务层方法，不绕过状态机直写字段）。
 import { KnowledgePublishStatus } from "./entities/knowledge-item.entity";
 
 const LEGAL_TRANSITIONS: Readonly<Record<KnowledgePublishStatus, readonly KnowledgePublishStatus[]>> = {
   draft: ["published", "pending_review"],
   pending_review: ["published", "draft"],
-  published: [],
+  published: ["draft"],
 };
 
 export class IllegalKnowledgePublishTransitionError extends Error {

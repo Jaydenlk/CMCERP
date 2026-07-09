@@ -297,6 +297,90 @@ export class KnowledgeService {
   }
 
   // ---------------------------------------------------------------------
+  // T32 追加：`publish_document`/`delete_knowledge_item`（《接口》§4.11/
+  // §4.12）的回滚落点。本模块暂无独立 REST 端点（《接口》§3.7 未列
+  // unpublish/delete 行，§4.11/§4.12 是 Bot 工具专属能力），故这两个方法
+  // 直接由 `bot/orchestrator/actions/{publish-document,
+  // delete-knowledge-item}.action.ts` 调用，与 Controller 方法同级——
+  // 复用 `transitionKnowledgePublishStatus()` 唯一状态入口（trap-1
+  // 判据），不绕过状态机直写字段。
+  // ---------------------------------------------------------------------
+
+  /**
+   * `publish_document`（§4.11）`rollback()` 的执行层：`published -> draft`。
+   * 飞书文档本身不删除、不改内容（`feishuDocId` 保留），仅靠原生版本历史
+   * 兜底可核对内容未丢失（《架构》§3.1 拍板，§4.11 回滚方式原文）。
+   */
+  async unpublishItem(id: string): Promise<KnowledgeItem> {
+    const item = await this.knowledgeItemRepo.findOneBy({ id });
+    if (!item) throw notFoundKnowledge();
+    try {
+      const next = transitionKnowledgePublishStatus(
+        { id: item.id, publishStatus: item.publishStatus, isImportant: item.isImportant },
+        "draft",
+      );
+      item.publishStatus = next.publishStatus;
+      return await this.knowledgeItemRepo.save(item);
+    } catch (error) {
+      if (error instanceof IllegalKnowledgePublishTransitionError) {
+        throw businessRuleRejectedKnowledge("这份文档当前状态不支持撤回发布");
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * `delete_knowledge_item`（§4.12）执行层：软删除="迁回 draft"。
+   * 《接口》§4.12 回滚方式原文"软删除（保留记录+飞书版本历史，rollback()
+   * 恢复可见性，不做物理删除）"——本卡"无新表无迁移，走 knowledge 现有表"，
+   * 复用状态机既有的 `draft`（仅创建人/DH+/ST 可见，《数据模型》§9.1）
+   * 承载"已删除"语义：DB 行不物理删除、`feishuDocId` 不变，只是从面向
+   * "全体可见"的 `published` 列表中消失，天然满足"保留记录"判据。
+   * 若目标本已是 `draft`（如误生成的草稿），视为幂等成功（无需报错）。
+   */
+  async softDeleteItem(id: string): Promise<KnowledgeItem> {
+    const item = await this.knowledgeItemRepo.findOneBy({ id });
+    if (!item) throw notFoundKnowledge();
+    if (item.publishStatus === "draft") {
+      return item;
+    }
+    try {
+      const next = transitionKnowledgePublishStatus(
+        { id: item.id, publishStatus: item.publishStatus, isImportant: item.isImportant },
+        "draft",
+      );
+      item.publishStatus = next.publishStatus;
+      return await this.knowledgeItemRepo.save(item);
+    } catch (error) {
+      if (error instanceof IllegalKnowledgePublishTransitionError) {
+        throw businessRuleRejectedKnowledge("这份文档当前状态不支持删除");
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * `delete_knowledge_item.rollback()` 的执行层：恢复到软删除前的
+   * `publishStatus`（`rollback()` 调用方——`delete-knowledge-item.action.ts`
+   * ——从 `BotActionLog`/自身内存态取得删除前快照后传入 `restoreToStatus`）。
+   * `restoreToStatus='draft'` 场景（删除前本就是草稿）等价空操作。
+   */
+  async restoreItem(id: string, restoreToStatus: "published" | "pending_review"): Promise<KnowledgeItem> {
+    const item = await this.knowledgeItemRepo.findOneBy({ id });
+    if (!item) throw notFoundKnowledge();
+    if (item.publishStatus !== "draft") {
+      return item;
+    }
+    const next = transitionKnowledgePublishStatus(
+      { id: item.id, publishStatus: item.publishStatus, isImportant: item.isImportant },
+      restoreToStatus,
+      { viaReviewApproval: true },
+    );
+    item.publishStatus = next.publishStatus;
+    return await this.knowledgeItemRepo.save(item);
+  }
+
+  // ---------------------------------------------------------------------
   // 私有辅助方法
   // ---------------------------------------------------------------------
 
