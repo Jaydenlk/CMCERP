@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import {
   Inject,
   Injectable,
@@ -87,15 +86,6 @@ function extractTextContent(content: string): string | undefined {
   return undefined;
 }
 
-function timingSafeEqualStrings(a: string, b: string): boolean {
-  const bufA = Buffer.from(a, "utf8");
-  const bufB = Buffer.from(b, "utf8");
-  if (bufA.length !== bufB.length) {
-    return false;
-  }
-  return timingSafeEqual(bufA, bufB);
-}
-
 /**
  * 飞书长连接事件订阅器（《架构》§3.1 长连接决策、《接口设计》§5.1 事件表）。
  *
@@ -149,13 +139,17 @@ function timingSafeEqualStrings(a: string, b: string): boolean {
  *    handler 只会被真实 `WSClient` 在已认证连接上收到 WS 帧时调用（安全
  *    审计 a610fda 已核实全仓无第二入口/无 HTTP 后门旁路，此次改动未新增
  *    任何 HTTP 路由，该结论继续成立）。
- * 3. **纵深防御保留**：若已解析事件携带 `token` 字段
- *    （`im.message.receive_v1`/`contact.user.updated_v3` 的官方 TS 类型
- *    声明确实包含可选 `token`），且 `FEISHU_VERIFICATION_TOKEN` 已配置，
- *    仍做一次常量时间比较；不一致则拒绝。`token` 缺失本身不单独判定为
- *    拒绝（长连接协议不保证/不要求应用层依赖该字段，同 v1 修复的论证）。
- *    `FEISHU_VERIFICATION_TOKEN` 未配置时仍 fail-closed，拒绝全部事件
- *    （不因本次改动放松这一前提）。
+ * 3. **T08FIX v3（真机复验后撤销逐事件 token 比对）**：v2 曾对已解析事件
+ *    携带的可选 `token` 字段做纵深防御式常量时间比较，不一致即拒绝。真机
+ *    实测（真实凭证 + 真人发消息）证明该假设错误：真实长连接事件携带的
+ *    `data.token` 并非 `FEISHU_VERIFICATION_TOKEN`，逐事件比对会把真实
+ *    消息误判为伪造并 403 拒绝，参照实现 PrismV3 `_start_ws_listener()`
+ *    也证实长连接场景对 token 不做逐事件校验（`EventDispatcherHandler
+ *    .builder("", "")` 空 token）。现改为**不做逐事件 token 比对**，信任
+ *    边界仍是上方第 1/2 点的连接级握手 + 无 HTTP 旁路。
+ *    `FEISHU_VERIFICATION_TOKEN` 未配置时仍 fail-closed，拒绝全部事件——
+ *    该配置存在性检查作为"运营方须显式配置飞书集成"的前置门槛保留，不因
+ *    本次改动放松。
  *
  * `FeishuAdapter.verifyAndDecode()`/`decodeFeishuEventEnvelope()`（webhook
  * 加密信封校验，`{schema, header, event}` 嵌套解码 + AES 解密）保持不变，
@@ -196,7 +190,8 @@ export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
     // `encryptKey`/`verificationToken`——长连接模式下 SDK 自带的逐事件签名
     // 校验固定不生效（`WSClient` 以 `{needCheck:false}` 调用 `invoke()`），
     // 传入这两个参数只会产生"看起来在校验、实际从不生效"的误导性代码。
-    // 真正的信任边界与纵深防御 token 比较收口在 `handleRegisteredEvent()`。
+    // 真正的信任边界是连接级握手 + 无 HTTP 旁路，见 `handleRegisteredEvent()`
+    // 与类注释安全模型（T08FIX v3：不再对已解析事件做逐事件 token 比对）。
     const dispatcher = new EventDispatcher({}).register({
       "im.message.receive_v1": (data: unknown) =>
         this.handleRegisteredEvent("im.message.receive_v1", data),
@@ -222,8 +217,10 @@ export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 危险区核心逻辑：（纵深防御）token 比对 → （仅 message_receive）
-   * message_id 去重 → 归一化 → 转发给 `FeishuAdapter.dispatch()`。
+   * 危险区核心逻辑：FEISHU_VERIFICATION_TOKEN 配置存在性 fail-closed 前置 →
+   * （不做逐事件 token 比对，理由见类注释安全模型第 3 点）→ （仅
+   * message_receive）message_id 去重 → 归一化 → 转发给
+   * `FeishuAdapter.dispatch()`。
    *
    * `data` 是 SDK `EventDispatcher.register()` handler 收到的**已展平**
    * 事件对象（`RequestHandle.parse()` 把 `{schema, header, event}` 合并成
@@ -254,19 +251,15 @@ export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
       return rejectedResult("signature_invalid");
     }
 
-    // 纵深防御：已解析事件若携带 token 字段（官方类型声明其为可选），仍与
-    // 配置值常量时间比较；不一致则拒绝。字段缺失本身不单独判定为拒绝——
-    // 长连接协议的信任边界是连接级握手，不保证/不要求逐事件携带该字段
-    // （见类注释安全模型第 3 点）。
-    const token = data.token;
-    if (token !== undefined) {
-      if (typeof token !== "string" || !timingSafeEqualStrings(token, verificationToken)) {
-        this.logger.warn(
-          "[feishu] 已解析事件携带的 token 与 FEISHU_VERIFICATION_TOKEN 不一致，事件已拒绝（403），未进入下游 bot/orchestrator",
-        );
-        return rejectedResult("signature_invalid");
-      }
-    }
+    // 长连接【不做逐事件 token 比对】（对齐 PrismV3 跑通实现 + 官方 SDK 长连接
+    // 示例：EventDispatcherHandler.builder("","") 空 token，register handler 收到的
+    // 是已认证连接上的已解密事件）。实测：真实长连接事件携带的 data.token 并非
+    // FEISHU_VERIFICATION_TOKEN，逐事件比对会把真实消息误拒（403）。信任边界=
+    // WSClient 用 app_id/app_secret 完成的连接级握手 + 无 Feishu HTTP 旁路（审计
+    // a610fda 确认 handleRegisteredEvent 只被真实 WSClient 在已认证连接上调用）。
+    // 上方 FEISHU_VERIFICATION_TOKEN 配置存在性仍作为"运营方须显式配置飞书集成"的
+    // fail-closed 前置保留。
+    void verificationToken;
 
     const normalizedType = EVENT_TYPE_MAP[eventType];
     if (!normalizedType) {

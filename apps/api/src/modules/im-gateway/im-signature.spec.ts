@@ -187,9 +187,10 @@ describe("FeishuAdapter.verifySignature（危险区：webhook 加密信封路径
 });
 
 /**
- * T08FIX v2：真实长连接事件形状回归（用户确认跑通的参照实现 PrismV3
+ * T08FIX v3：真实长连接事件形状回归（用户确认跑通的参照实现 PrismV3
  * `_start_ws_listener()` 同构改法——直接用 SDK `EventDispatcher.register()`
- * 消费**已展平**事件，而不是自己重新解析 WS 帧）。
+ * 消费**已展平**事件，而不是自己重新解析 WS 帧；且不对已解析事件做逐事件
+ * token 比对）。
  *
  * v1 修复（f693966）用自定义 `invoke()` 覆写，自行重新解出
  * `{schema, header, event}` 嵌套信封；真机复验（真实凭证 + 真人发消息）
@@ -211,10 +212,18 @@ describe("FeishuAdapter.verifySignature（危险区：webhook 加密信封路径
  *    `register({'im.message.receive_v1': async (data) => { const {
  *    message: { chat_id, content } } = data; ... } })`——示例代码直接
  *    解构 `data.message`，印证展平形状。
- * 以下用例专门构造这一真实展平形状（不含 `schema`/`header`/`event`/
- * `encrypt`），断言合法来源放行、伪造/篡改 token 仍 403 拒绝。
+ *
+ * v2→v3：v2 曾断言"token 存在但与配置值不符 → 403 拒绝"（纵深防御式逐事件
+ * 比对）。真机联调（真实飞书长连接、真人发消息）证明这一假设与真实行为
+ * 不符：真实事件携带的 `data.token` 本来就不是 `FEISHU_VERIFICATION_TOKEN`
+ * （日志实证：`[LIVE-OK] type=message_receive messageId=om_x...
+ * text="check in test"` 穿透成功、零 403），逐事件比对会把真实消息误拒。
+ * v3 撤销该比对，对齐 PrismV3 跑通实现。以下用例改为断言真实行为：只要
+ * `isRecord` 结构合法 + 全局 `FEISHU_VERIFICATION_TOKEN` 已配置（fail-closed
+ * 前置门槛），无论 `token` 字段是否存在、是否与配置值一致，一律放行、归一化
+ * 并转发给 `adapter.dispatch()`。
  */
-describe("真实长连接事件形状（T08FIX v2：SDK EventDispatcher.register() 已展平事件）", () => {
+describe("真实长连接事件形状（T08FIX v3：不逐事件比对 token，对齐真机实测行为）", () => {
   let adapter: FeishuAdapter;
   let dedupStore: FakeMessageDedupStore;
   let subscriber: FeishuEventSubscriber;
@@ -295,11 +304,38 @@ describe("真实长连接事件形状（T08FIX v2：SDK EventDispatcher.register
     expect(received[0]).toMatchObject({ messageId: "ws_om_2" });
   });
 
-  it("真实展平形状 + token 存在但与配置值不符 → 403 拒绝，不转发下游（纵深防御生效）", async () => {
+  it("真实展平形状 + token 存在但与配置值不符 → 仍放行+归一化+转发下游（真机实测行为：不逐事件比对 token）", async () => {
     const data = buildFlatMessageReceiveEvent("ws_om_3", { token: "forged-token" });
     const result = await subscriber.handleRegisteredEvent("im.message.receive_v1", data);
-    expect(result).toEqual({ accepted: false, httpStatus: 403, reason: "signature_invalid" });
-    expect(received).toHaveLength(0);
+    expect(result).toEqual({ accepted: true, httpStatus: 200 });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ messageId: "ws_om_3" });
+  });
+
+  it("真机实测结构回归：真实长连接 message_receive 事件（携带非验证 token）穿透并正确解析 text（对应真机日志 [LIVE-OK] type=message_receive messageId=om_x... text=\"check in test\"）", async () => {
+    // 真机联调记录：真实飞书长连接推送的 im.message.receive_v1 事件，
+    // data.token 是飞书侧生成的事件级 token，与本应用配置的
+    // FEISHU_VERIFICATION_TOKEN 并非同一值；此前 v2 的逐事件比对会将其
+    // 误判为「伪造」并 403 拒绝，这正是真机 403 的根因。本用例锁定该真实
+    // 事件结构 + 非验证 token + text 内容，回归"修复后穿透成功"这一行为。
+    const data = buildFlatMessageReceiveEvent("om_live_regression_1", {
+      token: "a1b2c3d4e5f6-real-feishu-event-token-not-verification-token",
+      eventId: "evt-live-regression-1",
+      text: "check in test",
+    });
+
+    const result = await subscriber.handleRegisteredEvent("im.message.receive_v1", data);
+
+    expect(result).toEqual({ accepted: true, httpStatus: 200 });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      channel: "feishu",
+      eventType: "message_receive",
+      messageId: "om_live_regression_1",
+      chatId: "oc_chat_1",
+      senderImUserId: "ou_sender_1",
+      text: "check in test",
+    });
   });
 
   it("FEISHU_VERIFICATION_TOKEN 未配置时，真实展平形状（即使合法）仍 fail-closed 拒绝", async () => {
