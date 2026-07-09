@@ -270,3 +270,116 @@ export function getMockTaskStore(): MockTask[] {
   }
   return globalThis.__mediahubMockTaskStore;
 }
+
+// ---------------------------------------------------------------------------
+// T17 接力交接 —— 成员名录（发起交接时"选接手人"用，非契约字段，仅 mock 层辅助数据）
+// ---------------------------------------------------------------------------
+
+export interface MockMemberOption {
+  id: string;
+  name: string;
+  /** 已离队成员保留在名录中用于演示 VALIDATION_FAILED 边界（"这个人不在系统里了"）。 */
+  status: "active" | "departed";
+}
+
+/**
+ * 候选接手人名录：STAFF_A（当前登录身份）不出现在候选里（不能把任务交接给自己）；
+ * 含一名 `departed` 成员用于契约登记的异常路径（目标接手人已离队 → VALIDATION_FAILED）。
+ */
+export function listHandoffCandidates(): MockMemberOption[] {
+  return [
+    { id: MOCK_MEMBER_IDS.STAFF_B, name: "李小红", status: "active" },
+    { id: "mock-member-staff-c", name: "王小明", status: "active" },
+    { id: "mock-member-staff-departed", name: "赵前员（已离队）", status: "departed" },
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// T17 接力交接 —— HandoffPacket / HoldingTraceRecord（《数据模型》§5.1/§5.2）
+// ---------------------------------------------------------------------------
+
+export interface MockHandoffPacket {
+  id: string;
+  taskId: string;
+  fromMemberId: string;
+  toMemberId: string;
+  handoffStage: MockProgressStage;
+  progressSummary: string;
+  materialLocationUrl: string;
+  completedSummary: string;
+  remainingSummary: string;
+  notesAndPitfalls?: string;
+  pushedAt: string;
+  acknowledgedAt?: string;
+}
+
+export interface MockHoldingTraceRecord {
+  id: string;
+  taskId: string;
+  holderMemberId: string;
+  stageLabel: string;
+  startAt: string;
+  endAt?: string;
+  relatedHandoffPacketId?: string;
+}
+
+declare global {
+  var __mediahubMockHandoffPackets: MockHandoffPacket[] | undefined;
+  var __mediahubMockHoldingTraces: MockHoldingTraceRecord[] | undefined;
+}
+
+/** 种子交接链：task-1005 已从 STAFF_A 交接给 STAFF_B（与 §7 注释的既有边界场景②对齐），
+ * 供"接手人视角查看交接包"演示数据，无需先手动发起一次交接才能看到交接包卡片。 */
+function seedHandoffPackets(): MockHandoffPacket[] {
+  return [
+    {
+      id: "handoff-9001",
+      taskId: "task-1005",
+      fromMemberId: MOCK_MEMBER_IDS.STAFF_A,
+      toMemberId: MOCK_MEMBER_IDS.STAFF_B,
+      handoffStage: "shooting",
+      progressSummary: "已完成前期沟通，直播设备已就位，正在开场前调试阶段。",
+      materialLocationUrl: "https://pan.example.com/s/mock-yingxin-live-backup",
+      completedSummary: "已完成：场地踩点、设备清单确认、与主办方对接直播时间节点。",
+      remainingSummary: "待办：开场前最终测流、直播全程录像备份、结束后导出直播录像。",
+      notesAndPitfalls: "坑点：现场 Wi-Fi 信号弱，建议用有线网络或4G热点兜底；备用电池已放在设备箱右侧。",
+      pushedAt: "2026-07-09T18:30:00+08:00",
+    },
+  ];
+}
+
+function seedHoldingTraces(): MockHoldingTraceRecord[] {
+  return [
+    {
+      id: "trace-9001",
+      taskId: "task-1005",
+      holderMemberId: MOCK_MEMBER_IDS.STAFF_A,
+      stageLabel: "前期沟通",
+      startAt: "2026-07-09T09:00:00+08:00",
+      endAt: "2026-07-09T18:30:00+08:00",
+      relatedHandoffPacketId: "handoff-9001",
+    },
+    {
+      id: "trace-9002",
+      taskId: "task-1005",
+      holderMemberId: MOCK_MEMBER_IDS.STAFF_B,
+      stageLabel: "拍摄中",
+      startAt: "2026-07-09T18:30:00+08:00",
+      relatedHandoffPacketId: "handoff-9001",
+    },
+  ];
+}
+
+export function getMockHandoffPacketStore(): MockHandoffPacket[] {
+  if (!globalThis.__mediahubMockHandoffPackets) {
+    globalThis.__mediahubMockHandoffPackets = seedHandoffPackets();
+  }
+  return globalThis.__mediahubMockHandoffPackets;
+}
+
+export function getMockHoldingTraceStore(): MockHoldingTraceRecord[] {
+  if (!globalThis.__mediahubMockHoldingTraces) {
+    globalThis.__mediahubMockHoldingTraces = seedHoldingTraces();
+  }
+  return globalThis.__mediahubMockHoldingTraces;
+}

@@ -93,6 +93,10 @@ export default function TaskDetailPage(): ReactElement {
       {task.status === "accepted_in_progress" || task.status === "pending_review" ? (
         <ProgressSection task={task} currentMemberId={currentMemberId} onDone={load} />
       ) : null}
+      {task.currentHolderMemberId === currentMemberId &&
+      (task.status === "accepted_in_progress" || task.status === "pending_review") ? (
+        <HandoffEntrySection taskId={task.id} />
+      ) : null}
       <BigButton variant="secondary" onClick={() => router.push("/tasks")}>
         返回任务列表
       </BigButton>
@@ -457,6 +461,27 @@ function SpinnerGlyph(): ReactElement {
         animation: "mediahub-spin 0.7s linear infinite",
       }}
     />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 接力交接入口（T17 扩展，非重实现）——当前持有人可"交给XX接着做"，跳转到独立交接页
+// （apps/mobile-portal/src/app/(main)/tasks/[id]/handoff/page.tsx），
+// 复用本页已具备的持有人判定逻辑，不在详情页内嵌交接表单（渐进式披露：交接是独立任务动作，
+// 走独立页面而非在任务详情页堆叠更多表单，保持本页信息密度）。
+// ---------------------------------------------------------------------------
+
+function HandoffEntrySection({ taskId }: { taskId: string }): ReactElement {
+  const router = useRouter();
+  return (
+    <Card>
+      <p style={{ margin: `0 0 ${spacing.md}px`, fontSize: typography.size.sm, color: colors.muted }}>
+        要转交给别人接着做吗？
+      </p>
+      <BigButton variant="secondary" onClick={() => router.push(`/tasks/${taskId}/handoff`)}>
+        交给别人接着做
+      </BigButton>
+    </Card>
   );
 }
 
