@@ -49,6 +49,7 @@ import { EquipmentService } from "../equipment/equipment.service";
 import { Project } from "../project/entities/project.entity";
 import { BorrowRecord } from "../equipment/entities/borrow-record.entity";
 import { Equipment } from "../equipment/entities/equipment.entity";
+import { QUERY_EQUIPMENT_TOOLS_MOCK_RULES } from "./orchestrator/actions/query-equipment-tools.mock-rules";
 
 @Module({
   imports: [
@@ -112,6 +113,16 @@ export class BotModule implements OnModuleInit {
     private readonly timetableSubmissionRepo: Repository<TimetableSubmission>,
     @InjectRepository(TaskAssignment)
     private readonly taskAssignmentRepo: Repository<TaskAssignment>,
+    // T31 工具集 C 依赖面——三个 §3 REST 服务层 + `query_data`/
+    // `return_equipment` 消歧所需的只读仓储（`TimetableModule`/
+    // `DashboardModule`/`EquipmentModule` 均已 export 对应 Service，
+    // 与上方 `imports` 数组一一对应，不反向查询容器）。
+    private readonly timetableService: TimetableService,
+    private readonly dashboardService: DashboardService,
+    private readonly equipmentService: EquipmentService,
+    @InjectRepository(Project) private readonly projectRepo: Repository<Project>,
+    @InjectRepository(BorrowRecord) private readonly borrowRecordRepo: Repository<BorrowRecord>,
+    @InjectRepository(Equipment) private readonly equipmentRepo: Repository<Equipment>,
   ) {}
 
   /**
@@ -148,10 +159,24 @@ export class BotModule implements OnModuleInit {
       taskAssignmentRepo: this.taskAssignmentRepo,
     });
 
+    // T31 工具集 C（查询与设备）注册——与 `registerTaskTools()` 同一约定，
+    // deps 显式清单，不反向查询容器（《任务卡》T31 goal）。
+    registerQueryEquipmentTools(this.orchestrator.registry, {
+      timetableService: this.timetableService,
+      dashboardService: this.dashboardService,
+      equipmentService: this.equipmentService,
+      projectRepo: this.projectRepo,
+      borrowRecordRepo: this.borrowRecordRepo,
+      equipmentRepo: this.equipmentRepo,
+    });
+
     // Mock 阶段固定规则注册（《接口设计》§4.0 第5点，仅当 LLM_PROVIDER=mock
     // 生效时才会被 `MockProvider.chat()` 消费；新工具域在此追加自己的规则
     // 数组，不修改本行）：
     for (const rule of TASK_TOOLS_MOCK_RULES) {
+      this.mockProvider.registerRule(rule);
+    }
+    for (const rule of QUERY_EQUIPMENT_TOOLS_MOCK_RULES) {
       this.mockProvider.registerRule(rule);
     }
   }
