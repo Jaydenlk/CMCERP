@@ -68,12 +68,58 @@ interface TestHarness {
   dailyDigestService: DailyDigestService;
   quietHoursService: QuietHoursService;
   feishuAdapter: FakeFeishuAdapter;
+  dingtalkAdapter: FakeDingtalkAdapter;
+  wecomAdapter: FakeWecomAdapter;
   smsAdapter: FakeSmsAdapter;
   emailChannel: FakeEmailChannel;
 }
 
 /** 记录每次调用入参，供测试断言"短信失败时邮件渠道被调用且入参一致"等场景。 */
 class FakeFeishuAdapter implements ImChannelAdapter {
+  calls: Array<{ imUserId?: string; text: string }> = [];
+  nextResult: { success: boolean; errorCode?: string } = { success: true };
+
+  async sendMessage(target: { imUserId?: string }, payload: { text: string }) {
+    this.calls.push({ imUserId: target.imUserId, text: payload.text });
+    return { success: this.nextResult.success, errorCode: this.nextResult.errorCode };
+  }
+  async sendCard() {
+    return { success: true };
+  }
+  onEvent() {
+    /* 本测试不涉及事件接收 */
+  }
+  verifySignature() {
+    return true;
+  }
+}
+
+/**
+ * `dingtalk`/`wecom` 两个 fake 适配器（T37 落地后接线返修新增，同
+ * `FakeFeishuAdapter` 结构）：用于证明 `IM_CHANNEL_REGISTRY` 真正解析到
+ * `DingtalkAdapter`/`WecomAdapter` 并调用其 `sendMessage`，而不是恒返回
+ * `undefined` 静默跳过（见 `AUDIT-wave9-regression.md` 问题1）。
+ */
+class FakeDingtalkAdapter implements ImChannelAdapter {
+  calls: Array<{ imUserId?: string; text: string }> = [];
+  nextResult: { success: boolean; errorCode?: string } = { success: true };
+
+  async sendMessage(target: { imUserId?: string }, payload: { text: string }) {
+    this.calls.push({ imUserId: target.imUserId, text: payload.text });
+    return { success: this.nextResult.success, errorCode: this.nextResult.errorCode };
+  }
+  async sendCard() {
+    return { success: true };
+  }
+  onEvent() {
+    /* 本测试不涉及事件接收 */
+  }
+  verifySignature() {
+    return true;
+  }
+}
+
+class FakeWecomAdapter implements ImChannelAdapter {
   calls: Array<{ imUserId?: string; text: string }> = [];
   nextResult: { success: boolean; errorCode?: string } = { success: true };
 
@@ -116,6 +162,8 @@ async function buildTestHarness(): Promise<TestHarness> {
   const db = new FakeNotificationDb();
   const redis = new RedisMock();
   const feishuAdapter = new FakeFeishuAdapter();
+  const dingtalkAdapter = new FakeDingtalkAdapter();
+  const wecomAdapter = new FakeWecomAdapter();
   const smsAdapter = new FakeSmsAdapter();
   const emailChannel = new FakeEmailChannel();
 
@@ -137,7 +185,10 @@ async function buildTestHarness(): Promise<TestHarness> {
       TokenBlacklistService,
       { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
       { provide: REDIS_CLIENT, useValue: redis },
-      { provide: IM_CHANNEL_REGISTRY, useValue: { feishu: feishuAdapter } },
+      {
+        provide: IM_CHANNEL_REGISTRY,
+        useValue: { feishu: feishuAdapter, dingtalk: dingtalkAdapter, wecom: wecomAdapter },
+      },
       { provide: SMS_ADAPTER, useValue: smsAdapter },
       { provide: EMAIL_NOTIFICATION_CHANNEL, useValue: emailChannel },
       { provide: getRepositoryToken(NotificationRule), useValue: makeFakeRepo(db.notificationRules) },
@@ -165,6 +216,8 @@ async function buildTestHarness(): Promise<TestHarness> {
     dailyDigestService: moduleRef.get(DailyDigestService),
     quietHoursService: moduleRef.get(QuietHoursService),
     feishuAdapter,
+    dingtalkAdapter,
+    wecomAdapter,
     smsAdapter,
     emailChannel,
   };
@@ -916,6 +969,111 @@ describe("notification module", () => {
       expect(outcomes[0]?.records).toHaveLength(1);
       expect(outcomes[0]?.records[0]?.status).toBe("failed");
       expect(outcomes[0]?.records[0]?.failureReason).toBeTruthy();
+      await app.close();
+    });
+  });
+
+  // WIRE-IM 接线返修（AUDIT-wave9-regression.md 问题1）：证明
+  // `IM_CHANNEL_REGISTRY` 真正解析到 T37 交付的 `DingtalkAdapter`/
+  // `WecomAdapter` 并调用其发送路径，而非恒 `undefined` 静默跳过。
+  // 写法对齐既有 feishu 场景（`recipientRoleScope 解析` 用例中
+  // `feishuAdapter.calls` 断言），下同一模式验证 dingtalk/wecom。
+  describe("[core] dingtalk/wecom 渠道接线（T37 适配器注册后的正例）", () => {
+    it("成员绑定 dingtalk 渠道时，notify() 真实解析到 DingtalkAdapter 并调用其 sendMessage", async () => {
+      const { app, db, notificationService, dingtalkAdapter, feishuAdapter, wecomAdapter } =
+        await buildTestHarness();
+      const recipient = makeMember();
+      db.members.push(recipient);
+      db.imAccountBindings.push(makeImBinding({ memberId: recipient.id, imChannel: "dingtalk" }));
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "handoff", channelsInOrder: ["dingtalk", "in_app"] }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "handoff",
+        content: "接力交接（钉钉）",
+        recipientMemberIdsOverride: [recipient.id],
+        // 与免打扰无关，显式注入窗口外时刻（T34 返修同款写法）。
+        now: new Date("2026-07-06T12:00:00"),
+      });
+
+      expect(outcomes[0]?.records).toHaveLength(1);
+      expect(outcomes[0]?.records[0]?.channel).toBe("dingtalk");
+      expect(outcomes[0]?.records[0]?.status).toBe("sent");
+      expect(dingtalkAdapter.calls).toHaveLength(1);
+      expect(dingtalkAdapter.calls[0]?.imUserId).toBe(
+        db.imAccountBindings.find((b) => b.memberId === recipient.id)?.imUserId,
+      );
+      expect(dingtalkAdapter.calls[0]?.text).toBe("接力交接（钉钉）");
+      // feishu/wecom 未被误触发，证明是精确路由到 dingtalk，不是广播式全渠道调用。
+      expect(feishuAdapter.calls).toHaveLength(0);
+      expect(wecomAdapter.calls).toHaveLength(0);
+      await app.close();
+    });
+
+    it("成员绑定 wecom 渠道时，notify() 真实解析到 WecomAdapter 并调用其 sendMessage", async () => {
+      const { app, db, notificationService, wecomAdapter, feishuAdapter, dingtalkAdapter } =
+        await buildTestHarness();
+      const recipient = makeMember();
+      db.members.push(recipient);
+      db.imAccountBindings.push(makeImBinding({ memberId: recipient.id, imChannel: "wecom" }));
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "handoff", channelsInOrder: ["wecom", "in_app"] }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "handoff",
+        content: "接力交接（企微）",
+        recipientMemberIdsOverride: [recipient.id],
+        now: new Date("2026-07-06T12:00:00"),
+      });
+
+      expect(outcomes[0]?.records).toHaveLength(1);
+      expect(outcomes[0]?.records[0]?.channel).toBe("wecom");
+      expect(outcomes[0]?.records[0]?.status).toBe("sent");
+      expect(wecomAdapter.calls).toHaveLength(1);
+      expect(wecomAdapter.calls[0]?.imUserId).toBe(
+        db.imAccountBindings.find((b) => b.memberId === recipient.id)?.imUserId,
+      );
+      expect(wecomAdapter.calls[0]?.text).toBe("接力交接（企微）");
+      expect(feishuAdapter.calls).toHaveLength(0);
+      expect(dingtalkAdapter.calls).toHaveLength(0);
+      await app.close();
+    });
+
+    it("dingtalk 适配器返回 MISSING_CREDENTIALS 失败时，按该渠道 failed 记录留痕处理，而非注册表层面静默跳过", async () => {
+      const { app, db, notificationService, dingtalkAdapter } = await buildTestHarness();
+      // 模拟适配器侧 fail-closed（真实 DingtalkAdapter 在
+      // DINGTALK_APP_KEY/DINGTALK_APP_SECRET 缺失时返回同款
+      // { success: false, errorCode: "MISSING_CREDENTIALS" }，见
+      // dingtalk.adapter.ts sendRaw()）。
+      dingtalkAdapter.nextResult = { success: false, errorCode: "MISSING_CREDENTIALS" };
+      const recipient = makeMember();
+      db.members.push(recipient);
+      db.imAccountBindings.push(makeImBinding({ memberId: recipient.id, imChannel: "dingtalk" }));
+      db.notificationRules.push(
+        makeRule({ triggerEvent: "handoff", channelsInOrder: ["dingtalk", "in_app"] }),
+      );
+
+      const outcomes = await notificationService.notify({
+        triggerEvent: "handoff",
+        content: "接力交接（钉钉缺凭证）",
+        recipientMemberIdsOverride: [recipient.id],
+        now: new Date("2026-07-06T12:00:00"),
+      });
+
+      // 适配器真的被调用过一次（证明 resolveChannelTarget 解析到了真实
+      // DingtalkAdapter，不是注册表层面 undefined 恒不可达静默跳过）；
+      // dispatchToRecipient 对已解析渠道的发送失败按该渠道单条 failed
+      // 记录留痕处理（同 feishu 场景既有行为，channelsInOrder 后续候选
+      // "in_app" 不会被二次尝试——渠道解析成功后即终止本轮派发，除
+      // sms→email 显式降级为特例，见 notification.service.ts
+      // dispatchToRecipient() 头部注释）。
+      expect(dingtalkAdapter.calls).toHaveLength(1);
+      expect(outcomes[0]?.records).toHaveLength(1);
+      const dingtalkRecord = outcomes[0]?.records.find((r) => r.channel === "dingtalk");
+      expect(dingtalkRecord?.status).toBe("failed");
+      expect(dingtalkRecord?.failureReason).toBe("MISSING_CREDENTIALS");
       await app.close();
     });
   });

@@ -9,9 +9,11 @@
 // `notification.service.ts`/`rules-engine/`/`escalation/` 等）import 具体
 // 渠道 SDK 类型或跨渠道实现类——它们全部只经由本文件导出的
 // `ImChannelRegistry`（值类型为 `ImChannelAdapter` 接口）取用适配器实例，
-// 对渠道差异完全无感知。`dingtalk`/`wecom` 两键在 T37 落地前恒为
-// `undefined`（对应 im-gateway 侧尚未提供适配器），路由逻辑按"该渠道当前
-// 不可用"处理，自动跳到 `channelsInOrder` 的下一个候选，不报错。
+// 对渠道差异完全无感知。`feishu`/`dingtalk`/`wecom` 三键均已在
+// `notification.module.ts` 接线绑定各自真实适配器（T08/T37）；某渠道运行期
+// 缺凭证时由该适配器自身 fail-closed 返回失败结果（如
+// `MISSING_CREDENTIALS`），不是本注册表层面"键不存在"，路由逻辑对此按
+// "该次发送失败"处理，自动跳到 `channelsInOrder` 的下一个候选，不报错。
 import type {
   ImChannelAdapter,
   ImChannelName,
