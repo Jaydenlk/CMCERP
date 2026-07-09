@@ -5,16 +5,30 @@ import type {
   ChatOptions,
   ChatResult,
   LlmProvider,
+  ToolCall,
 } from "../llm.provider.interface";
 
 /**
+ * 规则命中时的结构化结果——支持产出 `toolCalls`（T29 起，验证"工具选择
+ * 逻辑"决策测试场景需要 mock 阶段就能产出 `tool_calls`，不能只回文本，见
+ * 《接口设计》§4.0 第5点："Mock 阶段用 mock.provider.ts 固定规则先行验证
+ * 工具选择逻辑"——"工具选择"必然意味着产出 `tool_calls`，否则无从验证选没选对）。
+ */
+export interface MockRuleResult {
+  content: string;
+  toolCalls?: ToolCall[];
+}
+
+/**
  * 固定规则：根据完整消息历史与本次调用选项判断是否命中；
- * 命中返回固定文本，不命中返回 `undefined` 交给下一条规则或兜底响应。
+ * 命中返回固定文本（向后兼容 T07 既有规则）或结构化 `MockRuleResult`
+ * （T29 起，需要同时产出 `toolCalls` 时使用），不命中返回 `undefined`
+ * 交给下一条规则或兜底响应。
  */
 export type MockRule = (
   messages: ChatMessage[],
   options?: ChatOptions,
-) => string | undefined;
+) => string | MockRuleResult | undefined;
 
 const FALLBACK_MODEL = "mock";
 const FALLBACK_CONTENT = "[mock] 未命中任何已注册规则，返回通用兜底响应";
@@ -46,24 +60,26 @@ export class MockProvider implements LlmProvider {
     messages: ChatMessage[],
     options?: ChatOptions,
   ): Promise<ChatResult> {
+    const resolved = this.resolveResult(messages, options);
     return createChatResult({
-      content: this.resolveContent(messages, options),
+      content: resolved.content,
       model: options?.model ?? FALLBACK_MODEL,
       provider: "mock",
+      ...(resolved.toolCalls ? { toolCalls: resolved.toolCalls } : {}),
     });
   }
 
   /** 按注册顺序寻找第一条命中的规则；全部不命中则返回通用兜底文本 */
-  private resolveContent(
+  private resolveResult(
     messages: ChatMessage[],
     options?: ChatOptions,
-  ): string {
+  ): MockRuleResult {
     for (const rule of this.rules) {
       const matched = rule(messages, options);
       if (matched !== undefined) {
-        return matched;
+        return typeof matched === "string" ? { content: matched } : matched;
       }
     }
-    return FALLBACK_CONTENT;
+    return { content: FALLBACK_CONTENT };
   }
 }
