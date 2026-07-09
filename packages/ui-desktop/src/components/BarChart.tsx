@@ -13,6 +13,13 @@
 //   排列在类目数较多时仍可读，优于饼图。
 // - `gridline-subtle`：零基线用低对比度灰。
 // - `empty-data-state`：无数据时渲染有意义空态，不留空坐标轴。
+//
+// simplify 审查（reuse 角度）：空态占位块与无障碍数据表兜底两段结构与
+// `LineChart.tsx`（T22）几乎逐字重复，已提炼至同目录 `ChartPrimitives.tsx`
+// 共享（`ChartEmptyState`/`AccessibleDataTable`），本文件只保留条形图特有的
+// SVG 几何计算。
+import { AccessibleDataTable, ChartEmptyState } from "./ChartPrimitives.js";
+
 export interface BarChartItem {
   label: string;
   value: number;
@@ -46,20 +53,7 @@ export function BarChart({
   barHeight = 28,
 }: BarChartProps): React.ReactElement {
   if (items.length === 0) {
-    return (
-      <div
-        style={{
-          border: "1px dashed var(--color-border, #E2E8F0)",
-          borderRadius: "var(--radius-lg, 10px)",
-          padding: "48px 24px",
-          textAlign: "center",
-          color: "var(--color-muted-foreground, #64748B)",
-          background: "var(--color-card, #FFFFFF)",
-        }}
-      >
-        {emptyMessage}
-      </div>
-    );
+    return <ChartEmptyState message={emptyMessage} />;
   }
 
   const labelWidth = 120;
@@ -130,35 +124,11 @@ export function BarChart({
         })}
       </svg>
 
-      <table
-        style={{
-          position: "absolute",
-          width: 1,
-          height: 1,
-          padding: 0,
-          margin: -1,
-          overflow: "hidden",
-          clip: "rect(0,0,0,0)",
-          whiteSpace: "nowrap",
-          border: 0,
-        }}
-      >
-        <caption>{title}</caption>
-        <thead>
-          <tr>
-            <th>类目</th>
-            <th>数值{unit ? `（${unit}）` : ""}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {items.map((item, i) => (
-            <tr key={i}>
-              <td>{item.label}</td>
-              <td>{item.value}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <AccessibleDataTable
+        caption={title}
+        columnHeaders={["类目", `数值${unit ? `（${unit}）` : ""}`]}
+        rows={items.map((item) => [item.label, item.value])}
+      />
     </div>
   );
 }

@@ -173,9 +173,9 @@ export function publishKnowledgeItem(caller: KnowledgeCaller, id: string): MockK
   if (!dhPlus && !(isST && !item.isImportant)) {
     throw new MockKnowledgeError(403, "FORBIDDEN_ROLE", "这个操作需要更高权限，找部长或管理员处理一下");
   }
-  if (item.isImportant && item.publishStatus !== "pending_review" && item.publishStatus !== "published") {
-    throw new MockKnowledgeError(422, "BUSINESS_RULE_REJECTED", "这是重要文档，需要先送审");
-  }
+  // publishStatus 只有 draft/pending_review/published 三态，"非 pending_review
+  // 且非 published"与"draft"等价，一个判断即可覆盖，不重复写两条（simplify
+  // 审查发现：原两条 if 后者被前者逻辑吸收，属死代码）。
   if (item.isImportant && item.publishStatus === "draft") {
     throw new MockKnowledgeError(422, "BUSINESS_RULE_REJECTED", "这是重要文档，需要先送审");
   }

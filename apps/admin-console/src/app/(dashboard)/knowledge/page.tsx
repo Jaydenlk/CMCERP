@@ -55,6 +55,7 @@ function formatDate(iso: string): string {
 export default function KnowledgeListPage(): React.ReactElement {
   const router = useRouter();
   const [keyword, setKeyword] = useState("");
+  const [debouncedKeyword, setDebouncedKeyword] = useState("");
   const [itemType, setItemType] = useState<MockKnowledgeItemType | "">("");
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<MockKnowledgeItem[]>([]);
@@ -62,10 +63,19 @@ export default function KnowledgeListPage(): React.ReactElement {
   const [loading, setLoading] = useState(true);
   const pageSize = 20;
 
+  // 全文搜索防抖（simplify 效率审查发现：未防抖时每敲一个字符都会触发一次
+  // 请求）——300ms 静默期后才把输入同步进请求依赖，输入框本身不受影响
+  // （`keyword` 立即更新用于受控 input 显示，`debouncedKeyword` 延迟更新
+  // 用于触发请求）。
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedKeyword(keyword), 300);
+    return () => clearTimeout(timer);
+  }, [keyword]);
+
   useEffect(() => {
     setLoading(true);
     const params = new URLSearchParams();
-    if (keyword) params.set("keyword", keyword);
+    if (debouncedKeyword) params.set("keyword", debouncedKeyword);
     if (itemType) params.set("itemType", itemType);
     params.set("page", String(page));
     params.set("pageSize", String(pageSize));
@@ -76,7 +86,7 @@ export default function KnowledgeListPage(): React.ReactElement {
         setTotal(body.meta?.total ?? 0);
       })
       .finally(() => setLoading(false));
-  }, [keyword, itemType, page]);
+  }, [debouncedKeyword, itemType, page]);
 
   const columns: TableColumn<MockKnowledgeItem>[] = useMemo(
     () => [
