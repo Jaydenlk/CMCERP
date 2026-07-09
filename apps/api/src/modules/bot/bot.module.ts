@@ -36,6 +36,7 @@ import {
   registerTaskTools,
   makeTaskTypeCodeResolver,
   registerTimetableHandoffTools,
+  registerQueryEquipmentTools,
 } from "./orchestrator/actions";
 import { TASK_TOOLS_MOCK_RULES } from "./orchestrator/actions/task-tools.mock-rules";
 import { buildConfirmationCard } from "./orchestrator/bot-reply-card";
@@ -46,6 +47,17 @@ import { HandoffModule } from "../handoff/handoff.module";
 import { HandoffService } from "../handoff/handoff.service";
 import { NOOP_TIMETABLE_OCR_PARSER } from "./orchestrator/actions/noop-timetable-ocr-parser";
 import { TIMETABLE_HANDOFF_TOOLS_MOCK_RULES } from "./orchestrator/actions/timetable-handoff-tools.mock-rules";
+// T31 工具集 C（查询与设备）依赖面——`query_data`/`request_equipment_borrow`/
+// `return_equipment` 分别复用 §3 已落地的 REST 服务层（不新开权限口子，
+// 见《任务卡》T31 禁止触碰清单第一条）：
+import { DashboardModule } from "../dashboard/dashboard.module";
+import { DashboardService } from "../dashboard/dashboard.service";
+import { EquipmentModule } from "../equipment/equipment.module";
+import { EquipmentService } from "../equipment/equipment.service";
+import { Project } from "../project/entities/project.entity";
+import { BorrowRecord } from "../equipment/entities/borrow-record.entity";
+import { Equipment } from "../equipment/entities/equipment.entity";
+import { QUERY_EQUIPMENT_TOOLS_MOCK_RULES } from "./orchestrator/actions/query-equipment-tools.mock-rules";
 
 @Module({
   imports: [
@@ -72,6 +84,14 @@ import { TIMETABLE_HANDOFF_TOOLS_MOCK_RULES } from "./orchestrator/actions/timet
       // （见 `generate-handoff-packet.action.ts`），不重复声明
       // `TimetableModule`/`HandoffModule` 各自 `forFeature()` 已覆盖的表。
       TaskChecklistItem,
+      // T31 工具集 C 依赖面——`query_data`（project_progress 模糊项目名
+      // 匹配需直读 `Project` 表）+ `return_equipment`（按调用者名下在借
+      // 记录消歧需直读 `BorrowRecord`/`Equipment` 表），其余读写均经下方
+      // `EquipmentService`/`DashboardService`/`TimetableService` 完成
+      // （不重复声明这三个 Module 各自 `forFeature()` 已覆盖的表）。
+      Project,
+      BorrowRecord,
+      Equipment,
     ]),
     LlmModule,
     ImGatewayModule,
@@ -88,6 +108,13 @@ import { TIMETABLE_HANDOFF_TOOLS_MOCK_RULES } from "./orchestrator/actions/timet
     // （《接口设计》§4.0 第3点不变量，同 T29 TaskModule 先例）。
     TimetableModule,
     HandoffModule,
+    // T31 工具集 C 依赖面——三个模块各自 export 对应 Service，`query_data`/
+    // `request_equipment_borrow`/`return_equipment` 复用这些已落地的 §3
+    // REST 服务层（《任务卡》T31 禁止触碰清单第一条："不允许 Bot 侧另开
+    // 权限口子"）。`TimetableModule` 已在上方由 T30 引入，Nest 按引用去重，
+    // 此处不重复声明。
+    DashboardModule,
+    EquipmentModule,
   ],
   providers: [OrchestratorService],
   exports: [OrchestratorService],
@@ -112,6 +139,16 @@ export class BotModule implements OnModuleInit {
     private readonly handoffService: HandoffService,
     @InjectRepository(TaskChecklistItem)
     private readonly taskChecklistItemRepo: Repository<TaskChecklistItem>,
+    // T31 工具集 C 依赖面——三个 §3 REST 服务层 + `query_data`/
+    // `return_equipment` 消歧所需的只读仓储（`TimetableModule`/
+    // `DashboardModule`/`EquipmentModule` 均已 export 对应 Service，
+    // 与上方 `imports` 数组一一对应，不反向查询容器）。`timetableService`
+    // 已由 T30 声明为构造参数，T31 复用同一实例，不重复注入。
+    private readonly dashboardService: DashboardService,
+    private readonly equipmentService: EquipmentService,
+    @InjectRepository(Project) private readonly projectRepo: Repository<Project>,
+    @InjectRepository(BorrowRecord) private readonly borrowRecordRepo: Repository<BorrowRecord>,
+    @InjectRepository(Equipment) private readonly equipmentRepo: Repository<Equipment>,
   ) {}
 
   /**
@@ -178,6 +215,17 @@ export class BotModule implements OnModuleInit {
       taskChecklistItemRepo: this.taskChecklistItemRepo,
     });
 
+    // T31 工具集 C（查询与设备）注册——与 `registerTaskTools()` 同一约定，
+    // deps 显式清单，不反向查询容器（《任务卡》T31 goal）。
+    registerQueryEquipmentTools(this.orchestrator.registry, {
+      timetableService: this.timetableService,
+      dashboardService: this.dashboardService,
+      equipmentService: this.equipmentService,
+      projectRepo: this.projectRepo,
+      borrowRecordRepo: this.borrowRecordRepo,
+      equipmentRepo: this.equipmentRepo,
+    });
+
     // Mock 阶段固定规则注册（《接口设计》§4.0 第5点，仅当 LLM_PROVIDER=mock
     // 生效时才会被 `MockProvider.chat()` 消费；新工具域在此追加自己的规则
     // 数组，不修改本行）：
@@ -186,6 +234,10 @@ export class BotModule implements OnModuleInit {
     }
     // T30 工具集 B——追加一行，不改动上方 T29 注册循环。
     for (const rule of TIMETABLE_HANDOFF_TOOLS_MOCK_RULES) {
+      this.mockProvider.registerRule(rule);
+    }
+    // T31 工具集 C——追加一行，不改动上方注册循环。
+    for (const rule of QUERY_EQUIPMENT_TOOLS_MOCK_RULES) {
       this.mockProvider.registerRule(rule);
     }
   }
