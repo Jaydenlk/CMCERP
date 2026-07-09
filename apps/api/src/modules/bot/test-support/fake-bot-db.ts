@@ -32,13 +32,18 @@ export class FakeBotDb {
   actionLogs: BotActionLog[] = [];
 }
 
+/** 与 TypeORM `UpdateResult` 对齐的最小子集——`OrchestratorService.updateIfStatus()` 依赖 `.affected` 判断条件更新是否命中（T28 返修：确认卡片二次交互原子化）。 */
+export interface FakeUpdateResult {
+  affected: number;
+}
+
 export interface FakeRepo<T> {
   find(opts?: { where?: Partial<T>; order?: Record<string, "ASC" | "DESC"> }): Promise<T[]>;
   findOne(opts: { where: Partial<T> }): Promise<T | null>;
   findOneBy(where: Partial<T>): Promise<T | null>;
   create(data: Partial<T>): T;
   save(entity: T): Promise<T>;
-  update(criteria: Partial<T>, patch: Partial<T>): Promise<void>;
+  update(criteria: Partial<T>, patch: Partial<T>): Promise<FakeUpdateResult>;
 }
 
 export function makeFakeRepo<T extends { id: string }>(store: T[]): FakeRepo<T> {
@@ -81,10 +86,18 @@ export function makeFakeRepo<T extends { id: string }>(store: T[]): FakeRepo<T> 
       return entity;
     },
     async update(criteria, patch) {
-      const idx = store.findIndex((row) => matchesPartial(row, criteria));
-      if (idx >= 0) {
-        store[idx] = { ...store[idx], ...patch } as T;
-      }
+      // 真实 TypeORM `Repository.update(criteria, patch)` 的 `criteria`
+      // 是 WHERE 条件（可含多字段，如 `{id, status}` 条件更新），会更新
+      // 所有匹配行；`matchesPartial` 天然支持多字段精确匹配（用于模拟
+      // T28 返修新增的 `updateIfStatus()` 条件更新语义）。
+      let affected = 0;
+      store.forEach((row, idx) => {
+        if (matchesPartial(row, criteria)) {
+          store[idx] = { ...row, ...patch } as T;
+          affected += 1;
+        }
+      });
+      return { affected };
     },
   };
 }

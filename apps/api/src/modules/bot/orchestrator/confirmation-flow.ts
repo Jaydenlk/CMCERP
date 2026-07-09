@@ -44,6 +44,19 @@ export interface BotActionLogPort {
   }): Promise<BotActionLog>;
   findById(id: string): Promise<BotActionLog | null>;
   update(id: string, patch: BotActionLogPatch): Promise<void>;
+  /**
+   * 条件更新（T28 返修：确认卡片二次交互原子化，修复审计 FAIL "并发双击"）：
+   * `WHERE id=:id AND status=:expectedStatus` 的数据库层原子操作，返回
+   * 是否命中（`affected>0`）。`handleConfirmationDecision()` 必须用本方法
+   * 而非"先 findById 读 status 再 update()"的 check-then-act 模式——后者
+   * 在两个并发请求间存在竞态窗口（都读到 pending_confirmation 后都通过
+   * 检查再各自写入，导致 high 风险 action 的 execute() 被调用两次）。
+   */
+  updateIfStatus(
+    id: string,
+    expectedStatus: BotActionLog["status"],
+    patch: BotActionLogPatch,
+  ): Promise<boolean>;
 }
 
 export interface ConfirmationCardPort {
@@ -108,10 +121,21 @@ export interface ConfirmationExecutionOutcome {
  *
  * 拒绝分支（禁止触碰清单第一条判据的核心落地点）：
  * - 找不到对应 `BotActionLog` → 拒绝（伪造/过期的 botActionLogId）。
- * - `status !== 'pending_confirmation'` → 拒绝（重复点击/已处理过，防止
- *   同一张卡片被点两次导致重复执行——这也是本函数天然具备的幂等性，
- *   与 `idempotency.ts` 的请求级幂等互补而非重复）。
+ * - `status !== 'pending_confirmation'` → 拒绝（重复点击/已处理过）。
  * - `action.riskLevel !== 'high'`（理论上不应发生，纵深防御）→ 拒绝。
+ *
+ * 并发双击原子化（T28 返修，修复审计 FAIL"确认卡片二次交互非原子"）：
+ * 原实现是"findById 读 status → 判断 → update()"三步式 check-then-act，
+ * 两个并发请求可能都在对方写入完成前读到 `pending_confirmation` 并都通过
+ * 检查，导致 `action.execute()` 被调用两次。修复方式：用
+ * `logPort.updateIfStatus(id, "pending_confirmation", patch)` 做数据库层
+ * `WHERE id=:id AND status='pending_confirmation'` 的条件更新作为唯一的
+ * "认领"步骤——`confirm` 分支直接把 `status` 原子迁移为 `executed`
+ * （连同 `confirmedAt`）当作认领动作本身，`affected=0`（未认领到，说明
+ * 已被另一个并发请求抢先处理）时直接拒绝、绝不调用 `action.execute()`；
+ * `cancel` 分支同理原子迁移到 `rejected`。`findById()` 仍用于"不存在"/
+ * "非 high 风险"这两类不涉及竞态的前置校验（伪造 id、类型不匹配，任何
+ * 时刻读到的结果都不会因并发而变得"更对"，无需原子化）。
  */
 export async function handleConfirmationDecision(
   logPort: BotActionLogPort,
@@ -128,12 +152,6 @@ export async function handleConfirmationDecision(
         "（未经确认卡片交互的伪造/过期请求，禁止触碰清单第一条判据）",
     );
   }
-  if (log.status !== "pending_confirmation") {
-    throw new Error(
-      `[bot/orchestrator] confirmation 拒绝：botActionLogId=${botActionLogId} ` +
-        `当前状态为 "${log.status}"，非 pending_confirmation，拒绝重复处理`,
-    );
-  }
   if (!action || action.riskLevel !== "high") {
     throw new Error(
       `[bot/orchestrator] confirmation 拒绝：actionType=${log.actionType} 未找到对应` +
@@ -142,18 +160,44 @@ export async function handleConfirmationDecision(
   }
 
   if (decision === "cancel") {
-    await logPort.update(botActionLogId, { status: "rejected" });
+    const claimed = await logPort.updateIfStatus(botActionLogId, "pending_confirmation", {
+      status: "rejected",
+    });
+    if (!claimed) {
+      throw new Error(
+        `[bot/orchestrator] confirmation 拒绝：botActionLogId=${botActionLogId} ` +
+          "并发/重复处理导致认领失败（状态已不是 pending_confirmation），拒绝重复处理",
+      );
+    }
     return { status: "rejected" };
   }
 
-  await logPort.update(botActionLogId, { confirmedAt: now });
-  const result = await action.execute({
-    sessionId: executionContext.sessionId,
-    memberId: executionContext.memberId,
-    args: executionContext.args ?? {},
+  // 认领步骤本身就是原子的状态迁移：只有从 pending_confirmation 成功迁移
+  // 到 executed 的那一个并发请求才能继续往下调用 action.execute()；
+  // 迁移失败（affected=0）说明竞态中输给了另一个并发请求，直接拒绝。
+  const claimed = await logPort.updateIfStatus(botActionLogId, "pending_confirmation", {
+    status: "executed",
+    confirmedAt: now,
   });
-  await logPort.update(botActionLogId, { status: "executed" });
-  return { status: "executed", result };
+  if (!claimed) {
+    throw new Error(
+      `[bot/orchestrator] confirmation 拒绝：botActionLogId=${botActionLogId} ` +
+        "并发/重复处理导致认领失败（状态已不是 pending_confirmation），拒绝重复处理",
+    );
+  }
+
+  try {
+    const result = await action.execute({
+      sessionId: executionContext.sessionId,
+      memberId: executionContext.memberId,
+      args: executionContext.args ?? {},
+    });
+    return { status: "executed", result };
+  } catch (error) {
+    // execute() 抛错：状态已认领为 executed（避免了重复执行），但真实执行
+    // 失败，留痕由调用方/T29-T32 具体工具的错误处理决定，本函数不静默吞错。
+    throw error;
+  }
 }
 
 /**

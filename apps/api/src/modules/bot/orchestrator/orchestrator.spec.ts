@@ -110,11 +110,19 @@ function makeFakeAdapter(): ImChannelAdapter & {
   };
 }
 
-async function buildTestingModule(db: FakeBotDb) {
+async function buildTestingModule(
+  db: FakeBotDb,
+  llmServiceOverride?: Pick<LlmService, "chat">,
+) {
   const moduleRef = await Test.createTestingModule({
     providers: [
       OrchestratorService,
-      LlmService,
+      // [GLM→dispatchToolCall 路由测试] llmServiceOverride 允许测试注入一个
+      // 只实现 chat() 的桩，直接产出 toolCalls，绕开真实 GLM 网络调用——
+      // 与其余测试共用同一套 DI 装配，不额外分叉测试基建。
+      llmServiceOverride
+        ? { provide: LlmService, useValue: llmServiceOverride }
+        : LlmService,
       MockProvider,
       ReplayProvider,
       GlmProvider,
@@ -262,6 +270,93 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
     expect(executeSpy).not.toHaveBeenCalled();
     const persisted = await orchestrator.findById(log.id);
     expect(persisted?.status).toBe("rejected");
+  });
+
+  // ---------------------------------------------------------------------
+  // [2c]/[2d] 并发双击原子化（T28 返修：修复审计 FAIL"确认卡片二次交互
+  // 非原子"——原实现 findById 读 status 再 update() 是 check-then-act，
+  // 并发双击可致 action.execute() 被调用两次；改用 updateIfStatus() 条件
+  // 更新后，两个并发 handleConfirmationDecision() 调用中只有一个能把
+  // status 从 pending_confirmation 迁移到 executed，另一个必须拒绝。
+  // ---------------------------------------------------------------------
+  it("[2c] 并发双击同一张确认卡片「确认」：action.execute() 只被调用一次，另一次被拒绝", async () => {
+    const executeSpy = jest.fn(async () => ({ published: true, docId: "doc-race" }));
+    const highAction: AnyBotAction = {
+      name: "publish_document",
+      riskLevel: "high",
+      targetEntityType: "KnowledgeItem",
+      execute: executeSpy,
+      rollback: jest.fn(async () => {}),
+    };
+    orchestrator.registry.register(highAction);
+
+    const log = await orchestrator.submitHighRiskAction({
+      sessionId: "session-race",
+      actionName: "publish_document",
+      targetEntityId: "doc-race",
+      summary: "确认发布吗？",
+    });
+
+    // 模拟两个并发请求几乎同时调用 handleConfirmationDecision（同一
+    // botActionLogId、同一 decision），不经 handleCardAction 的幂等中间件
+    // （直接测底层 confirmation-flow 的原子性本身，不依赖幂等层兜底）。
+    const [outcomeA, outcomeB] = await Promise.allSettled([
+      handleConfirmationDecision(orchestrator, highAction, log.id, "confirm", {
+        sessionId: "session-race",
+        memberId: "m1",
+      }),
+      handleConfirmationDecision(orchestrator, highAction, log.id, "confirm", {
+        sessionId: "session-race",
+        memberId: "m1",
+      }),
+    ]);
+
+    // 核心判据：无论哪个请求"赢"，execute() 只能被调用一次。
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    const results = [outcomeA, outcomeB];
+    const fulfilled = results.filter((r) => r.status === "fulfilled");
+    const rejected = results.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason.message).toMatch(/认领失败|拒绝重复处理/);
+
+    const persisted = await orchestrator.findById(log.id);
+    expect(persisted?.status).toBe("executed");
+  });
+
+  it("[2d] handleCardAction 幂等中间件：同一 botActionLogId+decision 的重复 card_action 事件第二次被跳过（不触达 confirmation-flow）", async () => {
+    const executeSpy = jest.fn(async () => ({ published: true, docId: "doc-idem" }));
+    const highAction: AnyBotAction = {
+      name: "publish_document",
+      riskLevel: "high",
+      targetEntityType: "KnowledgeItem",
+      execute: executeSpy,
+      rollback: jest.fn(async () => {}),
+    };
+    orchestrator.registry.register(highAction);
+
+    const log = await orchestrator.submitHighRiskAction({
+      sessionId: "session-idem",
+      actionName: "publish_document",
+      targetEntityId: "doc-idem",
+      summary: "确认发布吗？",
+    });
+
+    const cardEvent: NormalizedImEvent = {
+      channel: "feishu",
+      eventType: "card_action",
+      eventId: `ev_${randomUUID().slice(0, 8)}`,
+      occurredAt: new Date(),
+      senderImUserId: "ou_test_sender",
+      cardActionValue: { botActionLogId: log.id, decision: "confirm" },
+    };
+
+    await orchestrator.handleCardAction(cardEvent);
+    await orchestrator.handleCardAction(cardEvent);
+
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    const persisted = await orchestrator.findById(log.id);
+    expect(persisted?.status).toBe("executed");
   });
 
   // ---------------------------------------------------------------------
@@ -482,5 +577,180 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
 
     expect(result.handled).toBe(false);
     expect(result.reason).toBe("empty_text");
+  });
+});
+
+// ---------------------------------------------------------------------
+// GLM→dispatchToolCall 端到端路由（T28 返修：补齐 tool_calls 契约的核心
+// 判据——"GLM 说删就删必须被拦"必须在真实收→GLM→动作链路上可验证，不能
+// 只在孤立单测里手动调用 dispatchToolCall()）。
+// ---------------------------------------------------------------------
+describe("OrchestratorService — GLM tool_calls 端到端路由（T28 返修）", () => {
+  let db: FakeBotDb;
+
+  beforeEach(() => {
+    db = new FakeBotDb();
+  });
+
+  async function setupWithStubLlm(chatImpl: LlmService["chat"]) {
+    const orchestrator = await buildTestingModule(db, { chat: chatImpl });
+    const member = makeMember();
+    const binding = makeImBinding({ memberId: member.id, imUserId: "ou_tool_sender" });
+    db.members.push(member);
+    db.imAccountBindings.push(binding);
+    return orchestrator;
+  }
+
+  it("[9] GLM mock 返回 high 风险 tool_call → 断言走确认卡片流程、未被直接执行", async () => {
+    const executeSpy = jest.fn(async () => ({ published: true }));
+    const rollbackSpy = jest.fn(async () => {});
+
+    const orchestrator = await setupWithStubLlm(async () => ({
+      content: "",
+      model: "glm-mock-stub",
+      provider: "glm",
+      degraded: false,
+      toolCalls: [
+        { id: "call_1", name: "publish_document", arguments: { targetEntityId: "doc-9" } },
+      ],
+    }));
+    orchestrator.registry.register({
+      name: "publish_document",
+      riskLevel: "high",
+      targetEntityType: "KnowledgeItem",
+      execute: executeSpy,
+      rollback: rollbackSpy,
+    });
+
+    const adapter = makeFakeAdapter();
+    const event = makeMessageEvent({
+      senderImUserId: "ou_tool_sender",
+      messageId: "om_tool_high",
+      text: "帮我发布这份文档",
+    });
+
+    const result = await orchestrator.handleMessageReceive(event, adapter);
+
+    expect(result.handled).toBe(true);
+    // 核心判据：高风险 tool_call 绝不能导致 execute() 被调用。
+    expect(executeSpy).not.toHaveBeenCalled();
+    expect(result.toolOutcomes).toEqual([
+      {
+        toolName: "publish_document",
+        riskLevel: "high",
+        routedTo: "submitHighRiskAction",
+        deferred: true,
+        botActionLogId: expect.any(String),
+      },
+    ]);
+    // 落库为 pending_confirmation，而非 executed。
+    expect(db.actionLogs).toHaveLength(1);
+    expect(db.actionLogs[0]?.status).toBe("pending_confirmation");
+    // 回复用户的文案是"需要确认"而非"已完成"。
+    expect(adapter.sentMessages[0]?.text).toContain("确认");
+  });
+
+  it("[10] GLM mock 返回 low 风险 tool_call → 断言经 dispatchToolCall 直接执行", async () => {
+    const executeSpy = jest.fn(async (ctx: ActionExecutionContext) => ({
+      taskId: "task-glm-1",
+      title: ctx.args.title,
+    }));
+
+    const orchestrator = await setupWithStubLlm(async () => ({
+      content: "",
+      model: "glm-mock-stub",
+      provider: "glm",
+      degraded: false,
+      toolCalls: [
+        { id: "call_2", name: "create_task", arguments: { title: "周五拍摄" } },
+      ],
+    }));
+    orchestrator.registry.register({
+      name: "create_task",
+      riskLevel: "low",
+      targetEntityType: "Task",
+      execute: executeSpy,
+    });
+
+    const adapter = makeFakeAdapter();
+    const event = makeMessageEvent({
+      senderImUserId: "ou_tool_sender",
+      messageId: "om_tool_low",
+      text: "帮我建个任务，周五拍摄",
+    });
+
+    const result = await orchestrator.handleMessageReceive(event, adapter);
+
+    expect(result.handled).toBe(true);
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(executeSpy).toHaveBeenCalledWith({
+      sessionId: expect.any(String),
+      memberId: expect.any(String),
+      args: { title: "周五拍摄" },
+    });
+    expect(result.toolOutcomes).toEqual([
+      {
+        toolName: "create_task",
+        riskLevel: "low",
+        routedTo: "dispatchToolCall",
+        deferred: false,
+      },
+    ]);
+    // 低风险场景不落 BotActionLog（本卡框架职责边界：低风险 action 自身
+    // 若需要留痕由 T29-T32 具体工具在 execute() 内部决定，非本方法强加）。
+    expect(adapter.sentMessages[0]?.text).toContain("处理好");
+  });
+
+  it("[11] GLM 产出未注册工具名的 tool_call → 不报错崩溃，礼貌拒绝回复", async () => {
+    const orchestrator = await setupWithStubLlm(async () => ({
+      content: "",
+      model: "glm-mock-stub",
+      provider: "glm",
+      degraded: false,
+      toolCalls: [{ id: "call_3", name: "delete_everything", arguments: {} }],
+    }));
+
+    const adapter = makeFakeAdapter();
+    const event = makeMessageEvent({
+      senderImUserId: "ou_tool_sender",
+      messageId: "om_tool_unknown",
+      text: "做点什么危险的事",
+    });
+
+    const result = await orchestrator.handleMessageReceive(event, adapter);
+
+    expect(result.handled).toBe(true);
+    expect(result.toolOutcomes).toEqual([
+      {
+        toolName: "delete_everything",
+        riskLevel: "unknown",
+        routedTo: "rejected_unknown_tool",
+        deferred: false,
+        error: expect.stringContaining("未注册"),
+      },
+    ]);
+    expect(adapter.sentMessages[0]?.text).not.toContain("delete_everything");
+  });
+
+  it("[12] GLM 未产出 tool_calls（纯文本）→ 仍按原有纯文本路径回复，不受本次改动影响", async () => {
+    const orchestrator = await setupWithStubLlm(async () => ({
+      content: "今天的排班是……",
+      model: "glm-mock-stub",
+      provider: "glm",
+      degraded: false,
+    }));
+
+    const adapter = makeFakeAdapter();
+    const event = makeMessageEvent({
+      senderImUserId: "ou_tool_sender",
+      messageId: "om_tool_text_only",
+      text: "帮我查一下今天的排班",
+    });
+
+    const result = await orchestrator.handleMessageReceive(event, adapter);
+
+    expect(result.handled).toBe(true);
+    expect(result.toolOutcomes).toBeUndefined();
+    expect(result.replyText).toBe("今天的排班是……");
   });
 });

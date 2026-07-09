@@ -299,6 +299,7 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
     globalThis.fetch = originalFetch;
     delete process.env.GLM_API_KEY;
     delete process.env.GLM_BASE_URL;
+    delete process.env.GLM_ANTHROPIC_BASE_URL;
     delete process.env.GLM_MODEL;
     delete process.env.GLM_ENDPOINT_MODE;
   });
@@ -306,7 +307,7 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
   it("成功场景：打 /v1/messages、头带 x-api-key + anthropic-version，system 单列、messages 数组、max_tokens 必填", async () => {
     process.env.GLM_API_KEY = "test-key";
     process.env.GLM_ENDPOINT_MODE = "anthropic";
-    process.env.GLM_BASE_URL = "https://example.test/api/anthropic"; // 无尾斜杠，验证自动补全
+    process.env.GLM_ANTHROPIC_BASE_URL = "https://example.test/api/anthropic"; // 无尾斜杠，验证自动补全
     process.env.GLM_MODEL = "glm-5.1";
 
     const fetchMock = jest.fn().mockResolvedValue({
@@ -359,6 +360,58 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
     });
     expect(typeof body.max_tokens).toBe("number");
     expect(body.max_tokens as number).toBeGreaterThan(0);
+  });
+
+  it("MT-ext1a 回归：anthropic 模式绝不沿用 GLM_BASE_URL（paas/v4 地址），未设 GLM_ANTHROPIC_BASE_URL 时回退固定 anthropic 端点常量", async () => {
+    process.env.GLM_API_KEY = "test-key";
+    process.env.GLM_ENDPOINT_MODE = "anthropic";
+    // 故意只设 GLM_BASE_URL（典型 .env：openai 模式默认值 paas/v4），不设
+    // GLM_ANTHROPIC_BASE_URL——修复前会错误拼出
+    // "https://example.test/api/paas/v4/v1/messages"（404），修复后必须
+    // 忽略 GLM_BASE_URL、落到 ANTHROPIC_DEFAULT_BASE_URL。
+    process.env.GLM_BASE_URL = "https://example.test/api/paas/v4/";
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          model: "glm-5.2",
+          content: [{ type: "text", text: "ok" }],
+        }),
+      text: () => Promise.resolve(""),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const provider = new GlmProvider();
+    await provider.chat([{ role: "user", content: "hi" }]);
+
+    const call = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(call[0]).toBe("https://open.bigmodel.cn/api/anthropic/v1/messages");
+    expect(call[0]).not.toContain("paas/v4");
+  });
+
+  it("GLM_ANTHROPIC_BASE_URL 显式设置时优先生效（覆盖固定 anthropic 端点常量）", async () => {
+    process.env.GLM_API_KEY = "test-key";
+    process.env.GLM_ENDPOINT_MODE = "anthropic";
+    process.env.GLM_ANTHROPIC_BASE_URL = "https://custom.example/anthropic";
+    process.env.GLM_BASE_URL = "https://example.test/api/paas/v4/";
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          model: "glm-5.2",
+          content: [{ type: "text", text: "ok" }],
+        }),
+      text: () => Promise.resolve(""),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const provider = new GlmProvider();
+    await provider.chat([{ role: "user", content: "hi" }]);
+
+    const call = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(call[0]).toBe("https://custom.example/anthropic/v1/messages");
   });
 
   it("不设置 GLM_ENDPOINT_MODE 时默认走 openai 路径（打 chat/completions，非 v1/messages）", async () => {
@@ -471,6 +524,177 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
       provider.chat([{ role: "user", content: "hi" }]),
     ).rejects.toThrow(/GLM_API_KEY 为空/);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_use，实测确认支持）", () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    delete process.env.GLM_API_KEY;
+    delete process.env.GLM_BASE_URL;
+    delete process.env.GLM_ANTHROPIC_BASE_URL;
+    delete process.env.GLM_MODEL;
+    delete process.env.GLM_ENDPOINT_MODE;
+  });
+
+  const CREATE_TASK_TOOL = {
+    name: "create_task",
+    description: "创建一个任务",
+    parameters: {
+      type: "object",
+      properties: { title: { type: "string" } },
+      required: ["title"],
+    },
+  };
+
+  it("anthropic 模式：options.tools 转译为 Anthropic input_schema 形状随请求体发出", async () => {
+    process.env.GLM_API_KEY = "test-key";
+    process.env.GLM_ENDPOINT_MODE = "anthropic";
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          model: "glm-5.2",
+          content: [
+            {
+              type: "tool_use",
+              id: "call_abc123",
+              name: "create_task",
+              input: { title: "测试任务" },
+            },
+          ],
+          stop_reason: "tool_use",
+          usage: { input_tokens: 10, output_tokens: 5 },
+        }),
+      text: () => Promise.resolve(""),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const provider = new GlmProvider();
+    const result = await provider.chat(
+      [{ role: "user", content: "帮我建个任务" }],
+      { tools: [CREATE_TASK_TOOL] },
+    );
+
+    const call = fetchMock.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(call[1].body as string) as Record<string, unknown>;
+    expect(body.tools).toEqual([
+      {
+        name: "create_task",
+        description: "创建一个任务",
+        input_schema: CREATE_TASK_TOOL.parameters,
+      },
+    ]);
+
+    expect(result.toolCalls).toEqual([
+      { id: "call_abc123", name: "create_task", arguments: { title: "测试任务" } },
+    ]);
+    // 纯 tool_use 响应无文本 block 时 content 应为空字符串而非 undefined/报错。
+    expect(result.content).toBe("");
+  });
+
+  it("anthropic 模式：未传 options.tools 时请求体不含 tools 字段（向后兼容，不影响现有纯文本调用）", async () => {
+    process.env.GLM_API_KEY = "test-key";
+    process.env.GLM_ENDPOINT_MODE = "anthropic";
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({ model: "glm-5.2", content: [{ type: "text", text: "ok" }] }),
+      text: () => Promise.resolve(""),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const provider = new GlmProvider();
+    const result = await provider.chat([{ role: "user", content: "hi" }]);
+
+    const call = fetchMock.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(call[1].body as string) as Record<string, unknown>;
+    expect(body).not.toHaveProperty("tools");
+    expect(result.toolCalls).toBeUndefined();
+  });
+
+  it("openai 模式：options.tools 转译为 OpenAI function-calling 形状，choices[0].message.tool_calls 解析为统一 ToolCall[]（arguments 字符串 JSON.parse）", async () => {
+    process.env.GLM_API_KEY = "test-key";
+    process.env.GLM_BASE_URL = "https://example.test/api/v4";
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          model: "glm-5.1",
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call_xyz",
+                    type: "function",
+                    function: {
+                      name: "create_task",
+                      arguments: JSON.stringify({ title: "周五拍摄" }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      text: () => Promise.resolve(""),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const provider = new GlmProvider();
+    const result = await provider.chat(
+      [{ role: "user", content: "帮我建个任务" }],
+      { tools: [CREATE_TASK_TOOL] },
+    );
+
+    const call = fetchMock.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(call[1].body as string) as Record<string, unknown>;
+    expect(body.tools).toEqual([
+      { type: "function", function: CREATE_TASK_TOOL },
+    ]);
+
+    expect(result.toolCalls).toEqual([
+      { id: "call_xyz", name: "create_task", arguments: { title: "周五拍摄" } },
+    ]);
+    expect(result.content).toBe("");
+  });
+
+  it("openai 模式：tool_calls[].function.arguments 不是合法 JSON 时抛错而非静默吞掉", async () => {
+    process.env.GLM_API_KEY = "test-key";
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () =>
+        Promise.resolve({
+          model: "glm-5.1",
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  { id: "call_bad", type: "function", function: { name: "create_task", arguments: "{not-json" } },
+                ],
+              },
+            },
+          ],
+        }),
+      text: () => Promise.resolve(""),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const provider = new GlmProvider();
+    await expect(
+      provider.chat([{ role: "user", content: "hi" }], { tools: [CREATE_TASK_TOOL] }),
+    ).rejects.toThrow(/合法 JSON/);
   });
 });
 

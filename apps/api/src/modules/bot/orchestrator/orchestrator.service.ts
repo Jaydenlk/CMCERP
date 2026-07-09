@@ -6,10 +6,13 @@
 //      已完成的签名校验+去重+归一化）
 //   ② 立刻回 👀 表情（`ImChannelAdapter.addReaction`，处理中反馈，参照
 //      PrismV3 `add_reaction` UX；表情为增强体验，失败不阻断主链路）
-//   ③ 调 `LlmService.chat()`（GLM 理解意图+生成回复；GLM 只产出文本/
-//      `tool_calls`，真正数据库写入走 §3 REST 服务层，见《接口设计》§4.0
-//      第3点不变量——本卡不实现具体工具 T29-T32，`tool_calls` 分支已预留
-//      挂载点 `routeToolCall()`，当前无工具注册时 GLM 只产出纯文本回复）
+//   ③ 调 `LlmService.chat()`（GLM 理解意图+生成回复；`tools` 参数传入
+//      `registry.toToolDefinitions()`，GLM 只产出文本或 `tool_calls`，真正
+//      数据库写入走 §3 REST 服务层，见《接口设计》§4.0 第3点不变量——本卡
+//      不实现具体工具 T29-T32，但 `tool_calls` 契约与路由本身在本卡（返修）
+//      已打通：`chatResult.toolCalls` 非空时逐个按 riskLevel 路由——
+//      low 经 `dispatchToolCall()` 直接执行；high 改走
+//      `submitHighRiskAction()` 转确认卡片，物理禁止直接 execute()）。
 //   ④ send 回复给用户（`ImChannelAdapter.sendMessage`）
 //   ⑤ 撤掉 👀 表情（`ImChannelAdapter.removeReaction`）
 //
@@ -19,7 +22,11 @@
 //   本层是 action 级/orchestrator 级的第二道防线，供未来非 IM 入口（如
 //   T33 网页对话窗直接调用本 service）复用同一条幂等路径）。
 // - 高风险 action 未经确认卡片禁止直接执行（`confirmation-flow.ts`
-//   `assertRequiresConfirmationFlow`）。
+//   `assertRequiresConfirmationFlow`）——`handleMessageReceive()` 在把
+//   GLM `tool_calls` 路由给具体 action 前，先按 `action.riskLevel` 分流：
+//   high 风险绝不传给 `dispatchToolCall()`/`action.execute()`，只会调用
+//   `submitHighRiskAction()`（`dispatchToolCall()` 内部仍保留
+//   `assertRequiresConfirmationFlow()` 兜底拒绝，双重防线）。
 // - 批量目标 ≥5 直接返回深链（`action-registry.ts` `shouldReturnDeepLink`）。
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
@@ -79,6 +86,18 @@ export interface HandleMessageResult {
   reason?: "duplicate" | "no_member_binding" | "empty_text";
   sessionId?: string;
   replyText?: string;
+  /** GLM 本次产出的 `tool_calls` 路由结果（未产出 tool_calls 时为空数组），供测试/审计断言路由是否命中 riskLevel 闸。 */
+  toolOutcomes?: ToolCallOutcome[];
+}
+
+/** 单个 `ToolCall` 经风险闸路由后的结果——测试/日志用，不影响端到端回复文案之外的行为。 */
+export interface ToolCallOutcome {
+  toolName: string;
+  riskLevel: "low" | "high" | "unknown";
+  routedTo: "dispatchToolCall" | "submitHighRiskAction" | "rejected_unknown_tool";
+  deferred: boolean;
+  botActionLogId?: string;
+  error?: string;
 }
 
 @Injectable()
@@ -154,20 +173,42 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
       const session = await this.getOrCreateSession(member.id, event.channel);
       await this.appendMessage(session.id, "user", event.text);
 
-      // ② 调 GLM 理解意图 + 生成回复。
+      // ② 调 GLM 理解意图 + 生成回复。`tools` 传入当前已注册 action 集合
+      // 的 JSON Schema（《接口设计》§4.0 第1点不变量），GLM 可能返回纯文本
+      // `content`，也可能返回 `toolCalls`（决定调用哪个工具/填什么参数）。
       const history = await this.loadRecentHistory(session.id);
+      const tools = this.registry.toToolDefinitions();
       const chatResult = await this.llmService.chat(
         [{ role: "system", content: SYSTEM_PROMPT }, ...history],
-        { fixtureId: "bot-orchestrator-default" },
+        {
+          fixtureId: "bot-orchestrator-default",
+          ...(tools.length > 0 ? { tools } : {}),
+        },
       );
 
-      const replyText = chatResult.content;
+      let replyText: string;
+      let toolOutcomes: ToolCallOutcome[] | undefined;
+      if (chatResult.toolCalls && chatResult.toolCalls.length > 0) {
+        // ③b GLM 产出 tool_calls：逐个经 riskLevel 闸路由，不直接信任 GLM
+        // 的判断——high 风险绝不调用 action.execute()，只能进确认卡片流程
+        // （《接口设计》§4.0 第2/3点不变量，禁止触碰清单第一条判据）。
+        toolOutcomes = await this.routeToolCalls(chatResult.toolCalls, {
+          sessionId: session.id,
+          memberId: member.id,
+          chatId: event.chatId,
+          imUserId: event.senderImUserId,
+        });
+        replyText = this.summarizeToolOutcomes(toolOutcomes);
+      } else {
+        // ③a GLM 未产出 tool_calls：按纯文本回复处理（现状行为不变）。
+        replyText = chatResult.content;
+      }
 
-      // ③ send 回复给用户。
+      // ④ send 回复给用户。
       await adapter.sendMessage(target, { text: replyText });
       await this.appendMessage(session.id, "bot", replyText);
 
-      return { handled: true, sessionId: session.id, replyText };
+      return { handled: true, sessionId: session.id, replyText, toolOutcomes };
     } finally {
       // ④ 撤掉 👀 表情——无论上面是否抛错都要尝试撤除，避免留下"处理中"假象。
       if (event.messageId && reactionId && isReactionCapable(adapter)) {
@@ -176,7 +217,21 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     }
   }
 
-  /** `card_action` 事件路由：确认卡片"确认"/"取消"按钮点击。 */
+  /**
+   * `card_action` 事件路由：确认卡片"确认"/"取消"按钮点击。
+   *
+   * 双重防线（T28 返修：确认卡片二次交互原子化）：
+   * 1. 幂等中间件（本方法入口）：按 `botActionLogId + decision` 声明幂等键，
+   *    拦住 IM 平台事件重推/客户端网络重试导致的**完全相同**事件被处理
+   *    两次（`idempotency.ts` 原有的 `IdempotencyStore` 此前只挂在
+   *    `handleMessageReceive()` 的 messageId 维度，未覆盖 card_action，
+   *    是审计发现的缺口之一）。
+   * 2. 数据库条件更新（`handleConfirmationDecision()` 内部
+   *    `updateIfStatus()`）：即使幂等窗口未命中（如两次点击间隔超过窗口、
+   *    或分布式部署下幂等存储不共享等场景），status 条件更新仍是最终的
+   *    正确性保证——两者互补而非互相替代，前者是性能优化/快速拒绝，
+   *    后者是不可绕过的原子性底线。
+   */
   async handleCardAction(event: NormalizedImEvent): Promise<void> {
     const value = event.cardActionValue;
     const botActionLogId = value?.botActionLogId;
@@ -186,6 +241,20 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
       return;
     }
     const decision = decisionRaw === "confirm" ? "confirm" : "cancel";
+
+    const claimed = await claimIdempotency(
+      this.idempotencyStore,
+      "bot:card_action",
+      { botActionLogId, decision },
+      `${botActionLogId}:${decision}`,
+    );
+    if (!claimed) {
+      this.logger.debug(
+        `[bot] card_action botActionLogId=${botActionLogId} decision=${decision} 幂等窗口内重复，跳过`,
+      );
+      return;
+    }
+
     const log = await this.actionLogRepo.findOneBy({ id: botActionLogId });
     const action = log ? this.registry.get(log.actionType) : undefined;
 
@@ -244,6 +313,92 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
   }
 
   // -------------------------------------------------------------------
+  // `handleMessageReceive()` 消费 `chatResult.toolCalls` 的路由收口：
+  // 逐个 tool_call 先查 riskLevel，high 风险绝不传给 `dispatchToolCall()`/
+  // `action.execute()`——直接改走 `submitHighRiskAction()` 转确认卡片；
+  // low 风险经 `dispatchToolCall()` 直接执行。`dispatchToolCall()` 内部的
+  // `assertRequiresConfirmationFlow()` 守卫依旧保留（纵深防御：即使本方法
+  // 的分流逻辑本身有 bug 误把 high 风险传进 `dispatchToolCall()`，
+  // 该守卫仍会拒绝执行，不会形成"GLM 说删就删"的绕过路径）。
+  // -------------------------------------------------------------------
+
+  private async routeToolCalls(
+    toolCalls: NonNullable<Awaited<ReturnType<LlmService["chat"]>>["toolCalls"]>,
+    context: { sessionId: string; memberId: string; chatId?: string; imUserId?: string },
+  ): Promise<ToolCallOutcome[]> {
+    const outcomes: ToolCallOutcome[] = [];
+    for (const call of toolCalls) {
+      const action = this.registry.get(call.name);
+      if (!action) {
+        this.logger.warn(`[bot] GLM 产出未注册工具 "${call.name}"，忽略`);
+        outcomes.push({
+          toolName: call.name,
+          riskLevel: "unknown",
+          routedTo: "rejected_unknown_tool",
+          deferred: false,
+          error: `未注册的工具 "${call.name}"`,
+        });
+        continue;
+      }
+
+      if (action.riskLevel === "high") {
+        // high 风险：物理上不给 dispatchToolCall()/execute() 任何机会，
+        // 直接走确认卡片流程。
+        const log = await this.submitHighRiskAction({
+          sessionId: context.sessionId,
+          actionName: call.name,
+          targetEntityId:
+            typeof call.arguments.targetEntityId === "string"
+              ? call.arguments.targetEntityId
+              : "",
+          summary: `是否确认执行「${call.name}」？`,
+          chatId: context.chatId,
+          imUserId: context.imUserId,
+        });
+        outcomes.push({
+          toolName: call.name,
+          riskLevel: "high",
+          routedTo: "submitHighRiskAction",
+          deferred: true,
+          botActionLogId: log.id,
+        });
+        continue;
+      }
+
+      // low 风险：经 dispatchToolCall() 直接执行（内部仍有 riskLevel 守卫兜底）。
+      const outcome = await this.dispatchToolCall(call.name, {
+        sessionId: context.sessionId,
+        memberId: context.memberId,
+        args: call.arguments,
+      });
+      outcomes.push({
+        toolName: call.name,
+        riskLevel: "low",
+        routedTo: "dispatchToolCall",
+        deferred: outcome.deferred,
+      });
+    }
+    return outcomes;
+  }
+
+  /** 把 `routeToolCalls()` 的结果转译为对用户的自然语言回复（PRD §7"反馈说人话"，不暴露内部字段名）。 */
+  private summarizeToolOutcomes(outcomes: ToolCallOutcome[]): string {
+    if (outcomes.length === 0) {
+      return "好的，我明白了。";
+    }
+    const parts = outcomes.map((outcome) => {
+      if (outcome.routedTo === "rejected_unknown_tool") {
+        return "这个操作我暂时还不支持，换个说法或联系管理员吧。";
+      }
+      if (outcome.deferred) {
+        return "这是个重要操作，我已经发送确认卡片给你，请确认后再执行。";
+      }
+      return "已经帮你处理好了。";
+    });
+    return parts.join(" ");
+  }
+
+  // -------------------------------------------------------------------
   // 高风险确认卡片提交（供 T29-T32 具体工具调用；本卡本身不注册业务工具，
   // 只暴露该入口给未来工具实现使用）
   // -------------------------------------------------------------------
@@ -296,6 +451,27 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
 
   async update(id: string, patch: BotActionLogPatch): Promise<void> {
     await this.actionLogRepo.update({ id }, patch);
+  }
+
+  /**
+   * 条件更新（T28 返修：确认卡片二次交互原子化）——`WHERE id=:id AND
+   * status=:expectedStatus` 是数据库层面的原子操作，`TypeORM
+   * Repository.update()` 传入包含 `status` 的 criteria 对象会被编译成
+   * 单条 `UPDATE ... WHERE "id"=$1 AND "status"=$2` SQL，PostgreSQL
+   * 保证同一行上的并发 `UPDATE` 语句串行执行——两个并发调用中只有一个
+   * 能读到 `affected>0`，另一个必然读到 0（此时该行要么已被第一个请求
+   * 改成别的 status，要么本来就不是 expectedStatus），从根源上消除
+   * `confirmation-flow.ts` 原有"读-判断-写"三步式 check-then-act 之间的
+   * 竞态窗口（原实现 `update({id}, patch)` 的 WHERE 只有 id，不含 status
+   * 条件，无法防止并发双击重复执行）。
+   */
+  async updateIfStatus(
+    id: string,
+    expectedStatus: BotActionLog["status"],
+    patch: BotActionLogPatch,
+  ): Promise<boolean> {
+    const result = await this.actionLogRepo.update({ id, status: expectedStatus }, patch);
+    return (result.affected ?? 0) > 0;
   }
 
   // -------------------------------------------------------------------

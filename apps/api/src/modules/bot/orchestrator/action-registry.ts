@@ -15,6 +15,7 @@
 // T29-T32（`bot/orchestrator/actions/*.ts`，目录已建、本卡不填内容，仅留
 // 扩展位）。
 import type { BotActionRiskLevel } from "../entities/bot-action-log.entity";
+import type { ToolDefinition } from "../../llm/llm.provider.interface";
 
 /** 单次操作目标集合达到该阈值即必须返回深链而非逐条执行（《接口设计》§4.0 第4点、§4.4）。 */
 export const BATCH_DEEP_LINK_THRESHOLD = 5;
@@ -56,6 +57,19 @@ export type BotAction<TRisk extends BotActionRiskLevel = BotActionRiskLevel> = {
   readonly riskLevel: TRisk;
   /** 目标实体类型，对应 `BotActionLog.targetEntityType`（如 Task/KnowledgeItem）。 */
   readonly targetEntityType: string;
+  /**
+   * 供 GLM function-calling 使用的工具描述（《接口设计》§4.1~§4.14 各工具
+   * 均有 `description` 原文）；本卡不强制要求（T29-T32 具体工具实现时补齐），
+   * 缺失时 `ActionRegistry.toToolDefinitions()` 用工具名兜底一句占位描述，
+   * 不阻塞 T28 地基本身跑通 tool_calls 契约。
+   */
+  readonly description?: string;
+  /**
+   * 供 GLM function-calling 使用的入参 JSON Schema（同上，形状对齐
+   * 《接口设计》§4.1~§4.14 `parameters` 字段）；缺失时兜底为
+   * `{type:"object",properties:{}}`（允许任意参数，不强约束）。
+   */
+  readonly parameters?: Record<string, unknown>;
   execute(context: ActionExecutionContext): Promise<ActionExecutionResult>;
 } & (TRisk extends "high"
   ? { rollback(context: ActionRollbackContext): Promise<void> }
@@ -132,5 +146,20 @@ export class ActionRegistry {
   /** 供 `llm.service.ts` 消费的 GLM 工具定义占位（各具体工具 T29-T32 自行提供 JSON Schema）。 */
   listNames(): string[] {
     return Array.from(this.actions.keys());
+  }
+
+  /**
+   * 把已注册 action 转译为 `llm.service.ts` `ChatOptions.tools` 所需的
+   * `ToolDefinition[]`（《接口设计》§4.0 第1点："全部工具由 bot/orchestrator/
+   * 注册并传给 llm/llm.service.ts"）——本方法是该判据的直接落地点，
+   * `orchestrator.service.ts handleMessageReceive()` 每次调 GLM 前都调用
+   * 本方法取最新工具集合，新工具随 `register()` 自动生效、无需额外接线。
+   */
+  toToolDefinitions(): ToolDefinition[] {
+    return this.list().map((action) => ({
+      name: action.name,
+      description: action.description ?? `执行 ${action.name} 操作`,
+      parameters: action.parameters ?? { type: "object", properties: {} },
+    }));
   }
 }

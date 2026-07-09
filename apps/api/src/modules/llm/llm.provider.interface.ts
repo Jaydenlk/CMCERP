@@ -12,6 +12,29 @@ export interface ChatMessage {
   content: string;
 }
 
+/**
+ * 工具（function-calling）定义，供 `bot/orchestrator/` 把 `action-registry.ts`
+ * 中注册的 action 转译后传给 `llm.service.ts`（《接口设计》§4.0 第1点、
+ * 第4.1~4.14 节各工具 JSON Schema 均为此形状：`name`/`description`/
+ * `parameters`（JSON Schema object））。三个 Provider 是否真正把 `tools`
+ * 发给底层模型由各自实现决定（`mock`/`replay` 可忽略，`glm` 必须落地）。
+ */
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+/** GLM（或其他 Provider）决定调用的工具与入参，路由目标是 `dispatchToolCall()`（《接口设计》§4.0 第1/3点）。 */
+export interface ToolCall {
+  /** 工具调用的稳定标识，用于确认卡片/幂等键关联；各 Provider 若无原生 id 概念可自行生成。 */
+  id: string;
+  /** 对应 `action-registry.ts` 已注册 action 的 `name`。 */
+  name: string;
+  /** 已解析为对象的工具入参（GLM 原生 tool_use 是对象；prompt-based 结构化输出需在 Provider 内部 JSON.parse 后再回填本字段）。 */
+  arguments: Record<string, unknown>;
+}
+
 /** 三种 Provider 共用的选项集合；具体字段是否生效由各 Provider 自行决定 */
 export interface ChatOptions {
   /** 覆盖默认模型标识；不传时使用各 Provider 自身默认值（见《架构》§7 `GLM_MODEL`） */
@@ -22,6 +45,12 @@ export interface ChatOptions {
   timeoutMs?: number;
   /** `replay` 模式下用于精确匹配 `fixtures/` 下录制样本的场景标识 */
   fixtureId?: string;
+  /**
+   * `bot/orchestrator/action-registry.ts` 注册的可用工具集合（《接口设计》
+   * §4.0 第1点："全部工具由 bot/orchestrator/ 注册并传给 llm/llm.service.ts"）。
+   * 不传或空数组 = 本次调用不启用工具，等价于纯文本对话。
+   */
+  tools?: ToolDefinition[];
 }
 
 export interface ChatUsage {
@@ -33,7 +62,7 @@ export interface ChatUsage {
 export type LlmProviderName = "mock" | "replay" | "glm";
 
 export interface ChatResult {
-  /** 模型输出的最终文本内容 */
+  /** 模型输出的最终文本内容；GLM 选择调用工具而非直接回复文本时，可能为空字符串（`toolCalls` 非空时调用方应优先消费 `toolCalls`）。 */
   content: string;
   /** 实际生效的模型标识，供测试与审计比对 */
   model: string;
@@ -45,6 +74,14 @@ export interface ChatResult {
    */
   degraded: boolean;
   usage?: ChatUsage;
+  /**
+   * 模型决定调用的工具集合（《接口设计》§4.0 第1/3点："GLM 只产出 tool_calls，
+   * 真正的数据库写入由 bot/orchestrator/ 完成"）。未启用工具或模型选择直接
+   * 回复文本时为空数组或不返回本字段——调用方（`orchestrator.service.ts`
+   * `handleMessageReceive()`）必须显式判空后再决定是走 `dispatchToolCall()`
+   * 路由还是把 `content` 当纯文本发回，禁止假设本字段恒为空。
+   */
+  toolCalls?: ToolCall[];
 }
 
 export interface LlmProvider {
