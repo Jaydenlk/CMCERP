@@ -13,6 +13,7 @@ import { Module, type OnModuleInit } from "@nestjs/common";
 import { InjectRepository, TypeOrmModule } from "@nestjs/typeorm";
 import type { Repository } from "typeorm";
 import { LlmModule } from "../llm/llm.module";
+import { MockProvider } from "../llm/providers/mock.provider";
 import { ImGatewayModule } from "../im-gateway/im-gateway.module";
 import { FeishuAdapter } from "../im-gateway/feishu/feishu.adapter";
 import type { NormalizedImEvent } from "../im-gateway/im-channel-adapter.interface";
@@ -31,6 +32,7 @@ import { ConversationMessage } from "./entities/conversation-message.entity";
 import { BotActionLog } from "./entities/bot-action-log.entity";
 import { OrchestratorService } from "./orchestrator/orchestrator.service";
 import { registerTaskTools, makeTaskTypeCodeResolver } from "./orchestrator/actions";
+import { TASK_TOOLS_MOCK_RULES } from "./orchestrator/actions/task-tools.mock-rules";
 
 @Module({
   imports: [
@@ -69,6 +71,7 @@ export class BotModule implements OnModuleInit {
     private readonly orchestrator: OrchestratorService,
     private readonly feishuAdapter: FeishuAdapter,
     private readonly taskService: TaskService,
+    private readonly mockProvider: MockProvider,
     @InjectRepository(TaskType) private readonly taskTypeRepo: Repository<TaskType>,
     @InjectRepository(Task) private readonly taskRepo: Repository<Task>,
     @InjectRepository(Member) private readonly memberRepo: Repository<Member>,
@@ -113,5 +116,12 @@ export class BotModule implements OnModuleInit {
       timetableSubmissionRepo: this.timetableSubmissionRepo,
       taskAssignmentRepo: this.taskAssignmentRepo,
     });
+
+    // Mock 阶段固定规则注册（《接口设计》§4.0 第5点，仅当 LLM_PROVIDER=mock
+    // 生效时才会被 `MockProvider.chat()` 消费；新工具域在此追加自己的规则
+    // 数组，不修改本行）：
+    for (const rule of TASK_TOOLS_MOCK_RULES) {
+      this.mockProvider.registerRule(rule);
+    }
   }
 }
