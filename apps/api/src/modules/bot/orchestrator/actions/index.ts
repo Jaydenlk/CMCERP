@@ -54,6 +54,15 @@ import {
 import { ConfirmTimetableAction } from "./confirm-timetable.action";
 import { GenerateHandoffPacketAction } from "./generate-handoff-packet.action";
 
+// T32 工具集 D（文档）——`KnowledgeService` 已由 `KnowledgeModule` export
+// （`../../../knowledge/knowledge.module.ts`），三个 action 均只依赖它，
+// 不需要额外 Repository（同 T29 `dispatch_task_invitation` 只依赖
+// `TaskService` 的接线思路）。
+import { GenerateDocumentAction } from "./generate-document.action";
+import { PublishDocumentAction } from "./publish-document.action";
+import { DeleteKnowledgeItemAction } from "./delete-knowledge-item.action";
+import type { KnowledgeService } from "../../../knowledge/knowledge.service";
+
 /** `create_task` 的 `taskTypeCode → taskTypeId` 解析器的最小可用实现（按 `code` 唯一索引查表，见 `TaskType` 实体注释）。 */
 export function makeTaskTypeCodeResolver(taskTypeRepo: {
   findOneBy(where: { code: string }): Promise<{ id: string } | null>;
@@ -175,7 +184,25 @@ export function registerQueryEquipmentTools(
   );
 }
 
-// 新工具在此追加（T32）：
+/** T32 工具集 D（文档）所需的外部依赖显式清单。 */
+export interface DocumentToolsDeps {
+  knowledgeService: KnowledgeService;
+}
+
+/**
+ * T32 三个工具（generate_document/publish_document/delete_knowledge_item）
+ * 注册入口——`bot.module.ts` `onModuleInit()` 追加一行调用本函数即可让三个
+ * 工具对 GLM 可见。`publish_document`/`delete_knowledge_item` 声明
+ * `riskLevel:'high'` 并实现 `rollback()`（类型层强制，见
+ * `action-registry.ts` `BotAction` 条件类型——缺 rollback 编译不过）。
+ */
+export function registerDocumentTools(registry: ActionRegistry, deps: DocumentToolsDeps): void {
+  registry.register(new GenerateDocumentAction(deps.knowledgeService));
+  registry.register(new PublishDocumentAction(deps.knowledgeService));
+  registry.register(new DeleteKnowledgeItemAction(deps.knowledgeService));
+}
+
+// 新工具在此追加（未来 T33+）：
 //   export function registerXxxTools(registry: ActionRegistry, deps: XxxToolsDeps): void { ... }
 //   ……各自独立函数，不修改 `registerTaskTools()`/`registerTimetableHandoffTools()`/
-//   `registerQueryEquipmentTools()` 函数体。
+//   `registerQueryEquipmentTools()`/`registerDocumentTools()` 函数体。

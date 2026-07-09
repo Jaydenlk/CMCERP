@@ -26,6 +26,7 @@ import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { computeRoleCodes, RoleCode } from "../auth/role-code.util";
 import { unauthenticated } from "../auth/http-error.util";
 import { KnowledgeItem } from "./entities/knowledge-item.entity";
+import type { KnowledgePublishStatus } from "./entities/knowledge-item.entity";
 import {
   IllegalKnowledgePublishTransitionError,
   KnowledgeImportantReviewRequiredError,
@@ -294,6 +295,113 @@ export class KnowledgeService {
       where: { itemType: "daily_digest", digestCoveredDate: query.date },
     });
     return { data: items };
+  }
+
+  // ---------------------------------------------------------------------
+  // T32 追加：`publish_document`/`delete_knowledge_item`（《接口》§4.11/
+  // §4.12）的回滚落点。本模块暂无独立 REST 端点（《接口》§3.7 未列
+  // unpublish/delete 行，§4.11/§4.12 是 Bot 工具专属能力），故这两个方法
+  // 直接由 `bot/orchestrator/actions/{publish-document,
+  // delete-knowledge-item}.action.ts` 调用，与 Controller 方法同级——
+  // 复用 `transitionKnowledgePublishStatus()` 唯一状态入口（trap-1
+  // 判据），不绕过状态机直写字段。
+  // ---------------------------------------------------------------------
+
+  /**
+   * `publish_document`（§4.11）`rollback()` 的执行层：`published -> draft`。
+   * 飞书文档本身不删除、不改内容（`feishuDocId` 保留），仅靠原生版本历史
+   * 兜底可核对内容未丢失（《架构》§3.1 拍板，§4.11 回滚方式原文）。
+   */
+  async unpublishItem(id: string): Promise<KnowledgeItem> {
+    const item = await this.knowledgeItemRepo.findOneBy({ id });
+    if (!item) throw notFoundKnowledge();
+    try {
+      const next = transitionKnowledgePublishStatus(
+        { id: item.id, publishStatus: item.publishStatus, isImportant: item.isImportant },
+        "draft",
+      );
+      item.publishStatus = next.publishStatus;
+      return await this.knowledgeItemRepo.save(item);
+    } catch (error) {
+      if (error instanceof IllegalKnowledgePublishTransitionError) {
+        throw businessRuleRejectedKnowledge("这份文档当前状态不支持撤回发布");
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * `delete_knowledge_item`（§4.12）执行层：软删除="迁回 draft"。
+   * 《接口》§4.12 回滚方式原文"软删除（保留记录+飞书版本历史，rollback()
+   * 恢复可见性，不做物理删除）"——本卡"无新表无迁移，走 knowledge 现有表"，
+   * 复用状态机既有的 `draft`（仅创建人/DH+/ST 可见，《数据模型》§9.1）
+   * 承载"已删除"语义：DB 行不物理删除、`feishuDocId` 不变，只是从面向
+   * "全体可见"的 `published` 列表中消失，天然满足"保留记录"判据。
+   * 若目标本已是 `draft`（如误生成的草稿），视为幂等成功（无需报错）。
+   */
+  async softDeleteItem(id: string): Promise<KnowledgeItem> {
+    const item = await this.knowledgeItemRepo.findOneBy({ id });
+    if (!item) throw notFoundKnowledge();
+    if (item.publishStatus === "draft") {
+      return item;
+    }
+    try {
+      const next = transitionKnowledgePublishStatus(
+        { id: item.id, publishStatus: item.publishStatus, isImportant: item.isImportant },
+        "draft",
+      );
+      item.publishStatus = next.publishStatus;
+      return await this.knowledgeItemRepo.save(item);
+    } catch (error) {
+      if (error instanceof IllegalKnowledgePublishTransitionError) {
+        throw businessRuleRejectedKnowledge("这份文档当前状态不支持删除");
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * `delete_knowledge_item.rollback()` 的执行层：恢复到软删除前的真实
+   * `publishStatus`（`rollback()` 调用方——`delete-knowledge-item.action.ts`
+   * ——从自身内存态取得删除前快照后传入 `restoreToStatus`，三态原样传递，
+   * 不窄化）。`restoreToStatus==='draft'` 场景（删除前本就是草稿）等价
+   * 空操作（当前 `item.publishStatus` 已是 `draft`，见下方 guard）。
+   *
+   * AUDIT-T32 问题1修复——`viaReviewApproval` 免审核标记此前硬编码
+   * `true`，导致"删除前从未通过审核、当前是 draft 的重要文档"经
+   * `rollback()` 兜底传入 `restoreToStatus='published'` 时也被无条件放行，
+   * 构成绕过 `KnowledgeImportantReviewRequiredError` 的越权发布。
+   *
+   * 收紧后的条件：`viaReviewApproval:true`（跳过审核检查）仅在
+   * "恢复目标是 published 且该文档存在真实的历史审核记录
+   * （`reviewedByMemberId` 非空——只有 `publishItem()`/`reviewItem()`
+   * 审核通过时才会被赋值，是"确实合法发布/审核通过过"的持久化证据）"
+   * 同时成立时才允许；否则 `viaReviewApproval:false`，交由状态机正常校验
+   * ——一份从未审核的重要文档，无论如何都不可能经 restore 变成 published
+   * （`transitionKnowledgePublishStatus()` 会抛
+   * `KnowledgeImportantReviewRequiredError`，与直接调用
+   * `publishItem()` 时的行为一致，不因"这是 rollback 路径"而享有特权）。
+   */
+  async restoreItem(
+    id: string,
+    restoreToStatus: KnowledgePublishStatus,
+  ): Promise<KnowledgeItem> {
+    const item = await this.knowledgeItemRepo.findOneBy({ id });
+    if (!item) throw notFoundKnowledge();
+    if (item.publishStatus !== "draft") {
+      return item;
+    }
+    if (restoreToStatus === "draft") {
+      return item;
+    }
+    const hasGenuineReviewHistory = item.reviewedByMemberId !== null;
+    const next = transitionKnowledgePublishStatus(
+      { id: item.id, publishStatus: item.publishStatus, isImportant: item.isImportant },
+      restoreToStatus,
+      { viaReviewApproval: restoreToStatus === "published" && hasGenuineReviewHistory },
+    );
+    item.publishStatus = next.publishStatus;
+    return await this.knowledgeItemRepo.save(item);
   }
 
   // ---------------------------------------------------------------------
