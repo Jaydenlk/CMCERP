@@ -52,9 +52,10 @@ export default function HomePage(): React.ReactElement {
           欢迎回来，{session.member.name}
         </h1>
         <p style={{ color: colors.muted, marginBottom: 0 }}>
-          骨架阶段占位首页，接单/报进度/借还设备等业务模块随对应任务（T15/T17/T23）增量生成。
+          借还设备等业务模块随对应任务（T17/T23）增量生成。
         </p>
       </Card>
+      <BigButton onClick={() => router.push("/tasks")}>查看我的任务</BigButton>
       <BigButton
         variant="secondary"
         onClick={() => {
