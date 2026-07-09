@@ -66,11 +66,26 @@ export interface NormalizedImEvent {
 }
 
 /**
- * 统一 IM 渠道适配器接口（《架构》§3.2，逐字对齐，禁止增删方法签名）。
+ * 统一 IM 渠道适配器接口（《架构》§3.2，核心四方法逐字对齐，禁止增删）。
+ *
+ * `addReaction`/`removeReaction` 为 T28 新增的**可选**扩展方法（表情反馈
+ * UX，参照用户确认跑通的 PrismV3 `im_feishu.py` `add_reaction`/
+ * `remove_reaction`：飞书 `POST`/`DELETE /open-apis/im/v1/messages/:message_id/reactions`）。
+ * 设为可选而非并入《架构》§3.2 核心契约，是因为钉钉/企微是否有等价的
+ * "消息表情回应" API 未经查证（《行为纪律》§3 第5条文档置信度原则：
+ * 不得凭空假设三渠道都有同名能力），且《架构》§3.2"范围收敛"已拍板
+ * 钉钉/企微仅实现 PRD §4.9 列出的基础能力——不应强迫 `DingtalkAdapter`/
+ * `WecomAdapter` 为了满足接口契约而伪造不存在的表情反馈实现。
+ * `bot/orchestrator/` 消费方在调用前必须做能力探测（`typeof adapter.addReaction
+ * === "function"`），缺失时静默跳过表情反馈而不影响主回复链路（见
+ * `orchestrator.service.ts` "👀 表情为增强体验，不是核心链路"注释）。
  */
 export interface ImChannelAdapter {
   sendMessage(target: ImTarget, payload: MessagePayload): Promise<SendResult>;
   sendCard(target: ImTarget, card: CardPayload): Promise<SendResult>;
   onEvent(handler: (event: NormalizedImEvent) => Promise<void>): void;
   verifySignature(rawRequest: unknown): boolean;
+  /** 返回 reactionId（供 `removeReaction` 撤销时定位），失败返回 `undefined`。 */
+  addReaction?(messageId: string, emojiType?: string): Promise<string | undefined>;
+  removeReaction?(messageId: string, reactionId: string): Promise<void>;
 }

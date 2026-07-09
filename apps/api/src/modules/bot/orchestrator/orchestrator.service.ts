@@ -1,0 +1,429 @@
+// `OrchestratorService` — bot/orchestrator 核心框架的编排入口（《任务卡》T28
+// 核心交付："让机器人真正活起来"的端到端 loop）。
+//
+// 端到端 loop（用户在 IM 内发一条消息 → Bot 有反应）：
+//   ① 收到 `NormalizedImEvent`（message_receive，来自 `im-gateway/` T08/T08fix
+//      已完成的签名校验+去重+归一化）
+//   ② 立刻回 👀 表情（`ImChannelAdapter.addReaction`，处理中反馈，参照
+//      PrismV3 `add_reaction` UX；表情为增强体验，失败不阻断主链路）
+//   ③ 调 `LlmService.chat()`（GLM 理解意图+生成回复；GLM 只产出文本/
+//      `tool_calls`，真正数据库写入走 §3 REST 服务层，见《接口设计》§4.0
+//      第3点不变量——本卡不实现具体工具 T29-T32，`tool_calls` 分支已预留
+//      挂载点 `routeToolCall()`，当前无工具注册时 GLM 只产出纯文本回复）
+//   ④ send 回复给用户（`ImChannelAdapter.sendMessage`）
+//   ⑤ 撤掉 👀 表情（`ImChannelAdapter.removeReaction`）
+//
+// 危险区不变量落地：
+// - 幂等（《接口设计》§1.2）：以 `messageId` 为幂等键，10 分钟窗口内同一条
+//   消息只处理一次（`im-gateway/` 的 `MessageDedupStore` 已在更早层去重一次，
+//   本层是 action 级/orchestrator 级的第二道防线，供未来非 IM 入口（如
+//   T33 网页对话窗直接调用本 service）复用同一条幂等路径）。
+// - 高风险 action 未经确认卡片禁止直接执行（`confirmation-flow.ts`
+//   `assertRequiresConfirmationFlow`）。
+// - 批量目标 ≥5 直接返回深链（`action-registry.ts` `shouldReturnDeepLink`）。
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
+import { InjectRepository } from "@nestjs/typeorm";
+import { IsNull, Repository } from "typeorm";
+import type {
+  ImChannelAdapter,
+  ImTarget,
+  NormalizedImEvent,
+} from "../../im-gateway/im-channel-adapter.interface";
+import { LlmService } from "../../llm/llm.service";
+import type { ChatMessage } from "../../llm/llm.provider.interface";
+import { Member } from "../../org/entities/member.entity";
+import { ImAccountBinding } from "../../org/entities/im-account-binding.entity";
+import {
+  ConversationSession,
+  type ConversationImChannel,
+  type ConversationIntentCategory,
+} from "../entities/conversation-session.entity";
+import { ConversationMessage } from "../entities/conversation-message.entity";
+import { BotActionLog } from "../entities/bot-action-log.entity";
+import {
+  ActionRegistry,
+  buildBatchDeepLink,
+  shouldReturnDeepLink,
+} from "./action-registry";
+import {
+  assertRequiresConfirmationFlow,
+  handleConfirmationDecision,
+  submitForConfirmation,
+  type BotActionLogPatch,
+  type BotActionLogPort,
+  type ConfirmationCardPort,
+} from "./confirmation-flow";
+import { claimIdempotency, InMemoryIdempotencyStore, type IdempotencyStore } from "./idempotency";
+
+export const IDEMPOTENCY_STORE = Symbol("BOT_IDEMPOTENCY_STORE");
+
+/** 默认追问轮数上限（PRD §8 验收基线"Bot 立项对话轮数不超过 5 轮"）。 */
+export const MAX_ROUND_COUNT_BEFORE_ESCALATION = 5;
+
+const DEFAULT_EYES_EMOJI = "EYES";
+
+/** GLM 系统提示词：约束 Bot 的对话风格与工具使用边界（《接口设计》§4.0）。 */
+const SYSTEM_PROMPT =
+  "你是媒体中心ERP系统的机器人助手「中心助手（ERP）」。用简洁、口语化的中文回复用户，" +
+  "不暴露内部字段名/错误码/JSON等技术细节（PRD §7“反馈说人话”）。" +
+  "如果用户的请求信息不足以执行，直接用自然语言追问缺失的信息，不要臆造。";
+
+function isReactionCapable(
+  adapter: ImChannelAdapter,
+): adapter is ImChannelAdapter & Required<Pick<ImChannelAdapter, "addReaction" | "removeReaction">> {
+  return typeof adapter.addReaction === "function" && typeof adapter.removeReaction === "function";
+}
+
+export interface HandleMessageResult {
+  handled: boolean;
+  reason?: "duplicate" | "no_member_binding" | "empty_text";
+  sessionId?: string;
+  replyText?: string;
+}
+
+@Injectable()
+export class OrchestratorService implements BotActionLogPort, ConfirmationCardPort {
+  private readonly logger = new Logger(OrchestratorService.name);
+  readonly registry = new ActionRegistry();
+
+  constructor(
+    @InjectRepository(ConversationSession)
+    private readonly sessionRepo: Repository<ConversationSession>,
+    @InjectRepository(ConversationMessage)
+    private readonly messageRepo: Repository<ConversationMessage>,
+    @InjectRepository(BotActionLog)
+    private readonly actionLogRepo: Repository<BotActionLog>,
+    @InjectRepository(ImAccountBinding)
+    private readonly imBindingRepo: Repository<ImAccountBinding>,
+    @InjectRepository(Member)
+    private readonly memberRepo: Repository<Member>,
+    private readonly llmService: LlmService,
+    @Optional()
+    @Inject(IDEMPOTENCY_STORE)
+    private readonly idempotencyStore: IdempotencyStore = new InMemoryIdempotencyStore(),
+  ) {}
+
+  // -------------------------------------------------------------------
+  // 端到端入口：挂载到 `FeishuAdapter.onEvent()`（`bot.module.ts` 接线）
+  // -------------------------------------------------------------------
+
+  /**
+   * 处理一条归一化的 `message_receive` 事件——即端到端 loop 的唯一入口。
+   * 非 `message_receive` 事件（`card_action`/`contact_user_updated`）由
+   * `handleCardAction()` 等其他方法单独处理，不在本方法内分支。
+   */
+  async handleMessageReceive(
+    event: NormalizedImEvent,
+    adapter: ImChannelAdapter,
+  ): Promise<HandleMessageResult> {
+    if (!event.text || event.text.trim() === "") {
+      return { handled: false, reason: "empty_text" };
+    }
+
+    // 幂等：同一条 messageId 10 分钟窗口内只处理一次（《接口设计》§1.2）。
+    if (event.messageId) {
+      const claimed = await claimIdempotency(
+        this.idempotencyStore,
+        "bot:message",
+        { messageId: event.messageId },
+        event.messageId,
+      );
+      if (!claimed) {
+        this.logger.debug(`[bot] messageId=${event.messageId} 幂等窗口内重复，跳过`);
+        return { handled: false, reason: "duplicate" };
+      }
+    }
+
+    const member = await this.resolveMember(event);
+    if (!member) {
+      this.logger.warn(
+        `[bot] senderImUserId=${event.senderImUserId} 未绑定任何 Member，无法建立会话，忽略`,
+      );
+      return { handled: false, reason: "no_member_binding" };
+    }
+
+    const target: ImTarget = { chatId: event.chatId, imUserId: event.senderImUserId };
+
+    // ① 立刻回 👀 表情（处理中反馈）。
+    let reactionId: string | undefined;
+    if (event.messageId && isReactionCapable(adapter)) {
+      reactionId = await adapter.addReaction(event.messageId, DEFAULT_EYES_EMOJI);
+    }
+
+    try {
+      const session = await this.getOrCreateSession(member.id, event.channel);
+      await this.appendMessage(session.id, "user", event.text);
+
+      // ② 调 GLM 理解意图 + 生成回复。
+      const history = await this.loadRecentHistory(session.id);
+      const chatResult = await this.llmService.chat(
+        [{ role: "system", content: SYSTEM_PROMPT }, ...history],
+        { fixtureId: "bot-orchestrator-default" },
+      );
+
+      const replyText = chatResult.content;
+
+      // ③ send 回复给用户。
+      await adapter.sendMessage(target, { text: replyText });
+      await this.appendMessage(session.id, "bot", replyText);
+
+      return { handled: true, sessionId: session.id, replyText };
+    } finally {
+      // ④ 撤掉 👀 表情——无论上面是否抛错都要尝试撤除，避免留下"处理中"假象。
+      if (event.messageId && reactionId && isReactionCapable(adapter)) {
+        await adapter.removeReaction(event.messageId, reactionId);
+      }
+    }
+  }
+
+  /** `card_action` 事件路由：确认卡片"确认"/"取消"按钮点击。 */
+  async handleCardAction(event: NormalizedImEvent): Promise<void> {
+    const value = event.cardActionValue;
+    const botActionLogId = value?.botActionLogId;
+    const decisionRaw = value?.decision;
+    if (typeof botActionLogId !== "string" || typeof decisionRaw !== "string") {
+      this.logger.warn("[bot] card_action 缺少 botActionLogId/decision，忽略");
+      return;
+    }
+    const decision = decisionRaw === "confirm" ? "confirm" : "cancel";
+    const log = await this.actionLogRepo.findOneBy({ id: botActionLogId });
+    const action = log ? this.registry.get(log.actionType) : undefined;
+
+    await handleConfirmationDecision(
+      this,
+      action,
+      botActionLogId,
+      decision,
+      {
+        sessionId: log?.sessionId ?? "",
+        memberId: event.senderImUserId ?? "",
+      },
+    );
+  }
+
+  // -------------------------------------------------------------------
+  // 批量场景：目标集合 ≥5 直接返回深链（《接口设计》§4.0 第4点）
+  // -------------------------------------------------------------------
+
+  resolveBatchOrDeepLink(actionName: string, targetIds: string[]): { batch: boolean; deepLink?: string } {
+    if (!shouldReturnDeepLink(targetIds.length)) {
+      return { batch: false };
+    }
+    const oneTimeToken = this.generateOneTimeToken();
+    return { batch: true, deepLink: buildBatchDeepLink(actionName, oneTimeToken) };
+  }
+
+  private generateOneTimeToken(): string {
+    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  // -------------------------------------------------------------------
+  // GLM `tool_calls` 路由挂载点（T29-T32 具体工具接入本卡框架的唯一入口）：
+  // low 风险直接 execute()；high 风险物理上禁止直接 execute()——
+  // `assertRequiresConfirmationFlow()` 在此处拦截，强制改走
+  // `submitHighRiskAction()`（确认卡片流程）。GLM 本身只产出 `tool_calls`
+  // 决定调用哪个工具/填什么参数，不直接触发数据库写入（《接口设计》§4.0
+  // 第3点不变量），本方法是"决策"与"执行"之间唯一合法的路由收口。
+  // -------------------------------------------------------------------
+
+  async dispatchToolCall(
+    actionName: string,
+    context: { sessionId: string; memberId: string; args: Record<string, unknown> },
+  ): Promise<{ deferred: true; botActionLogId: string } | { deferred: false; result: unknown }> {
+    const action = this.registry.get(actionName);
+    if (!action) {
+      throw new Error(`[bot/orchestrator] 未注册的工具 "${actionName}"，GLM 产出了未知 tool_call`);
+    }
+    if (action.riskLevel === "high") {
+      // 物理禁止直接执行：即使调用方误传 high 风险 action 到本分支，
+      // execute() 也不会被调用——直接抛错要求改走确认卡片流程。
+      assertRequiresConfirmationFlow(action);
+    }
+    const result = await action.execute(context);
+    return { deferred: false, result };
+  }
+
+  // -------------------------------------------------------------------
+  // 高风险确认卡片提交（供 T29-T32 具体工具调用；本卡本身不注册业务工具，
+  // 只暴露该入口给未来工具实现使用）
+  // -------------------------------------------------------------------
+
+  async submitHighRiskAction(params: {
+    sessionId: string;
+    actionName: string;
+    targetEntityId: string;
+    summary: string;
+    chatId?: string;
+    imUserId?: string;
+  }): Promise<BotActionLog> {
+    const action = this.registry.get(params.actionName);
+    if (!action || action.riskLevel !== "high") {
+      throw new Error(
+        `[bot/orchestrator] "${params.actionName}" 不是已注册的 high 风险 action，无法走确认卡片流程`,
+      );
+    }
+    return submitForConfirmation(this, this, {
+      sessionId: params.sessionId,
+      action,
+      targetEntityId: params.targetEntityId,
+      summary: params.summary,
+      chatId: params.chatId,
+      imUserId: params.imUserId,
+    });
+  }
+
+  // -------------------------------------------------------------------
+  // BotActionLogPort 实现（供 confirmation-flow.ts 消费）
+  // -------------------------------------------------------------------
+
+  async create(input: {
+    sessionId: string;
+    actionType: string;
+    riskLevel: "low" | "high";
+    targetEntityType: string;
+    targetEntityId: string;
+    requiresConfirmation: boolean;
+    status: BotActionLog["status"];
+    rollbackAvailable: boolean;
+  }): Promise<BotActionLog> {
+    const entity = this.actionLogRepo.create(input);
+    return this.actionLogRepo.save(entity);
+  }
+
+  async findById(id: string): Promise<BotActionLog | null> {
+    return this.actionLogRepo.findOneBy({ id });
+  }
+
+  async update(id: string, patch: BotActionLogPatch): Promise<void> {
+    await this.actionLogRepo.update({ id }, patch);
+  }
+
+  // -------------------------------------------------------------------
+  // ConfirmationCardPort 实现：渲染确认卡片并通过 IM 发送。
+  // 本卡不接线具体 adapter 到本方法（缺少 chatId→adapter 的路由上下文，
+  // 属于 T29-T32/T33 卡片渲染细节），提供最小可用实现：把确认摘要转成
+  // 纯文本提示（`sendConfirmationCard` 的 IM 投递本身留给具体调用方按需
+  // 扩展为真正 `sendCard()` 富文本卡片，本卡只保证接口形状与流程正确）。
+  // -------------------------------------------------------------------
+
+  private pendingCardSink: ((params: {
+    chatId?: string;
+    imUserId?: string;
+    botActionLogId: string;
+    actionName: string;
+    summary: string;
+  }) => Promise<void>) | undefined;
+
+  /** 供 `bot.module.ts`/测试注入真实卡片投递逻辑（如接 `ImChannelAdapter.sendCard`）。 */
+  setCardSink(
+    sink: (params: {
+      chatId?: string;
+      imUserId?: string;
+      botActionLogId: string;
+      actionName: string;
+      summary: string;
+    }) => Promise<void>,
+  ): void {
+    this.pendingCardSink = sink;
+  }
+
+  async sendConfirmationCard(params: {
+    chatId?: string;
+    imUserId?: string;
+    botActionLogId: string;
+    actionName: string;
+    summary: string;
+  }): Promise<void> {
+    if (this.pendingCardSink) {
+      await this.pendingCardSink(params);
+      return;
+    }
+    this.logger.warn(
+      `[bot] 未接线 cardSink，确认卡片未真正投递（botActionLogId=${params.botActionLogId}）`,
+    );
+  }
+
+  // -------------------------------------------------------------------
+  // 私有辅助
+  // -------------------------------------------------------------------
+
+  private async resolveMember(event: NormalizedImEvent): Promise<Member | null> {
+    if (!event.senderImUserId) {
+      return null;
+    }
+    // 显式按 `memberId` 二次查询而非依赖 `binding.member` 关系是否已被
+    // TypeORM eager-load——`findOne` 未声明 `relations: ["member"]` 时
+    // 该字段不保证被填充，显式二次查询是更健壮的写法（同时天然兼容
+    // 测试用的 fake repo，其 `findOne` 不模拟关系自动加载）。
+    const binding = await this.imBindingRepo.findOne({
+      where: { imChannel: event.channel as ImAccountBinding["imChannel"], imUserId: event.senderImUserId },
+    });
+    if (!binding) {
+      return null;
+    }
+    return this.memberRepo.findOneBy({ id: binding.memberId });
+  }
+
+  private async getOrCreateSession(
+    memberId: string,
+    channel: NormalizedImEvent["channel"],
+  ): Promise<ConversationSession> {
+    const existing = await this.sessionRepo.findOne({
+      where: { memberId, imChannel: channel as ConversationImChannel, resolvedAt: IsNull() },
+      order: { createdAt: "DESC" },
+    });
+    if (existing) {
+      return existing;
+    }
+    const created = this.sessionRepo.create({
+      memberId,
+      imChannel: channel as ConversationImChannel,
+      intentCategory: "other" as ConversationIntentCategory,
+      roundCount: 0,
+      escalatedToWebForm: false,
+    });
+    return this.sessionRepo.save(created);
+  }
+
+  private async appendMessage(
+    sessionId: string,
+    sender: "user" | "bot",
+    text: string,
+  ): Promise<void> {
+    const entity = this.messageRepo.create({
+      sessionId,
+      sender,
+      contentType: "text",
+      rawText: text,
+    });
+    await this.messageRepo.save(entity);
+  }
+
+  /** 追问轮数自增（`request_missing_info` 语义，T29 实装；本卡先提供底座方法）。 */
+  async incrementRoundCount(sessionId: string): Promise<{ roundCount: number; escalated: boolean }> {
+    const session = await this.sessionRepo.findOneBy({ id: sessionId });
+    if (!session) {
+      throw new Error(`[bot/orchestrator] session ${sessionId} 不存在`);
+    }
+    const roundCount = session.roundCount + 1;
+    const escalated = roundCount >= MAX_ROUND_COUNT_BEFORE_ESCALATION;
+    await this.sessionRepo.update(
+      { id: sessionId },
+      { roundCount, escalatedToWebForm: escalated || session.escalatedToWebForm },
+    );
+    return { roundCount, escalated };
+  }
+
+  private async loadRecentHistory(sessionId: string): Promise<ChatMessage[]> {
+    const messages = await this.messageRepo.find({
+      where: { sessionId },
+      order: { createdAt: "ASC" },
+    });
+    return messages
+      .filter((m) => m.rawText !== null)
+      .map((m) => ({
+        role: m.sender === "user" ? ("user" as const) : ("assistant" as const),
+        content: m.rawText ?? "",
+      }));
+  }
+}

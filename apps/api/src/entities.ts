@@ -55,6 +55,9 @@ import { MemberBadge } from "./modules/contribution/entities/member-badge.entity
 import { KnowledgeItem } from "./modules/knowledge/entities/knowledge-item.entity";
 import { DutyRosterEntry } from "./modules/schedule/entities/duty-roster-entry.entity";
 import { RecruitmentApplication } from "./modules/recruitment/entities/recruitment-application.entity";
+import { ConversationSession } from "./modules/bot/entities/conversation-session.entity";
+import { ConversationMessage } from "./modules/bot/entities/conversation-message.entity";
+import { BotActionLog } from "./modules/bot/entities/bot-action-log.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -110,4 +113,8 @@ export const ALL_ENTITIES = [
   // 导入既有 `InviteCode`（见 `modules/recruitment/recruitment.module.ts`
   // 头部注释"归属决定"），不重复登记。
   RecruitmentApplication,
+  // T28 新增（ChatBot 对话域，《数据模型》§10）：
+  ConversationSession,
+  ConversationMessage,
+  BotActionLog,
 ] as const;
