@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import {
   Inject,
   Injectable,
@@ -15,7 +16,7 @@ import {
   MESSAGE_DEDUP_STORE,
   type MessageDedupStore,
 } from "../message-dedup.store";
-import { isRecord, FeishuAdapter, type FeishuEventEnvelope } from "./feishu.adapter";
+import { isRecord, FeishuAdapter } from "./feishu.adapter";
 
 const EVENT_TYPE_MAP: Record<string, NormalizedImEventType> = {
   "im.message.receive_v1": "message_receive",
@@ -86,63 +87,80 @@ function extractTextContent(content: string): string | undefined {
   return undefined;
 }
 
-/**
- * 长连接专用 `EventDispatcher` 子类：真正的校验/去重/转发流水线固定收口在
- * `onFrame` 回调（即 `FeishuEventSubscriber.handleRawEvent`），本类只覆写
- * `invoke()` 把每一帧原始 body 转交给它。用子类重写而非在实例上重新赋值
- * `invoke` 属性（后者虽然类型上也成立，见下方类注释历史决定），是因为
- * 重写是声明式、受编译器检查的正规扩展点，不依赖"该方法恰好不是
- * readonly"这一第三方 SDK 的实现细节。
- */
-class FeishuLongConnectionDispatcher extends EventDispatcher {
-  constructor(
-    params: { encryptKey?: string; verificationToken?: string },
-    private readonly onFrame: (data: unknown) => Promise<RawEventHandlingResult>,
-  ) {
-    super(params);
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) {
+    return false;
   }
-
-  override invoke(data: unknown): Promise<RawEventHandlingResult> {
-    return this.onFrame(data);
-  }
+  return timingSafeEqual(bufA, bufB);
 }
 
 /**
  * 飞书长连接事件订阅器（《架构》§3.1 长连接决策、《接口设计》§5.1 事件表）。
  *
- * 关键决定（详见任务交付报告"关键决定"一节，附官方文档/SDK 源码出处）：
- * 长连接模式下，`@larksuiteoapi/node-sdk` 的 `EventDispatcher.invoke()`
- * 被 `WSClient` 以 `{ needCheck: false }` 调用（即该 SDK 自身的签名校验
- * 对长连接完全不生效），且经 `.register()` 注册的 handler 只能拿到 SDK
- * 内部 `parse()` 展平之后的数据、无法拿到解密前的原始 body。这意味着若
- * 依赖 SDK 默认的 `.register()` 机制接线，本项目《架构》§5 要求的
- * "未过签名校验的事件禁止进入下游" 这一危险区不变量将被架空。
+ * T08FIX v2（对齐用户确认跑通的参照实现，2026-07-09）：
  *
- * 因此本类不使用 `EventDispatcher.register()`，而是用 `FeishuLongConnectionDispatcher`
- * 子类整体接管 `invoke()`，把每一帧原始 body 交给 `handleRawEvent()`——由本类
- * 自己实现的、可在无真实飞书后台时独立单元测试的校验/去重/转发流水线。
- * `WSClient` 仍然使用官方实现处理连接建立、重连、心跳、protobuf 分片重组等
- * 无法自行安全重造的传输层职责（`communicate()`/`handleEventData()` 已确认
- * 最终会把重组后的 JSON 事件 body 原样传给 `eventDispatcher.invoke()`）。
+ * v1 修复（commit f693966）自定义 `FeishuLongConnectionDispatcher extends
+ * EventDispatcher` 整体覆写 `invoke()`，自行重新实现"从 WS 帧原始 body 解出
+ * `{schema, header, event}`"这一层解析逻辑，试图对齐 SDK 真实形状——SDK 源码
+ * 级分析（`WSClient.handleEventData()` → `DataCache.mergeData()`）与独立安全
+ * 审计（a610fda）都确认这一形状理论本身没错，但真机复验（真实凭证+真人发
+ * 消息）仍然 403。为避免继续在"我自己重新实现的解析逻辑是否与 SDK 完全
+ * 一致"这一无法用单测自证的假设上打转，本次改为**直接使用 SDK 官方
+ * `EventDispatcher.register()` 机制**接收事件——不再自己解析 WS 帧形状，
+ * 而是让 SDK 自己的 `RequestHandle.parse()`（`WSClient.handleEventData()`
+ * 固定以 `{needCheck:false}` 调用 `eventDispatcher.invoke(mergedData, ...)`，
+ * `invoke()` 内部对每种已注册事件类型调用 `parse()` 展平后按类型分发给
+ * handler）完成解析，本模块只消费**已解析好的事件**。
  *
- * T08FIX（真实联调实证补充，2026-07-09）：上一段"原样传给 invoke()"的判定
- * 属实，但 `raw` 的具体形状此前未经真实验证——真实联调（真实飞书凭证起
- * 长连接、真人发消息）打出 `[feishu] 签名/Token 校验未通过，事件已拒绝
- * （403）`，暴露原实现对 `raw` 形状的假设有误。复核 `@larksuiteoapi/node-sdk@1.68.0`
- * 源码（`lib/index.js` `WSClient.handleEventData()` → `DataCache.mergeData()`：
- * 单帧事件 `sum===1` 时直接 `JSON.parse(该帧 payload 字节)` 后原样返回，
- * 不含 `encrypt` 字段、未经 `RequestHandle.parse()`/`checkIsEventValidated()`）
- * 与官方 README（`README.zh.md` "长连接模式...只在建连时进行鉴权，后续
- * 事件推送均为明文数据，无需开发者再处理解密和验签逻辑"）确认：`raw` 是
- * 不含 `encrypt` 的明文 `{schema:"2.0", header, event}`——`header.token`
- * 字段本身官方文档示例仍会给出，但 SDK 官方 WS 示例与文档均未要求/依赖
- * 应用层再校验它，长连接场景的信任边界是 `WSClient` 建连时的
- * `appId`/`appSecret` 握手。`FeishuAdapter.verifyAndDecode()` 现按
- * `envelope.source`（`"webhook"` vs `"long_connection"`，见
- * `feishu.adapter.ts`）分流校验语义，长连接分支不再要求 `header.token`
- * 必须存在，但存在时仍做纵深防御比对；webhook 分支（当前代码库未挂载
- * 对应 HTTP 路由，前瞻兼容保留）规则不变。安全论证与 STOP 点判断见任务
- * 交付报告 `FIX-T08-feishu.md`「安全模型」一节。
+ * 这与用户确认跑通的参照实现 `PrismV3/backend/app/services/im_feishu.py`
+ * `_start_ws_listener()` 完全同构：该实现用
+ * `lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(_on_message).build()`
+ * + `lark.ws.Client(app_id, app_secret, event_handler)`，handler 直接消费
+ * `data.event.sender.sender_id.open_id`/`data.event.message.{chat_id,
+ * message_id, message_type, content}` 等已解析字段，对长连接事件零手动
+ * 验签/token 校验——因为连接本身已用 app_id/app_secret 鉴权。Python SDK 与
+ * TS SDK（`@larksuiteoapi/node-sdk`）出自同一飞书官方团队，长连接协议/
+ * 鉴权模型跨语言一致；TS 官方 README（`README.zh.md:625-648`）的长连接示例
+ * 代码写法逐行对应：`new Lark.EventDispatcher({}).register({'im.message.receive_v1':
+ * async (data) => { const { message: { chat_id, content } } = data; ... } })`
+ * ——不传 `encryptKey`/`verificationToken`，handler 直接解构 `data.message`，
+ * 与本次改动的接线方式一致。`card.action.trigger` 通过同一 `register()`
+ * 机制注册（非 `IHandles` 内置类型，但 SDK 自身高层 `Channel` 模块
+ * （`lib/index.js:93706-93732`）也是用 `this.dispatcher.register({'card.action.trigger':
+ * ...})` 这一相同写法接线，证实该事件类型确实经同一长连接 `EventDispatcher`
+ * 投递，不是走独立的 `CardActionHandler`/HTTP 回调）。
+ *
+ * 安全模型（危险区不变量"未过校验的入站事件禁止进入下游"为何仍然成立）：
+ * 1. **信任边界是 `WSClient` 建连握手，不是逐事件字段校验**——`WSClient`
+ *    用 `FEISHU_APP_ID`/`FEISHU_APP_SECRET` 向飞书开放平台发起握手
+ *    （`pullConnectConfig()`），只有合法凭证才能拿到连接地址并被飞书路由
+ *    推送事件；这是 SDK 厂商自己的安全模型（`WSClient.handleEventData()`
+ *    固定以 `{needCheck:false}` 调用 `invoke()`，即 SDK 自带的签名校验对
+ *    长连接场景整体不生效，官方 README 原文"长连接模式...只在建连时进行
+ *    鉴权，后续事件推送均为明文数据，无需开发者再处理解密和验签逻辑"）。
+ * 2. **本项目没有任何 HTTP 入口能把伪造数据灌入这条路径**：
+ *    `apps/api/src/modules/im-gateway/im-gateway.module.ts` 的
+ *    `controllers` 数组只挂载了 `WecomWebhookController`/
+ *    `DingtalkWebhookController`，从未实现过 Feishu 的 webhook HTTP 路由
+ *    （《架构》§3.1 已拍板长连接模式）；`handleRegisteredEvent()` 的唯一
+ *    调用方是本类内部注册给 `EventDispatcher` 的三个 handler，而这三个
+ *    handler 只会被真实 `WSClient` 在已认证连接上收到 WS 帧时调用（安全
+ *    审计 a610fda 已核实全仓无第二入口/无 HTTP 后门旁路，此次改动未新增
+ *    任何 HTTP 路由，该结论继续成立）。
+ * 3. **纵深防御保留**：若已解析事件携带 `token` 字段
+ *    （`im.message.receive_v1`/`contact.user.updated_v3` 的官方 TS 类型
+ *    声明确实包含可选 `token`），且 `FEISHU_VERIFICATION_TOKEN` 已配置，
+ *    仍做一次常量时间比较；不一致则拒绝。`token` 缺失本身不单独判定为
+ *    拒绝（长连接协议不保证/不要求应用层依赖该字段，同 v1 修复的论证）。
+ *    `FEISHU_VERIFICATION_TOKEN` 未配置时仍 fail-closed，拒绝全部事件
+ *    （不因本次改动放松这一前提）。
+ *
+ * `FeishuAdapter.verifyAndDecode()`/`decodeFeishuEventEnvelope()`（webhook
+ * 加密信封校验，`{schema, header, event}` 嵌套解码 + AES 解密）保持不变，
+ * 供未来若启用 webhook HTTP 回调时复用；当前代码库两者均未被本类调用
+ * （长连接路径不再需要"先解出 envelope 再判 source"这一层）。
  */
 @Injectable()
 export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
@@ -160,7 +178,7 @@ export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
     if (!appId || !appSecret) {
       this.logger.warn(
         "[feishu] FEISHU_APP_ID/FEISHU_APP_SECRET 未配置，跳过飞书长连接启动。" +
-          "本模块自身的签名校验/去重分支逻辑仍可独立测试，真实长连接稳定性验证留 EXT2" +
+          "本模块自身的去重/归一化分支逻辑仍可独立测试，真实长连接稳定性验证留 EXT2" +
           "（见《任务卡》T08 STOP点）。",
       );
       return;
@@ -173,13 +191,27 @@ export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
   }
 
   private start(appId: string, appSecret: string): void {
-    const dispatcher = new FeishuLongConnectionDispatcher(
-      {
-        encryptKey: process.env.FEISHU_ENCRYPT_KEY,
-        verificationToken: process.env.FEISHU_VERIFICATION_TOKEN,
-      },
-      (data) => this.handleRawEvent(data),
-    );
+    // 对齐官方长连接示例（README.zh.md:625-648）与用户确认跑通的参照实现
+    // （PrismV3 `_start_ws_listener()`）：`EventDispatcher` 不传
+    // `encryptKey`/`verificationToken`——长连接模式下 SDK 自带的逐事件签名
+    // 校验固定不生效（`WSClient` 以 `{needCheck:false}` 调用 `invoke()`），
+    // 传入这两个参数只会产生"看起来在校验、实际从不生效"的误导性代码。
+    // 真正的信任边界与纵深防御 token 比较收口在 `handleRegisteredEvent()`。
+    const dispatcher = new EventDispatcher({}).register({
+      "im.message.receive_v1": (data: unknown) =>
+        this.handleRegisteredEvent("im.message.receive_v1", data),
+      "contact.user.updated_v3": (data: unknown) =>
+        this.handleRegisteredEvent("contact.user.updated_v3", data),
+      // `card.action.trigger` 不在 SDK `IHandles` 内置类型表内（它是卡片
+      // 回调而非"应用身份事件"），但 SDK 自身高层 `Channel` 模块证实它经
+      // 同一 `EventDispatcher.register()` 机制注册与投递（见类注释引用的
+      // `lib/index.js:93706-93732`），故用类型断言接入，不新增第二套接线。
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any).register({
+      "card.action.trigger": (data: unknown) =>
+        this.handleRegisteredEvent("card.action.trigger", data),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
 
     this.wsClient = new WSClient({ appId, appSecret });
     this.wsClient.start({ eventDispatcher: dispatcher }).catch((error: unknown) => {
@@ -190,26 +222,59 @@ export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 危险区核心逻辑：签名校验 → （仅 message_receive）message_id 去重 →
-   * 归一化 → 转发给 `FeishuAdapter.dispatch()`（继而触发 `onEvent` 注册的
-   * 回调）。不依赖真实 WSClient/EventDispatcher 即可独立单测（见
-   * `im-signature.spec.ts`），满足《任务卡》T08 STOP点"SDK 接口级 mock
-   * 只测本模块自己的校验分支逻辑"的要求。
+   * 危险区核心逻辑：（纵深防御）token 比对 → （仅 message_receive）
+   * message_id 去重 → 归一化 → 转发给 `FeishuAdapter.dispatch()`。
+   *
+   * `data` 是 SDK `EventDispatcher.register()` handler 收到的**已展平**
+   * 事件对象（`RequestHandle.parse()` 把 `{schema, header, event}` 合并成
+   * 单层：`event_id`/`token`/`event_type`/`create_time`/`tenant_key`/
+   * `app_id` 等 header 字段与 `sender`/`message`/`action`/`object` 等
+   * event 专属字段同层并存），不再是 v1 修复里的 `{header, event, source}`
+   * 嵌套信封——形状与官方 SDK 类型声明（`types/index.d.ts` `IHandles`
+   * 各事件签名）、官方长连接示例代码、`Channel` 模块内部实现三方一致
+   * （见类注释引用）。不依赖真实 `WSClient`/`EventDispatcher` 即可独立单测
+   * （直接调用本方法并传入符合上述展平形状的 fixture，见
+   * `im-signature.spec.ts`）。
    */
-  async handleRawEvent(raw: unknown): Promise<RawEventHandlingResult> {
-    const envelope: FeishuEventEnvelope | null = this.adapter.verifyAndDecode(raw);
-    if (!envelope) {
+  async handleRegisteredEvent(
+    eventType: string,
+    data: unknown,
+  ): Promise<RawEventHandlingResult> {
+    if (!isRecord(data)) {
+      this.logger.warn("[feishu] 已解析事件不是合法对象，事件已拒绝（403）");
+      return rejectedResult("signature_invalid");
+    }
+
+    const verificationToken = process.env.FEISHU_VERIFICATION_TOKEN;
+    if (!verificationToken) {
       this.logger.warn(
-        "[feishu] 签名/Token 校验未通过，事件已拒绝（403），未进入下游 bot/orchestrator",
+        "[feishu] FEISHU_VERIFICATION_TOKEN 未配置，按 fail-closed 策略拒绝全部入站事件" +
+          "（无真实凭证时不得放行未校验事件，见《任务卡》T08 STOP点与红线）",
       );
       return rejectedResult("signature_invalid");
     }
 
-    const normalizedType = EVENT_TYPE_MAP[envelope.header.eventType];
+    // 纵深防御：已解析事件若携带 token 字段（官方类型声明其为可选），仍与
+    // 配置值常量时间比较；不一致则拒绝。字段缺失本身不单独判定为拒绝——
+    // 长连接协议的信任边界是连接级握手，不保证/不要求逐事件携带该字段
+    // （见类注释安全模型第 3 点）。
+    const token = data.token;
+    if (token !== undefined) {
+      if (typeof token !== "string" || !timingSafeEqualStrings(token, verificationToken)) {
+        this.logger.warn(
+          "[feishu] 已解析事件携带的 token 与 FEISHU_VERIFICATION_TOKEN 不一致，事件已拒绝（403），未进入下游 bot/orchestrator",
+        );
+        return rejectedResult("signature_invalid");
+      }
+    }
+
+    const normalizedType = EVENT_TYPE_MAP[eventType];
     if (!normalizedType) {
-      this.logger.warn(`[feishu] 未支持的事件类型 ${envelope.header.eventType}，已忽略`);
+      this.logger.warn(`[feishu] 未支持的事件类型 ${eventType}，已忽略`);
       return rejectedResult("unsupported_event_type");
     }
+
+    const eventId = typeof data.event_id === "string" ? data.event_id : "";
 
     let messageId: string | undefined;
     let fields: Pick<
@@ -217,12 +282,12 @@ export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
       "chatId" | "senderImUserId" | "text" | "cardActionValue" | "contactChange"
     > = {};
 
-    if (normalizedType === "message_receive" && isMessageReceiveEvent(envelope.event)) {
-      messageId = envelope.event.message.message_id;
+    if (normalizedType === "message_receive" && isMessageReceiveEvent(data)) {
+      messageId = data.message.message_id;
       fields = {
-        chatId: envelope.event.message.chat_id,
-        senderImUserId: envelope.event.sender?.sender_id?.open_id,
-        text: extractTextContent(envelope.event.message.content),
+        chatId: data.message.chat_id,
+        senderImUserId: data.sender?.sender_id?.open_id,
+        text: extractTextContent(data.message.content),
       };
       const claimed = await this.dedupStore.tryClaim(
         `feishu:message_id:${messageId}`,
@@ -232,19 +297,19 @@ export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
         this.logger.debug(`[feishu] message_id=${messageId} 重复推送，已丢弃`);
         return rejectedResult("duplicate_message_id");
       }
-    } else if (normalizedType === "card_action" && isRecord(envelope.event)) {
-      const action = envelope.event.action;
+    } else if (normalizedType === "card_action") {
+      const action = data.action;
       fields = {
         cardActionValue: isRecord(action) && isRecord(action.value) ? action.value : undefined,
       };
-    } else if (normalizedType === "contact_user_updated" && isRecord(envelope.event)) {
-      fields = { contactChange: envelope.event };
+    } else if (normalizedType === "contact_user_updated") {
+      fields = { contactChange: isRecord(data.object) ? data.object : undefined };
     }
 
     const normalizedEvent: NormalizedImEvent = {
       channel: "feishu",
       eventType: normalizedType,
-      eventId: envelope.header.eventId,
+      eventId,
       occurredAt: new Date(),
       messageId,
       ...fields,

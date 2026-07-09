@@ -17,6 +17,13 @@ const ENCRYPT_KEY = "test-encrypt-key";
  * key = sha256(encryptKey)，iv = 结果 base64 解码后的前 16 字节），
  * 用真实加解密算法验证 `FeishuAdapter.verifySignature()`，不 mock 加密逻辑本身。
  * 算法与 SDK 内 `AESCipher` 实现完全一致（详见任务交付报告"关键决定"引用来源）。
+ *
+ * 本文件里 `FeishuAdapter.verifySignature`/`verifyAndDecode` 仍按 webhook
+ * 加密信封（`{schema, header, event}` 嵌套 + `encrypt` 字段）测试——这条
+ * 代码路径本身未改动，只是当前代码库没有 HTTP 入口触达它（前瞻兼容保留，
+ * 见 `feishu.adapter.ts` 文件头注释）。长连接的真实事件形状测试见下方
+ * 「真实长连接事件形状（T08FIX v2）」describe 块，用 SDK `EventDispatcher
+ * .register()` 已展平的事件对象，而不是这里的嵌套信封。
  */
 function encryptForFeishu(encryptKey: string, plainJson: string): string {
   const key = createHash("sha256").update(encryptKey).digest();
@@ -79,7 +86,7 @@ function teardownFeishuTestEnv(warnSpy: jest.SpyInstance): void {
   warnSpy.mockRestore();
 }
 
-describe("FeishuAdapter.verifySignature（危险区：未过校验的入站事件必须拒绝）", () => {
+describe("FeishuAdapter.verifySignature（危险区：webhook 加密信封路径，前瞻兼容，未改动）", () => {
   let adapter: FeishuAdapter;
   let warnSpy: jest.SpyInstance;
 
@@ -140,6 +147,17 @@ describe("FeishuAdapter.verifySignature（危险区：未过校验的入站事�
       expect(adapter.verifySignature({ encrypt })).toBe(false);
     });
 
+    it("加密解密成功但 header.token 不匹配 → false（webhook 纵深防御，此前缺显式回归，本次补齐）", () => {
+      process.env.FEISHU_ENCRYPT_KEY = ENCRYPT_KEY;
+      const envelope = buildEnvelope(
+        "im.message.receive_v1",
+        "wrong-token-after-decrypt",
+        buildMessageReceiveEvent("om_4b"),
+      );
+      const encrypt = encryptForFeishu(ENCRYPT_KEY, JSON.stringify(envelope));
+      expect(adapter.verifySignature({ encrypt })).toBe(false);
+    });
+
     it("缺少 schema/header 结构（非法信封）→ false", () => {
       expect(adapter.verifySignature({ foo: "bar" })).toBe(false);
       expect(adapter.verifySignature("not-an-object")).toBe(false);
@@ -169,20 +187,34 @@ describe("FeishuAdapter.verifySignature（危险区：未过校验的入站事�
 });
 
 /**
- * T08FIX：真实长连接事件形状回归（防 mock 再固化错误假设）。
+ * T08FIX v2：真实长连接事件形状回归（用户确认跑通的参照实现 PrismV3
+ * `_start_ws_listener()` 同构改法——直接用 SDK `EventDispatcher.register()`
+ * 消费**已展平**事件，而不是自己重新解析 WS 帧）。
  *
- * 真实联调（真实飞书凭证起长连接 + 真人发消息）实测暴露：原实现把 webhook
- * 与长连接两种来源事件按同一套规则校验，而真实长连接投递的是**不含
- * `encrypt` 字段**的明文 `{schema:"2.0", header, event}`（`@larksuiteoapi/node-sdk@1.68.0`
- * `lib/index.js` `WSClient.handleEventData()` → `DataCache.mergeData()`
- * 单帧场景 `JSON.parse(帧 payload 字节)` 后原样返回，未经 SDK 自带的
- * `RequestHandle.parse()`/`checkIsEventValidated()`；官方 `README.zh.md`
- * 明确"长连接模式...只在建连时进行鉴权，后续事件推送均为明文数据，无需
- * 开发者再处理解密和验签逻辑"）。以下用例专门构造这一真实形状（不携带
- * `encrypt`，且额外覆盖 `header.token` 缺失的情况——长连接协议不保证/
- * 不要求该字段），断言合法来源放行、伪造/篡改来源仍 403 拒绝。
+ * v1 修复（f693966）用自定义 `invoke()` 覆写，自行重新解出
+ * `{schema, header, event}` 嵌套信封；真机复验（真实凭证 + 真人发消息）
+ * 仍然 403，暴露"自己重新实现 SDK 内部解析逻辑"这条路径无法用单测完全
+ * 自证与 SDK 真实行为一致。v2 改为让 SDK 自己的 `RequestHandle.parse()`
+ * 完成解析——`EventDispatcher.register()` 注册的 handler 收到的 `data` 是
+ * 单层展平对象：`event_id`/`token`/`event_type`/`create_time`/
+ * `tenant_key`/`app_id`（原 `header` 字段）与 `sender`/`message`/`action`/
+ * `object`（原 `event` 字段）同层并存，无 `schema`/`header`/`event` 嵌套、
+ * 无 `encrypt` 字段。形状依据（均可独立核实）：
+ * 1. `@larksuiteoapi/node-sdk@1.68.0` `lib/index.js:87759-87781`
+ *    `RequestHandle.parse()`：`schema` 分支
+ *    `Object.assign({[CEventType]: header.event_type}, rest, header, event)`。
+ * 2. 官方 TS 类型声明 `types/index.d.ts:298718`
+ *    `"im.message.receive_v1"?: (data: {event_id?, token?, event_type?,
+ *    ..., sender: {...}, message: {...}}) => ...`——官方类型系统本身就是
+ *    展平形状，非嵌套。
+ * 3. 官方 README 长连接示例（`README.zh.md:625-648`）：
+ *    `register({'im.message.receive_v1': async (data) => { const {
+ *    message: { chat_id, content } } = data; ... } })`——示例代码直接
+ *    解构 `data.message`，印证展平形状。
+ * 以下用例专门构造这一真实展平形状（不含 `schema`/`header`/`event`/
+ * `encrypt`），断言合法来源放行、伪造/篡改 token 仍 403 拒绝。
  */
-describe("真实长连接事件形状（T08FIX：无 encrypt 信封 + header.token 可能缺失）", () => {
+describe("真实长连接事件形状（T08FIX v2：SDK EventDispatcher.register() 已展平事件）", () => {
   let adapter: FeishuAdapter;
   let dedupStore: FakeMessageDedupStore;
   let subscriber: FeishuEventSubscriber;
@@ -204,159 +236,108 @@ describe("真实长连接事件形状（T08FIX：无 encrypt 信封 + header.tok
     teardownFeishuTestEnv(warnSpy);
   });
 
-  /** 真实长连接明文信封：无 `encrypt` 字段，`header` 可选携带 `token` */
-  function buildLongConnectionEnvelope(
-    eventType: string,
-    event: unknown,
-    options: { token?: string; eventId?: string } = {},
+  /**
+   * 真实长连接 `EventDispatcher.register()` handler 收到的已展平
+   * `im.message.receive_v1` 事件对象（官方类型声明 `types/index.d.ts:298718`
+   * 逐字段对齐）。`token` 可选——长连接协议不保证/不要求该字段。
+   */
+  function buildFlatMessageReceiveEvent(
+    messageId: string,
+    options: { token?: string; eventId?: string; text?: string } = {},
   ) {
-    const header: Record<string, unknown> = {
+    const flat: Record<string, unknown> = {
       event_id: options.eventId ?? "evt-ws-1",
       create_time: "1700000000000",
-      event_type: eventType,
+      event_type: "im.message.receive_v1",
       tenant_key: "tenant-1",
       app_id: "cli_test",
+      sender: { sender_id: { open_id: "ou_sender_1" }, sender_type: "user" },
+      message: {
+        message_id: messageId,
+        chat_id: "oc_chat_1",
+        create_time: "1700000000000",
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text: options.text ?? "你好" }),
+      },
     };
     if (options.token !== undefined) {
-      header.token = options.token;
+      flat.token = options.token;
     }
-    return { schema: "2.0", header, event };
+    return flat;
   }
 
-  it("真实长连接形状 + header.token 与配置值一致 → 放行进下游（FeishuAdapter.verifySignature 层）", () => {
-    const envelope = buildLongConnectionEnvelope(
-      "im.message.receive_v1",
-      buildMessageReceiveEvent("ws_om_1"),
-      { token: VERIFICATION_TOKEN },
-    );
-    expect(adapter.verifySignature(envelope)).toBe(true);
-    const decoded = adapter.verifyAndDecode(envelope);
-    expect(decoded?.source).toBe("long_connection");
-  });
-
-  it("真实长连接形状 + header 不携带 token（长连接协议不保证该字段）→ 仍放行（连接级鉴权已是信任边界）", () => {
-    const envelope = buildLongConnectionEnvelope(
-      "im.message.receive_v1",
-      buildMessageReceiveEvent("ws_om_2"),
-    );
-    expect(adapter.verifySignature(envelope)).toBe(true);
-    const decoded = adapter.verifyAndDecode(envelope);
-    expect(decoded?.source).toBe("long_connection");
-    expect(decoded?.header.token).toBeUndefined();
-  });
-
-  it("真实长连接形状 + header.token 存在但与配置值不符 → 拒绝 403（纵深防御：token 存在时仍比对）", () => {
-    const envelope = buildLongConnectionEnvelope(
-      "im.message.receive_v1",
-      buildMessageReceiveEvent("ws_om_3"),
-      { token: "forged-token" },
-    );
-    expect(adapter.verifySignature(envelope)).toBe(false);
-  });
-
-  it("端到端：真实长连接形状（无 token）经 handleRawEvent 放行，归一化事件正确转发给 onEvent", async () => {
-    const envelope = buildLongConnectionEnvelope(
-      "im.message.receive_v1",
-      buildMessageReceiveEvent("ws_om_4", "长连接真实形状测试"),
-      { eventId: "evt-ws-4" },
-    );
-    const result = await subscriber.handleRawEvent(envelope);
+  it("真实展平形状 + token 与配置值一致 → 放行，归一化事件正确转发给 onEvent", async () => {
+    const data = buildFlatMessageReceiveEvent("ws_om_1", {
+      token: VERIFICATION_TOKEN,
+      eventId: "evt-ws-1",
+      text: "长连接真实形状测试",
+    });
+    const result = await subscriber.handleRegisteredEvent("im.message.receive_v1", data);
     expect(result).toEqual({ accepted: true, httpStatus: 200 });
     expect(received).toHaveLength(1);
     expect(received[0]).toMatchObject({
       channel: "feishu",
       eventType: "message_receive",
-      eventId: "evt-ws-4",
-      messageId: "ws_om_4",
+      eventId: "evt-ws-1",
+      messageId: "ws_om_1",
+      chatId: "oc_chat_1",
+      senderImUserId: "ou_sender_1",
       text: "长连接真实形状测试",
     });
   });
 
-  it("端到端：真实长连接形状但 token 被篡改 → handleRawEvent 403 拒绝，不转发给下游", async () => {
-    const envelope = buildLongConnectionEnvelope(
-      "im.message.receive_v1",
-      buildMessageReceiveEvent("ws_om_5"),
-      { token: "tampered" },
-    );
-    const result = await subscriber.handleRawEvent(envelope);
-    expect(result).toEqual({ accepted: false, httpStatus: 403, reason: "signature_invalid" });
-    expect(received).toHaveLength(0);
-  });
-
-  it("FEISHU_VERIFICATION_TOKEN 未配置时，真实长连接形状（即使合法）仍 fail-closed 拒绝", () => {
-    delete process.env.FEISHU_VERIFICATION_TOKEN;
-    const envelope = buildLongConnectionEnvelope(
-      "im.message.receive_v1",
-      buildMessageReceiveEvent("ws_om_6"),
-      { token: "anything" },
-    );
-    expect(adapter.verifySignature(envelope)).toBe(false);
-  });
-});
-
-describe("FeishuEventSubscriber.handleRawEvent（签名通过/失败两路径 + message_id 去重只处理一次）", () => {
-  let adapter: FeishuAdapter;
-  let dedupStore: FakeMessageDedupStore;
-  let subscriber: FeishuEventSubscriber;
-  let received: NormalizedImEvent[];
-  let warnSpy: jest.SpyInstance;
-
-  beforeEach(() => {
-    warnSpy = setupFeishuTestEnv();
-    adapter = new FeishuAdapter();
-    dedupStore = new FakeMessageDedupStore();
-    subscriber = new FeishuEventSubscriber(adapter, dedupStore);
-    received = [];
-    adapter.onEvent(async (event) => {
-      received.push(event);
-    });
-  });
-
-  afterEach(() => {
-    teardownFeishuTestEnv(warnSpy);
-  });
-
-  it("签名失败路径：403 拒绝，不转发给下游 onEvent 处理器", async () => {
-    const envelope = buildEnvelope(
-      "im.message.receive_v1",
-      "wrong-token",
-      buildMessageReceiveEvent("om_10"),
-    );
-    const result = await subscriber.handleRawEvent(envelope);
-    expect(result).toEqual({ accepted: false, httpStatus: 403, reason: "signature_invalid" });
-    expect(received).toHaveLength(0);
-  });
-
-  it("签名通过路径：200 接受，归一化事件正确转发给 onEvent 处理器", async () => {
-    const envelope = buildEnvelope(
-      "im.message.receive_v1",
-      VERIFICATION_TOKEN,
-      buildMessageReceiveEvent("om_11", "帮我建个任务"),
-      "evt-message-1",
-    );
-    const result = await subscriber.handleRawEvent(envelope);
+  it("真实展平形状 + 不携带 token（长连接协议不保证该字段）→ 仍放行（连接级鉴权已是信任边界）", async () => {
+    const data = buildFlatMessageReceiveEvent("ws_om_2", { eventId: "evt-ws-2" });
+    const result = await subscriber.handleRegisteredEvent("im.message.receive_v1", data);
     expect(result).toEqual({ accepted: true, httpStatus: 200 });
     expect(received).toHaveLength(1);
-    expect(received[0]).toMatchObject({
-      channel: "feishu",
-      eventType: "message_receive",
-      eventId: "evt-message-1",
-      messageId: "om_11",
-      chatId: "oc_chat_1",
-      senderImUserId: "ou_sender_1",
-      text: "帮我建个任务",
-    });
+    expect(received[0]).toMatchObject({ messageId: "ws_om_2" });
   });
 
-  it("message_id 去重：同一 message_id 重复推送只处理一次", async () => {
-    const envelope = buildEnvelope(
-      "im.message.receive_v1",
-      VERIFICATION_TOKEN,
-      buildMessageReceiveEvent("om_dup", "重复消息"),
-    );
+  it("真实展平形状 + token 存在但与配置值不符 → 403 拒绝，不转发下游（纵深防御生效）", async () => {
+    const data = buildFlatMessageReceiveEvent("ws_om_3", { token: "forged-token" });
+    const result = await subscriber.handleRegisteredEvent("im.message.receive_v1", data);
+    expect(result).toEqual({ accepted: false, httpStatus: 403, reason: "signature_invalid" });
+    expect(received).toHaveLength(0);
+  });
 
-    const first = await subscriber.handleRawEvent(envelope);
-    const second = await subscriber.handleRawEvent(envelope);
+  it("FEISHU_VERIFICATION_TOKEN 未配置时，真实展平形状（即使合法）仍 fail-closed 拒绝", async () => {
+    delete process.env.FEISHU_VERIFICATION_TOKEN;
+    const data = buildFlatMessageReceiveEvent("ws_om_4", { token: "anything" });
+    const result = await subscriber.handleRegisteredEvent("im.message.receive_v1", data);
+    expect(result).toEqual({ accepted: false, httpStatus: 403, reason: "signature_invalid" });
+    expect(received).toHaveLength(0);
+  });
+
+  it("bot 自己发出的消息（sender_type=bot）目前仍归一化转发（T08 范围内不做自身消息过滤，供 T28 层判断）", async () => {
+    // 说明：本卡不引入"忽略 bot 自己消息"的新过滤规则（原 v1/基线均未实现该
+    // 规则，PrismV3 参照实现在 handler 内部做，属于 bot 业务逻辑而非签名
+    // 校验层职责）；此用例仅确认 sender_type=bot 的消息不会被误判为非法结构
+    // 而拒绝——校验层与业务过滤层职责分离，业务过滤留给 T28 bot/orchestrator。
+    const data: Record<string, unknown> = {
+      event_id: "evt-ws-bot-1",
+      event_type: "im.message.receive_v1",
+      token: VERIFICATION_TOKEN,
+      sender: { sender_id: { open_id: "ou_bot_self" }, sender_type: "bot" },
+      message: {
+        message_id: "ws_om_bot_1",
+        chat_id: "oc_chat_1",
+        message_type: "text",
+        content: JSON.stringify({ text: "机器人自己发的" }),
+      },
+    };
+    const result = await subscriber.handleRegisteredEvent("im.message.receive_v1", data);
+    expect(result).toEqual({ accepted: true, httpStatus: 200 });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ senderImUserId: "ou_bot_self" });
+  });
+
+  it("真实展平形状 message_id 去重：同一 message_id 重复推送只处理一次", async () => {
+    const data = buildFlatMessageReceiveEvent("ws_om_dup", { token: VERIFICATION_TOKEN });
+
+    const first = await subscriber.handleRegisteredEvent("im.message.receive_v1", data);
+    const second = await subscriber.handleRegisteredEvent("im.message.receive_v1", data);
 
     expect(first).toEqual({ accepted: true, httpStatus: 200 });
     expect(second).toEqual({
@@ -367,33 +348,14 @@ describe("FeishuEventSubscriber.handleRawEvent（签名通过/失败两路径 + 
     expect(received).toHaveLength(1);
   });
 
-  it("不同 message_id 各自独立处理，不被误判为重复", async () => {
-    const envelopeA = buildEnvelope(
-      "im.message.receive_v1",
-      VERIFICATION_TOKEN,
-      buildMessageReceiveEvent("om_a"),
-    );
-    const envelopeB = buildEnvelope(
-      "im.message.receive_v1",
-      VERIFICATION_TOKEN,
-      buildMessageReceiveEvent("om_b"),
-    );
-
-    await subscriber.handleRawEvent(envelopeA);
-    await subscriber.handleRawEvent(envelopeB);
-
-    expect(received).toHaveLength(2);
-    expect(received.map((event) => event.messageId)).toEqual(["om_a", "om_b"]);
-  });
-
-  it("card.action.trigger 事件正确归一化 cardActionValue，且不受 message_id 去重影响", async () => {
-    const envelope = buildEnvelope("card.action.trigger", VERIFICATION_TOKEN, {
+  it("真实展平形状 card.action.trigger 事件正确归一化 cardActionValue", async () => {
+    const data: Record<string, unknown> = {
+      event_id: "evt-ws-card-1",
+      token: VERIFICATION_TOKEN,
       open_id: "ou_sender_1",
-      token: "card-token-1",
       action: { value: { botActionLogId: "log-1", decision: "confirm" }, tag: "button" },
-    });
-
-    const result = await subscriber.handleRawEvent(envelope);
+    };
+    const result = await subscriber.handleRegisteredEvent("card.action.trigger", data);
     expect(result).toEqual({ accepted: true, httpStatus: 200 });
     expect(received).toHaveLength(1);
     expect(received[0]).toMatchObject({
@@ -402,25 +364,83 @@ describe("FeishuEventSubscriber.handleRawEvent（签名通过/失败两路径 + 
     });
   });
 
-  it("contact.user.updated_v3 事件正确归一化 contactChange", async () => {
-    const changedEvent = { user_id: { open_id: "ou_2" }, name: "张三" };
-    const envelope = buildEnvelope("contact.user.updated_v3", VERIFICATION_TOKEN, changedEvent);
-
-    const result = await subscriber.handleRawEvent(envelope);
+  it("真实展平形状 contact.user.updated_v3 事件正确归一化 contactChange（取展平后的 object 字段）", async () => {
+    const changedObject = { user_id: { open_id: "ou_2" }, name: "张三" };
+    const data: Record<string, unknown> = {
+      event_id: "evt-ws-contact-1",
+      token: VERIFICATION_TOKEN,
+      event_type: "contact.user.updated_v3",
+      object: changedObject,
+    };
+    const result = await subscriber.handleRegisteredEvent("contact.user.updated_v3", data);
     expect(result).toEqual({ accepted: true, httpStatus: 200 });
     expect(received[0]).toMatchObject({
       eventType: "contact_user_updated",
-      contactChange: changedEvent,
+      contactChange: changedObject,
     });
   });
 
+  it("已解析事件不是合法对象（非 record）→ 403 拒绝", async () => {
+    const result = await subscriber.handleRegisteredEvent("im.message.receive_v1", "not-an-object");
+    expect(result).toEqual({ accepted: false, httpStatus: 403, reason: "signature_invalid" });
+    expect(received).toHaveLength(0);
+  });
+});
+
+describe("FeishuEventSubscriber.handleRegisteredEvent（不支持事件类型/多事件独立处理）", () => {
+  let adapter: FeishuAdapter;
+  let dedupStore: FakeMessageDedupStore;
+  let subscriber: FeishuEventSubscriber;
+  let received: NormalizedImEvent[];
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    warnSpy = setupFeishuTestEnv();
+    adapter = new FeishuAdapter();
+    dedupStore = new FakeMessageDedupStore();
+    subscriber = new FeishuEventSubscriber(adapter, dedupStore);
+    received = [];
+    adapter.onEvent(async (event) => {
+      received.push(event);
+    });
+  });
+
+  afterEach(() => {
+    teardownFeishuTestEnv(warnSpy);
+  });
+
+  it("不同 message_id 各自独立处理，不被误判为重复", async () => {
+    const dataA: Record<string, unknown> = {
+      event_id: "evt-a",
+      token: VERIFICATION_TOKEN,
+      sender: { sender_id: { open_id: "ou_sender_1" } },
+      message: {
+        message_id: "om_a",
+        chat_id: "oc_chat_1",
+        message_type: "text",
+        content: JSON.stringify({ text: "a" }),
+      },
+    };
+    const dataB: Record<string, unknown> = {
+      ...dataA,
+      event_id: "evt-b",
+      message: { ...(dataA.message as Record<string, unknown>), message_id: "om_b" },
+    };
+
+    await subscriber.handleRegisteredEvent("im.message.receive_v1", dataA);
+    await subscriber.handleRegisteredEvent("im.message.receive_v1", dataB);
+
+    expect(received).toHaveLength(2);
+    expect(received.map((event) => event.messageId)).toEqual(["om_a", "om_b"]);
+  });
+
   it("不支持的事件类型：200 但不转发，不视为签名问题", async () => {
-    const envelope = buildEnvelope(
-      "some.unsupported.event_v1",
-      VERIFICATION_TOKEN,
-      { anything: true },
-    );
-    const result = await subscriber.handleRawEvent(envelope);
+    const data: Record<string, unknown> = {
+      event_id: "evt-unsupported",
+      token: VERIFICATION_TOKEN,
+      anything: true,
+    };
+    const result = await subscriber.handleRegisteredEvent("some.unsupported.event_v1", data);
     expect(result).toEqual({
       accepted: false,
       httpStatus: 200,
