@@ -12,7 +12,8 @@
     "next": "16.2.10",
     "react": "19.2.7",
     "react-dom": "19.2.7",
-    "@mediahub/ui-mobile": "workspace:*"
+    "@mediahub/ui-mobile": "workspace:*",
+    "@mediahub/ui-shared": "workspace:*"
   },
   "devDependencies": {
     "@mediahub/config": "workspace:*",

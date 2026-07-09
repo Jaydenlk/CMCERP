@@ -209,6 +209,9 @@ importers:
       '@mediahub/ui-mobile':
         specifier: workspace:*
         version: link:../../packages/ui-mobile
+      '@mediahub/ui-shared':
+        specifier: workspace:*
+        version: link:../../packages/ui-shared
       next:
         specifier: 16.2.10
         version: 16.2.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -343,6 +346,10 @@ importers:
         version: 8.62.1(eslint@10.6.0)(typescript@6.0.3)
 
   packages/ui-mobile:
+    dependencies:
+      '@mediahub/ui-shared':
+        specifier: workspace:*
+        version: link:../ui-shared
     devDependencies:
       '@mediahub/config':
         specifier: workspace:*

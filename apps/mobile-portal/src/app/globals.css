@@ -44,6 +44,20 @@ select {
   }
 }
 
+/* ChatWidget（T33）bot 消息 streaming 态的"正在输入"三点呼吸动效，同上约定由宿主 app 提供。 */
+@keyframes mediahub-chat-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
