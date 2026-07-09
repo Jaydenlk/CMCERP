@@ -64,6 +64,7 @@ import { DashboardModule } from "./modules/dashboard/dashboard.module";
 import { ScheduleDomainModule } from "./modules/schedule/schedule.module";
 import { RecruitmentModule } from "./modules/recruitment/recruitment.module";
 import { BotModule } from "./modules/bot/bot.module";
+import { DelegationModule } from "./modules/bot/delegation/delegation.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -139,6 +140,17 @@ const persistenceImports = isPersistenceConfigured
       // 实现端到端 loop（收→👀→GLM→回→撤👀）。同 T18/T25/T26/T39 先例，
       // 最终是否保留在 `AppModule` 由 leader 合并阶段决策。
       BotModule,
+      // T48a（delegation 数据地基：实体+状态机守卫+迁移+repository/service
+      // 骨架）：worktree 纪律要求本卡自身不改 app.module.ts（见
+      // `delegation.module.ts` 头部注释，避免与并行任务同改一份文件冲突），
+      // 接线留给 leader 集成阶段处理，同 T18/T25/T26/T28/T39 先例——审计
+      // （AUDIT-T48a.md §2.4）已独立验证过 DelegationModule 真实 DI 装配
+      // 无 UnknownDependenciesException/EntityMetadataNotFoundError，此处
+      // 正式接线为常驻装配（而非审计时的临时验证后撤销）。委托编排业务逻辑
+      // （docs/09 §3.3/§3.4）与主动外呼能力属于 T48b 范围，本次接线仅使
+      // T48a 已完工的地基（实体/状态机/repository/service）在真实 AppModule
+      // 中可被后续 T48b 依赖注入使用。
+      DelegationModule,
     ]
   : [];
 
