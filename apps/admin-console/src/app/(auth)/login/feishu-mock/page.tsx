@@ -19,6 +19,16 @@ export default async function FeishuMockPage({
     state: state ?? "",
     redirect: redirect ?? "/home",
   });
+  const systemAdminParams = new URLSearchParams({
+    code: "mock_success_code_sa",
+    state: state ?? "",
+    redirect: redirect ?? "/home",
+  });
+  const staffParams = new URLSearchParams({
+    code: "mock_success_code_staff",
+    state: state ?? "",
+    redirect: redirect ?? "/home",
+  });
   const needsRegistrationParams = new URLSearchParams({
     code: "mock_needs_registration",
     state: state ?? "",
@@ -32,7 +42,15 @@ export default async function FeishuMockPage({
         <h1 className={styles.title}>飞书 · 授权登录</h1>
         <p className={styles.desc}>MediaHub 请求获取你的飞书身份信息以完成登录（真实环境将展示飞书官方授权页）</p>
         <a className={styles.primaryLink} href={`/login/callback?${successParams.toString()}`}>
-          同意并登录
+          同意并登录（部长）
+        </a>
+        {/* T22 增量：贡献度模块权重配置页要求 `+SA`、排行榜脱敏要求区分干事视角，
+            这两个身份分支供开发/Playwright 验收直接切换，不新增登录方式本身。 */}
+        <a className={styles.secondaryLink} href={`/login/callback?${systemAdminParams.toString()}`}>
+          模拟：以系统管理员（+SA）身份登录
+        </a>
+        <a className={styles.secondaryLink} href={`/login/callback?${staffParams.toString()}`}>
+          模拟：以干事身份登录
         </a>
         <a className={styles.secondaryLink} href={`/login/callback?${needsRegistrationParams.toString()}`}>
           模拟：这个飞书账号还没绑定成员

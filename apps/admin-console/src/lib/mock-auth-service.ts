@@ -8,6 +8,8 @@ import {
   MOCK_EXISTING_MEMBER_STUDENT_IDS,
   MOCK_FEISHU_MEMBER,
   MOCK_INVITE_CODES,
+  MOCK_STAFF_MEMBER,
+  MOCK_SYSTEM_ADMIN_MEMBER,
 } from "./mock-auth-data";
 import { encodeMockToken, type MockSessionPayload } from "./mock-session";
 
@@ -52,6 +54,17 @@ function toPublicMember(
   };
 }
 
+/**
+ * T22 增量：`code` 到 mock 身份的映射表——`mock_success_code` 保留 T09 既有
+ * 部长身份不变（不破坏既有验收链路），新增两支供本任务验收"+SA 门槛"与
+ * "干事只看自己"边界场景，见 `feishu-mock/page.tsx` 新增的两个入口链接。
+ */
+const FEISHU_MOCK_CODE_MEMBER: Record<string, MockSessionPayload> = {
+  mock_success_code: MOCK_FEISHU_MEMBER,
+  mock_success_code_sa: MOCK_SYSTEM_ADMIN_MEMBER,
+  mock_success_code_staff: MOCK_STAFF_MEMBER,
+};
+
 // ---------------------------------------------------------------------
 // GET /auth/feishu/authorize-url — 对应《接口》§2.1 行 1
 // ---------------------------------------------------------------------
@@ -84,8 +97,9 @@ export function handleFeishuCallback(code: string | null, state: string | null):
   if (code === "mock_needs_registration") {
     return { needsRegistration: true, feishuUserId: "mock-feishu-uid-001" };
   }
-  const token = encodeMockToken(MOCK_FEISHU_MEMBER);
-  return { token, member: toPublicMember(MOCK_FEISHU_MEMBER, "feishu") };
+  const member = FEISHU_MOCK_CODE_MEMBER[code] ?? MOCK_FEISHU_MEMBER;
+  const token = encodeMockToken(member);
+  return { token, member: toPublicMember(member, "feishu") };
 }
 
 // ---------------------------------------------------------------------

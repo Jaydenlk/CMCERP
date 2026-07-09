@@ -1,0 +1,98 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.subtitle {
+  font-size: 13px;
+  color: var(--color-muted-foreground);
+  margin: 0;
+}
+
+/* 子导航（L0 层，四类页面互斥并列——frontend-logic-design MECE 检查：
+   个人曲线/排行榜/荣誉徽章/权重配置回答四个互不重叠的问题，见任务交付
+   报告"信息架构诊断报告"）。样式沿用登录页 tablist 的视觉语言（次要 tab
+   为文字链接观感），但这里四项权重相同（不是登录页那种主次不对等场景），
+   统一用下划线指示当前项。 */
+.tabs {
+  display: flex;
+  gap: var(--space-6);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.tab {
+  padding: var(--space-3) 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-muted-foreground);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.tabActive {
+  color: var(--color-foreground);
+  font-weight: 700;
+  border-bottom-color: var(--color-accent);
+}
+
+.card {
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  padding: var(--space-8);
+}
+
+.loading {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.errorBanner {
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  background: var(--color-destructive-bg);
+  color: var(--color-destructive);
+  font-size: 13px;
+}
+
+.messageBanner {
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 13px;
+}
+
+/* 权限拦截（403）态 —— 与"加载中/网络错误"视觉区分：不是暂时性问题，
+   是"你确实不该看这里"，用中性而非危险色，避免用户以为系统故障。 */
+.forbidden {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 64px 24px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.forbiddenTitle {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-foreground);
+  margin: 0;
+}
