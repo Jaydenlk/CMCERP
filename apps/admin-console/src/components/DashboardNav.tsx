@@ -21,6 +21,14 @@
 // 完全由 mock BFF 决定，本文件不做角色预判）。`/notification-rules` 与既有
 // 9 项前缀互不重叠，沿用同一"最长匹配前缀"高亮规则无需额外处理；同样追加
 // 在数组末尾，不打乱既有顺序。
+// T41 增量：追加"招新管理"导航项，指向 `/recruitment/applications`（报名
+// 审批是招新模块的高频落点，邀请码管理通过该页面内链接进入，不再单独占用
+// 一个顶层导航项——admin-console 顶层导航条已有 10 项，招新只新增 1 项而非
+// 2 项，避免导航项持续膨胀，同 frontend-logic-design 诊断结论"两个子域不用
+// Tab 合并但也不必都升为顶层导航项"）。`/recruitment` 前缀与既有 10 项互不
+// 重叠，沿用同一"最长匹配前缀"高亮规则无需额外处理；`/recruitment/applications`
+// 与 `/recruitment/invite-codes` 共享 `/recruitment` 之下的两个子路径，
+// 两者互不为对方前缀，不产生二义匹配。追加在数组末尾，不打乱既有 10 项顺序。
 import { usePathname } from "next/navigation";
 import { Nav, type NavItem } from "@mediahub/ui-desktop";
 
@@ -40,6 +48,7 @@ const NAV_ITEMS: Omit<NavItem, "active">[] = [
   { label: "数据看板", href: "/dashboard" },
   { label: "排班表", href: "/schedule" },
   { label: "通知规则", href: "/notification-rules" },
+  { label: "招新管理", href: "/recruitment/applications" },
 ];
 
 function computeActiveHref(pathname: string): string | null {

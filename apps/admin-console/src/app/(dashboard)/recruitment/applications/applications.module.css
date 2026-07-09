@@ -1,0 +1,111 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.hint {
+  color: var(--color-muted-foreground);
+  font-size: 13px;
+  margin: -8px 0 0;
+}
+
+.batchHint {
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-muted, #e8ecf1);
+  color: var(--color-muted-foreground);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.filters {
+  display: flex;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.filterField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+.filterField select {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  font-size: 13px;
+  min-width: 160px;
+  background: var(--color-card);
+  color: var(--color-foreground);
+}
+
+.rowActions {
+  display: flex;
+  gap: 12px;
+}
+
+.actionLinkPrimary,
+.actionLinkDanger {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.actionLinkPrimary {
+  color: var(--color-accent, #0369a1);
+}
+
+.actionLinkDanger {
+  color: var(--color-destructive, #dc2626);
+}
+
+.actionLinkPrimary:disabled,
+.actionLinkDanger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.noAction {
+  color: var(--color-muted-foreground);
+}
+
+.loading {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.messageBanner {
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+}
+
+.messageBanner[data-tone="success"] {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.messageBanner[data-tone="error"] {
+  background: var(--color-destructive-bg, #fef2f2);
+  color: var(--color-destructive, #dc2626);
+}
