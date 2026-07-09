@@ -13,6 +13,10 @@
 // 一致性矩阵：导航高亮状态必须互斥，不得多选）。
 // T22 增量：追加"贡献度"导航项，指向 `/contribution`（个人曲线，最贴近"干事只能
 // 看自己"的默认落点，见 `contribution/page.tsx` 头部注释）。
+// T27 增量：追加"知识库"/"数据看板"/"排班表"三个导航项（任务卡 T27 交付物）。
+// 沿用同一"最长匹配前缀"高亮规则，三个新 href 与既有 6 项互不重叠前缀，
+// 无需额外处理；数组顺序即导航展示顺序，新项追加在末尾，不打乱既有顺序
+// （避免用户已形成的导航位置记忆被打乱，ui-ux-pro-max `navigation-consistency`）。
 import { usePathname } from "next/navigation";
 import { Nav, type NavItem } from "@mediahub/ui-desktop";
 
@@ -28,6 +32,9 @@ const NAV_ITEMS: Omit<NavItem, "active">[] = [
   { label: "借还审批", href: "/equipment/borrow-records" },
   { label: "项目看板", href: "/projects" },
   { label: "贡献度", href: "/contribution" },
+  { label: "知识库", href: "/knowledge" },
+  { label: "数据看板", href: "/dashboard" },
+  { label: "排班表", href: "/schedule" },
 ];
 
 function computeActiveHref(pathname: string): string | null {

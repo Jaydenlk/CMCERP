@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readMockSession } from "../../../../lib/mock-session";
 import { computeMockRoleCodes } from "../../../../lib/mock-role";
+import type { MockKnowledgeItemType, MockKnowledgePublishStatus } from "../../../../lib/mock-knowledge-data";
 import {
   createKnowledgeItem,
   listKnowledgeItems,
@@ -21,8 +22,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const tagsParam = params.getAll("tags");
   try {
     const result = listKnowledgeItems(caller, {
-      itemType: (params.get("itemType") as never) ?? undefined,
-      publishStatus: (params.get("publishStatus") as never) ?? undefined,
+      itemType: (params.get("itemType") as MockKnowledgeItemType | null) ?? undefined,
+      publishStatus: (params.get("publishStatus") as MockKnowledgePublishStatus | null) ?? undefined,
       keyword: params.get("keyword") ?? undefined,
       tags: tagsParam.length ? tagsParam : undefined,
       page: params.get("page") ? Number(params.get("page")) : undefined,
