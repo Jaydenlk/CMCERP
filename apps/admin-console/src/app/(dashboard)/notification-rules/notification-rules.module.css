@@ -1,0 +1,287 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.subtitle {
+  font-size: 13px;
+  color: var(--color-muted-foreground);
+  margin: 0;
+}
+
+.card {
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  padding: var(--space-8);
+}
+
+.loading {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.errorBanner {
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  background: var(--color-destructive-bg);
+  color: var(--color-destructive);
+  font-size: 13px;
+}
+
+.messageBanner {
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 13px;
+}
+
+/* 权限拦截（403）态 —— 与"加载中/网络错误"视觉区分：不是暂时性问题，
+   是"你确实不该看这里"，用中性而非危险色，避免用户以为系统故障。
+   （同 `contribution/contribution.module.css` .forbidden 既有先例） */
+.forbidden {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 64px 24px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.forbiddenTitle {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-foreground);
+  margin: 0;
+}
+
+/* —— L0 概览：规则列表 —— */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 380px) 1fr;
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.ruleList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ruleRow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+  text-align: left;
+  cursor: pointer;
+  min-height: 44px;
+}
+
+.ruleRowActive {
+  border-color: var(--color-accent, #0369a1);
+  background: #f0f9ff;
+}
+
+.ruleRowTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.ruleRowMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+/* —— L1/L2 编辑表单 —— */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.helperText {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+  margin: 0;
+}
+
+.checkboxGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.checkboxLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  min-height: 32px;
+}
+
+.select {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  font-size: 14px;
+  background: var(--color-card);
+  color: var(--color-foreground);
+  min-height: 44px;
+  max-width: 320px;
+}
+
+/* 渠道顺序列表——上下移动按钮为主要交互（键盘可达、无需拖拽库），
+   拖拽把手仅作视觉暗示（ui-ux-pro-max gesture-alternative：不得仅靠手势）。 */
+.channelList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 420px;
+}
+
+.channelRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+  min-height: 44px;
+}
+
+.channelRowHint {
+  flex-basis: 100%;
+  margin-left: 26px;
+}
+
+.channelHandle {
+  color: var(--color-muted-foreground);
+  font-size: 14px;
+  user-select: none;
+}
+
+.channelOrder {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+  width: 18px;
+}
+
+.channelName {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.channelMoveGroup {
+  display: flex;
+  gap: 4px;
+}
+
+.moveButton {
+  min-height: 32px;
+  min-width: 32px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.moveButton:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.channelPicker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.channelPickerChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.channelPickerChipActive {
+  border-color: var(--color-accent, #0369a1);
+  background: #f0f9ff;
+  font-weight: 600;
+}
+
+/* 免打扰关闭警示 —— 常驻可见（非 toast 一闪而过），呼应硬约束
+   "禁止无提示静默保存"：只要 quietHoursRespected=false 就必须一直显示，
+   不随时间自动消失。 */
+.quietHoursWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 13px;
+  border: 1px solid #fcd34d;
+}
+
+.formActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.emptyDetail {
+  padding: 64px 24px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+  font-size: 13px;
+}

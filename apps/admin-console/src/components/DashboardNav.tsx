@@ -17,6 +17,10 @@
 // 沿用同一"最长匹配前缀"高亮规则，三个新 href 与既有 6 项互不重叠前缀，
 // 无需额外处理；数组顺序即导航展示顺序，新项追加在末尾，不打乱既有顺序
 // （避免用户已形成的导航位置记忆被打乱，ui-ux-pro-max `navigation-consistency`）。
+// T38 增量：追加"通知规则"导航项（任务卡 T38 交付物，`+SA` 门槛，403 拦截
+// 完全由 mock BFF 决定，本文件不做角色预判）。`/notification-rules` 与既有
+// 9 项前缀互不重叠，沿用同一"最长匹配前缀"高亮规则无需额外处理；同样追加
+// 在数组末尾，不打乱既有顺序。
 import { usePathname } from "next/navigation";
 import { Nav, type NavItem } from "@mediahub/ui-desktop";
 
@@ -35,6 +39,7 @@ const NAV_ITEMS: Omit<NavItem, "active">[] = [
   { label: "知识库", href: "/knowledge" },
   { label: "数据看板", href: "/dashboard" },
   { label: "排班表", href: "/schedule" },
+  { label: "通知规则", href: "/notification-rules" },
 ];
 
 function computeActiveHref(pathname: string): string | null {
