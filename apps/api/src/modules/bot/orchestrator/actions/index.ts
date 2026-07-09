@@ -27,12 +27,21 @@ import { MemberSkill } from "../../../org/entities/member-skill.entity";
 import { TimetableSlot } from "../../../org/timetable/entities/timetable-slot.entity";
 import { TimetableSubmission } from "../../../org/timetable/entities/timetable-submission.entity";
 import type { Repository } from "typeorm";
+import { TimetableService } from "../../../org/timetable/timetable.service";
+import { DashboardService } from "../../../dashboard/dashboard.service";
+import { EquipmentService } from "../../../equipment/equipment.service";
+import { Project } from "../../../project/entities/project.entity";
+import { BorrowRecord } from "../../../equipment/entities/borrow-record.entity";
+import { Equipment } from "../../../equipment/entities/equipment.entity";
 
 import { CreateTaskAction, type TaskTypeCodeResolver } from "./create-task.action";
 import { RequestMissingInfoAction, type RoundCountTracker } from "./request-missing-info.action";
 import { RecommendAssigneesAction } from "./recommend-assignees.action";
 import { DispatchTaskInvitationAction } from "./dispatch-task-invitation.action";
 import { UpdateTaskProgressAction } from "./update-task-progress.action";
+import { QueryDataAction } from "./query-data.action";
+import { RequestEquipmentBorrowAction } from "./request-equipment-borrow.action";
+import { ReturnEquipmentAction } from "./return-equipment.action";
 
 /** `create_task` 的 `taskTypeCode → taskTypeId` 解析器的最小可用实现（按 `code` 唯一索引查表，见 `TaskType` 实体注释）。 */
 export function makeTaskTypeCodeResolver(taskTypeRepo: {
@@ -86,3 +95,38 @@ export function registerTaskTools(registry: ActionRegistry, deps: TaskToolsDeps)
 //   export function registerTimetableTools(registry: ActionRegistry, deps: TimetableToolsDeps): void { ... }
 //   export function registerHandoffTools(registry: ActionRegistry, deps: HandoffToolsDeps): void { ... }
 //   ……各自独立函数，不修改 `registerTaskTools()` 函数体。
+
+/** T31 工具集 C（查询与设备）所需的外部依赖显式清单——`bot.module.ts` 按此形状组装真实 Nest provider 实例。 */
+export interface QueryEquipmentToolsDeps {
+  timetableService: TimetableService;
+  dashboardService: DashboardService;
+  equipmentService: EquipmentService;
+  projectRepo: Repository<Project>;
+  borrowRecordRepo: Repository<BorrowRecord>;
+  equipmentRepo: Repository<Equipment>;
+}
+
+/**
+ * T31 三个工具（query_data/request_equipment_borrow/return_equipment）
+ * 注册入口——`bot.module.ts` `onModuleInit()` 追加一行调用本函数即可让
+ * 全部三个工具对 GLM 可见（`registry.toToolDefinitions()` 自动纳入）。
+ * 照抄 T29 `registerTaskTools()` 的模式：deps 是显式清单，函数体内
+ * `new Xxx(...deps)` 后 `registry.register(...)`，不反向查询容器。
+ */
+export function registerQueryEquipmentTools(
+  registry: ActionRegistry,
+  deps: QueryEquipmentToolsDeps,
+): void {
+  registry.register(
+    new QueryDataAction(
+      deps.timetableService,
+      deps.dashboardService,
+      deps.equipmentService,
+      deps.projectRepo,
+    ),
+  );
+  registry.register(new RequestEquipmentBorrowAction(deps.equipmentService));
+  registry.register(
+    new ReturnEquipmentAction(deps.equipmentService, deps.borrowRecordRepo, deps.equipmentRepo),
+  );
+}

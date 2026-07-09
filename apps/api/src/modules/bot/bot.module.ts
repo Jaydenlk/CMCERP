@@ -31,8 +31,24 @@ import { ConversationSession } from "./entities/conversation-session.entity";
 import { ConversationMessage } from "./entities/conversation-message.entity";
 import { BotActionLog } from "./entities/bot-action-log.entity";
 import { OrchestratorService } from "./orchestrator/orchestrator.service";
-import { registerTaskTools, makeTaskTypeCodeResolver } from "./orchestrator/actions";
+import {
+  registerTaskTools,
+  makeTaskTypeCodeResolver,
+  registerQueryEquipmentTools,
+} from "./orchestrator/actions";
 import { TASK_TOOLS_MOCK_RULES } from "./orchestrator/actions/task-tools.mock-rules";
+// T31 工具集 C（查询与设备）依赖面——`query_data`/`request_equipment_borrow`/
+// `return_equipment` 分别复用 §3 已落地的 REST 服务层（不新开权限口子，
+// 见《任务卡》T31 禁止触碰清单第一条）：
+import { TimetableModule } from "../org/timetable/timetable.module";
+import { TimetableService } from "../org/timetable/timetable.service";
+import { DashboardModule } from "../dashboard/dashboard.module";
+import { DashboardService } from "../dashboard/dashboard.service";
+import { EquipmentModule } from "../equipment/equipment.module";
+import { EquipmentService } from "../equipment/equipment.service";
+import { Project } from "../project/entities/project.entity";
+import { BorrowRecord } from "../equipment/entities/borrow-record.entity";
+import { Equipment } from "../equipment/entities/equipment.entity";
 
 @Module({
   imports: [
@@ -54,6 +70,14 @@ import { TASK_TOOLS_MOCK_RULES } from "./orchestrator/actions/task-tools.mock-ru
       Task,
       TaskType,
       TaskAssignment,
+      // T31 工具集 C 依赖面——`query_data`（project_progress 模糊项目名
+      // 匹配需直读 `Project` 表）+ `return_equipment`（按调用者名下在借
+      // 记录消歧需直读 `BorrowRecord`/`Equipment` 表），其余读写均经下方
+      // `EquipmentService`/`DashboardService`/`TimetableService` 完成
+      // （不重复声明这三个 Module 各自 `forFeature()` 已覆盖的表）。
+      Project,
+      BorrowRecord,
+      Equipment,
     ]),
     LlmModule,
     ImGatewayModule,
@@ -62,6 +86,13 @@ import { TASK_TOOLS_MOCK_RULES } from "./orchestrator/actions/task-tools.mock-ru
     // update_task_progress）复用该服务层，不重新实现校验/状态机逻辑
     // （《接口设计》§4.0 第3点不变量）。
     TaskModule,
+    // T31 工具集 C 依赖面——三个模块各自 export 对应 Service，`query_data`/
+    // `request_equipment_borrow`/`return_equipment` 复用这些已落地的 §3
+    // REST 服务层（《任务卡》T31 禁止触碰清单第一条："不允许 Bot 侧另开
+    // 权限口子"）。
+    TimetableModule,
+    DashboardModule,
+    EquipmentModule,
   ],
   providers: [OrchestratorService],
   exports: [OrchestratorService],
