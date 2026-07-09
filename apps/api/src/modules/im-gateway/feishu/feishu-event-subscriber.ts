@@ -124,6 +124,25 @@ class FeishuLongConnectionDispatcher extends EventDispatcher {
  * `WSClient` 仍然使用官方实现处理连接建立、重连、心跳、protobuf 分片重组等
  * 无法自行安全重造的传输层职责（`communicate()`/`handleEventData()` 已确认
  * 最终会把重组后的 JSON 事件 body 原样传给 `eventDispatcher.invoke()`）。
+ *
+ * T08FIX（真实联调实证补充，2026-07-09）：上一段"原样传给 invoke()"的判定
+ * 属实，但 `raw` 的具体形状此前未经真实验证——真实联调（真实飞书凭证起
+ * 长连接、真人发消息）打出 `[feishu] 签名/Token 校验未通过，事件已拒绝
+ * （403）`，暴露原实现对 `raw` 形状的假设有误。复核 `@larksuiteoapi/node-sdk@1.68.0`
+ * 源码（`lib/index.js` `WSClient.handleEventData()` → `DataCache.mergeData()`：
+ * 单帧事件 `sum===1` 时直接 `JSON.parse(该帧 payload 字节)` 后原样返回，
+ * 不含 `encrypt` 字段、未经 `RequestHandle.parse()`/`checkIsEventValidated()`）
+ * 与官方 README（`README.zh.md` "长连接模式...只在建连时进行鉴权，后续
+ * 事件推送均为明文数据，无需开发者再处理解密和验签逻辑"）确认：`raw` 是
+ * 不含 `encrypt` 的明文 `{schema:"2.0", header, event}`——`header.token`
+ * 字段本身官方文档示例仍会给出，但 SDK 官方 WS 示例与文档均未要求/依赖
+ * 应用层再校验它，长连接场景的信任边界是 `WSClient` 建连时的
+ * `appId`/`appSecret` 握手。`FeishuAdapter.verifyAndDecode()` 现按
+ * `envelope.source`（`"webhook"` vs `"long_connection"`，见
+ * `feishu.adapter.ts`）分流校验语义，长连接分支不再要求 `header.token`
+ * 必须存在，但存在时仍做纵深防御比对；webhook 分支（当前代码库未挂载
+ * 对应 HTTP 路由，前瞻兼容保留）规则不变。安全论证与 STOP 点判断见任务
+ * 交付报告 `FIX-T08-feishu.md`「安全模型」一节。
  */
 @Injectable()
 export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {

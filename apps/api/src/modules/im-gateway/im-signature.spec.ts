@@ -168,6 +168,132 @@ describe("FeishuAdapter.verifySignature（危险区：未过校验的入站事�
   });
 });
 
+/**
+ * T08FIX：真实长连接事件形状回归（防 mock 再固化错误假设）。
+ *
+ * 真实联调（真实飞书凭证起长连接 + 真人发消息）实测暴露：原实现把 webhook
+ * 与长连接两种来源事件按同一套规则校验，而真实长连接投递的是**不含
+ * `encrypt` 字段**的明文 `{schema:"2.0", header, event}`（`@larksuiteoapi/node-sdk@1.68.0`
+ * `lib/index.js` `WSClient.handleEventData()` → `DataCache.mergeData()`
+ * 单帧场景 `JSON.parse(帧 payload 字节)` 后原样返回，未经 SDK 自带的
+ * `RequestHandle.parse()`/`checkIsEventValidated()`；官方 `README.zh.md`
+ * 明确"长连接模式...只在建连时进行鉴权，后续事件推送均为明文数据，无需
+ * 开发者再处理解密和验签逻辑"）。以下用例专门构造这一真实形状（不携带
+ * `encrypt`，且额外覆盖 `header.token` 缺失的情况——长连接协议不保证/
+ * 不要求该字段），断言合法来源放行、伪造/篡改来源仍 403 拒绝。
+ */
+describe("真实长连接事件形状（T08FIX：无 encrypt 信封 + header.token 可能缺失）", () => {
+  let adapter: FeishuAdapter;
+  let dedupStore: FakeMessageDedupStore;
+  let subscriber: FeishuEventSubscriber;
+  let received: NormalizedImEvent[];
+  let warnSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    warnSpy = setupFeishuTestEnv();
+    adapter = new FeishuAdapter();
+    dedupStore = new FakeMessageDedupStore();
+    subscriber = new FeishuEventSubscriber(adapter, dedupStore);
+    received = [];
+    adapter.onEvent(async (event) => {
+      received.push(event);
+    });
+  });
+
+  afterEach(() => {
+    teardownFeishuTestEnv(warnSpy);
+  });
+
+  /** 真实长连接明文信封：无 `encrypt` 字段，`header` 可选携带 `token` */
+  function buildLongConnectionEnvelope(
+    eventType: string,
+    event: unknown,
+    options: { token?: string; eventId?: string } = {},
+  ) {
+    const header: Record<string, unknown> = {
+      event_id: options.eventId ?? "evt-ws-1",
+      create_time: "1700000000000",
+      event_type: eventType,
+      tenant_key: "tenant-1",
+      app_id: "cli_test",
+    };
+    if (options.token !== undefined) {
+      header.token = options.token;
+    }
+    return { schema: "2.0", header, event };
+  }
+
+  it("真实长连接形状 + header.token 与配置值一致 → 放行进下游（FeishuAdapter.verifySignature 层）", () => {
+    const envelope = buildLongConnectionEnvelope(
+      "im.message.receive_v1",
+      buildMessageReceiveEvent("ws_om_1"),
+      { token: VERIFICATION_TOKEN },
+    );
+    expect(adapter.verifySignature(envelope)).toBe(true);
+    const decoded = adapter.verifyAndDecode(envelope);
+    expect(decoded?.source).toBe("long_connection");
+  });
+
+  it("真实长连接形状 + header 不携带 token（长连接协议不保证该字段）→ 仍放行（连接级鉴权已是信任边界）", () => {
+    const envelope = buildLongConnectionEnvelope(
+      "im.message.receive_v1",
+      buildMessageReceiveEvent("ws_om_2"),
+    );
+    expect(adapter.verifySignature(envelope)).toBe(true);
+    const decoded = adapter.verifyAndDecode(envelope);
+    expect(decoded?.source).toBe("long_connection");
+    expect(decoded?.header.token).toBeUndefined();
+  });
+
+  it("真实长连接形状 + header.token 存在但与配置值不符 → 拒绝 403（纵深防御：token 存在时仍比对）", () => {
+    const envelope = buildLongConnectionEnvelope(
+      "im.message.receive_v1",
+      buildMessageReceiveEvent("ws_om_3"),
+      { token: "forged-token" },
+    );
+    expect(adapter.verifySignature(envelope)).toBe(false);
+  });
+
+  it("端到端：真实长连接形状（无 token）经 handleRawEvent 放行，归一化事件正确转发给 onEvent", async () => {
+    const envelope = buildLongConnectionEnvelope(
+      "im.message.receive_v1",
+      buildMessageReceiveEvent("ws_om_4", "长连接真实形状测试"),
+      { eventId: "evt-ws-4" },
+    );
+    const result = await subscriber.handleRawEvent(envelope);
+    expect(result).toEqual({ accepted: true, httpStatus: 200 });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      channel: "feishu",
+      eventType: "message_receive",
+      eventId: "evt-ws-4",
+      messageId: "ws_om_4",
+      text: "长连接真实形状测试",
+    });
+  });
+
+  it("端到端：真实长连接形状但 token 被篡改 → handleRawEvent 403 拒绝，不转发给下游", async () => {
+    const envelope = buildLongConnectionEnvelope(
+      "im.message.receive_v1",
+      buildMessageReceiveEvent("ws_om_5"),
+      { token: "tampered" },
+    );
+    const result = await subscriber.handleRawEvent(envelope);
+    expect(result).toEqual({ accepted: false, httpStatus: 403, reason: "signature_invalid" });
+    expect(received).toHaveLength(0);
+  });
+
+  it("FEISHU_VERIFICATION_TOKEN 未配置时，真实长连接形状（即使合法）仍 fail-closed 拒绝", () => {
+    delete process.env.FEISHU_VERIFICATION_TOKEN;
+    const envelope = buildLongConnectionEnvelope(
+      "im.message.receive_v1",
+      buildMessageReceiveEvent("ws_om_6"),
+      { token: "anything" },
+    );
+    expect(adapter.verifySignature(envelope)).toBe(false);
+  });
+});
+
 describe("FeishuEventSubscriber.handleRawEvent（签名通过/失败两路径 + message_id 去重只处理一次）", () => {
   let adapter: FeishuAdapter;
   let dedupStore: FakeMessageDedupStore;

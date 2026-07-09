@@ -13,20 +13,45 @@ import type {
 /**
  * 飞书事件订阅 schema 2.0 的 `header` 字段（已从原始 snake_case 转为本文件
  * 内部使用的驼峰命名；官方字段定义与示例见文档来源，§「关键决定」引用）。
+ *
+ * `token` 声明为可选：官方文档示例（v2.0 事件结构）确实固定携带该字段，
+ * 但官方文档同时明确长连接模式下"只在建连时进行鉴权，后续事件推送均为
+ * 明文数据"——即长连接来源事件不保证/不依赖该字段做应用层校验（校验边界
+ * 在 WSClient 建连握手，见本文件"关键决定"引用）。收窄为必填会让本类型
+ * 无法同时描述 webhook 与长连接两种来源，故放宽为可选，由 `verifyAndDecode`
+ * 按来源分别决定其校验语义。
  */
 export interface FeishuEventHeader {
   eventId: string;
-  token: string;
+  token?: string;
   eventType: string;
   createTime?: string;
   tenantKey?: string;
   appId?: string;
 }
 
-/** 解码（必要时先解密）后的飞书事件信封；`event` 字段结构随 `header.eventType` 而不同 */
+/**
+ * 解码（必要时先解密）后的飞书事件信封；`event` 字段结构随 `header.eventType` 而不同。
+ *
+ * `source` 标记该信封解码自哪种传输形状（详见「关键决定」引用的 SDK 源码/
+ * 官方文档出处）：
+ * - `"webhook"`：body 含 `encrypt` 字段（webhook 加密推送信封）。此路径的
+ *   信任边界是"能正确解密 + token 比对通过"，两者缺一律拒——危险区不变量
+ *   在此路径上与原实现完全一致，未削弱。
+ * - `"long_connection"`：body 为不含 `encrypt` 的明文 `{schema:"2.0", header, event}`
+ *   （长连接 `WSClient` 投递的真实形状）。此路径的信任边界是"事件到达
+ *   `FeishuLongConnectionDispatcher.invoke()` 这一事实本身"——因为该方法
+ *   只被 `WSClient` 在用 `FEISHU_APP_ID`/`FEISHU_APP_SECRET` 完成建连握手后
+ *   的已认证 WebSocket 连接上调用（本项目未挂载任何 Feishu webhook HTTP
+ *   路由，`handleRawEvent` 无法从其他入口触达，见「关键决定」）。若
+ *   `header.token` 恰好存在且 `FEISHU_VERIFICATION_TOKEN` 已配置，仍按
+ *   常量时间比较校验（纵深防御，不作为唯一信任依据）；`token` 缺失不因
+ *   此单独判为校验失败。
+ */
 export interface FeishuEventEnvelope {
   header: FeishuEventHeader;
   event: unknown;
+  source: "webhook" | "long_connection";
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -34,18 +59,26 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * 解码飞书长连接推送的原始事件 body：
- * - 若配置了 Encrypt Key 且 body 含 `encrypt` 字段（字符串密文）：用
+ * 解码飞书推送的原始事件 body（webhook 与长连接两种来源共用一套解码，
+ * 用 `encrypt` 字段是否存在区分——真实形状证据见本文件「关键决定」）：
+ * - 若 body 含 `encrypt` 字段（字符串密文）：webhook 加密推送信封，用
  *   `AESCipher`（`@larksuiteoapi/node-sdk` 导出，算法见「关键决定」引用的
  *   官方文档：AES-256-CBC，key = sha256(encryptKey)，iv = 密文 base64
- *   解码后的前 16 字节）解密后再 `JSON.parse`。
- * - 否则要求 body 本身即 schema 2.0 结构 `{ schema: "2.0", header, event }`。
+ *   解码后的前 16 字节）解密后再 `JSON.parse`；缺 `FEISHU_ENCRYPT_KEY` 或
+ *   解密/解析失败一律拒绝。解码结果 `source = "webhook"`。
+ * - 否则要求 body 本身即 schema 2.0 明文结构 `{ schema: "2.0", header, event }`
+ *   ——这是长连接 `WSClient` 投递给 `dispatcher.invoke()` 的真实形状（SDK
+ *   `DataCache.mergeData()` 把分片重组、`JSON.parse` 后原样返回，未经
+ *   `RequestHandle.parse()`/`checkIsEventValidated()`，也不含 `encrypt`
+ *   字段；`@larksuiteoapi/node-sdk` 官方 README 明确"长连接模式...只在
+ *   建连时进行鉴权，后续事件推送均为明文数据"）。解码结果
+ *   `source = "long_connection"`。
  * - 任一步骤失败（非法结构/解密失败/JSON 格式错误）一律返回 `null`，
  *   由调用方（`verifySignature`/`FeishuEventSubscriber`）按校验失败处理。
  *
  * 本函数不做 Verification Token 比对（仅负责"拿到可信前需要的明文结构"），
- * Token 比对固定收口在 `FeishuAdapter.verifySignature()` 一处，避免校验
- * 逻辑分散到两个文件造成不一致（危险区不变量，见《架构》§5）。
+ * Token 比对固定收口在 `FeishuAdapter.verifyAndDecode()` 一处，且按
+ * `source` 区分校验语义（危险区不变量，见《架构》§5 与本文件下方"关键决定"）。
  */
 export function decodeFeishuEventEnvelope(
   rawRequest: unknown,
@@ -55,6 +88,7 @@ export function decodeFeishuEventEnvelope(
   }
 
   let plain: Record<string, unknown>;
+  let source: "webhook" | "long_connection";
   if (typeof rawRequest.encrypt === "string") {
     const encryptKey = process.env.FEISHU_ENCRYPT_KEY;
     if (!encryptKey) {
@@ -76,8 +110,10 @@ export function decodeFeishuEventEnvelope(
       return null;
     }
     plain = parsed;
+    source = "webhook";
   } else {
     plain = rawRequest;
+    source = "long_connection";
   }
 
   // 本项目仅登记 schema 2.0 事件结构（《接口设计》§5.1 示例即 2.0），
@@ -94,8 +130,8 @@ export function decodeFeishuEventEnvelope(
   const eventType = header.event_type;
   if (
     typeof eventId !== "string" ||
-    typeof token !== "string" ||
-    typeof eventType !== "string"
+    typeof eventType !== "string" ||
+    (token !== undefined && typeof token !== "string")
   ) {
     return null;
   }
@@ -112,6 +148,7 @@ export function decodeFeishuEventEnvelope(
       appId: typeof header.app_id === "string" ? header.app_id : undefined,
     },
     event: plain.event,
+    source,
   };
 }
 
@@ -178,12 +215,33 @@ export class FeishuAdapter implements ImChannelAdapter {
    * 接口的布尔返回契约——与后续处理各自重复一次 AES 解密 + JSON.parse）。
    * 未通过校验统一返回 `null`，语义与 `verifySignature()` 返回 `false` 一致。
    *
-   * 校验规则（依据官方文档，详见任务交付报告"关键决定"引用来源）：
-   * 1. 若 body 含 `encrypt` 字段：用 `FEISHU_ENCRYPT_KEY` 解密失败 → 拒绝。
-   * 2. 解码后的 `header.token` 必须与 `FEISHU_VERIFICATION_TOKEN` 完全一致
-   *    （常量时间比较，避免时序旁路）。
-   * 3. `FEISHU_VERIFICATION_TOKEN` 未配置（无真实凭证的本地/测试环境）时
-   *    采用 fail-closed 策略：一律拒绝，不得因缺失凭证而放行未校验事件。
+   * 校验规则按 `source` 分流（T08FIX：真实联调实证长连接事件是不含
+   * `encrypt` 的明文 v2 信封，原实现对两种来源用同一套"必须携带 token 且
+   * 与 FEISHU_VERIFICATION_TOKEN 相等"的规则，导致真实长连接事件被误判为
+   * 非法结构而 403——`header.token` 类型收窄为可选后原规则会把长连接事件
+   * 全部拒绝；详见任务交付报告"关键决定"引用来源与安全论证）：
+   *
+   * 1. `source === "webhook"`（body 含 `encrypt`）：危险区规则不变——
+   *    `FEISHU_ENCRYPT_KEY` 缺失/解密失败 → 拒绝；解码后 `header.token`
+   *    必须与 `FEISHU_VERIFICATION_TOKEN` 完全一致（常量时间比较，避免
+   *    时序旁路），缺失/不符一律拒绝。当前代码库未挂载任何 Feishu webhook
+   *    HTTP 路由（架构已拍板改用长连接），此分支为前瞻兼容保留。
+   * 2. `source === "long_connection"`（body 为不含 `encrypt` 的明文
+   *    schema 2.0）：信任边界改为"事件到达本方法这一事实本身"——
+   *    `handleRawEvent()`/`verifyAndDecode()` 在生产环境只能经
+   *    `FeishuLongConnectionDispatcher.invoke()` 触达，而该方法只被
+   *    `WSClient` 在用 `FEISHU_APP_ID`/`FEISHU_APP_SECRET` 完成建连握手后
+   *    的已认证 WebSocket 连接上调用；本项目没有任何 HTTP 入口能把伪造
+   *    数据灌入这条路径（危险区不变量因此并未被削弱，只是校验点从"逐事件
+   *    比对静态 token"上移到"连接建立时的应用凭证握手"，与
+   *    `@larksuiteoapi/node-sdk` 官方设计——WS 场景固定以 `needCheck:false`
+   *    调用、其自带签名校验对长连接完全不生效——完全一致）。若
+   *    `header.token` 恰好存在且 `FEISHU_VERIFICATION_TOKEN` 已配置，仍
+   *    额外做一次常量时间比较作纵深防御（不一致则拒绝）；`token` 缺失本身
+   *    不单独判为拒绝，因为长连接协议不保证/不要求该字段用于应用层校验。
+   * 3. `FEISHU_VERIFICATION_TOKEN` 未配置（无真实凭证的本地/测试环境）时，
+   *    两种 source 均按 fail-closed 策略一律拒绝——不得因缺失凭证而放行
+   *    未校验事件（危险区不变量不因 source 分流而放松此前提）。
    */
   verifyAndDecode(rawRequest: unknown): FeishuEventEnvelope | null {
     const verificationToken = process.env.FEISHU_VERIFICATION_TOKEN;
@@ -199,7 +257,24 @@ export class FeishuAdapter implements ImChannelAdapter {
     if (!envelope) {
       return null;
     }
-    if (!timingSafeEqualStrings(envelope.header.token, verificationToken)) {
+
+    if (envelope.source === "webhook") {
+      // webhook 危险区规则不变：token 必须存在且与配置值完全一致。
+      if (
+        typeof envelope.header.token !== "string" ||
+        !timingSafeEqualStrings(envelope.header.token, verificationToken)
+      ) {
+        return null;
+      }
+      return envelope;
+    }
+
+    // source === "long_connection"：信任边界是"已通过 WSClient 建连握手的
+    // 连接投递此事件"这一事实；token 存在时仍做纵深防御比对，不存在不拒绝。
+    if (
+      envelope.header.token !== undefined &&
+      !timingSafeEqualStrings(envelope.header.token, verificationToken)
+    ) {
       return null;
     }
     return envelope;
