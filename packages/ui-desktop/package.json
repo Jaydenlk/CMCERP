@@ -12,6 +12,9 @@
   "peerDependencies": {
     "react": ">=19"
   },
+  "dependencies": {
+    "@mediahub/ui-shared": "workspace:*"
+  },
   "devDependencies": {
     "@mediahub/config": "workspace:*",
     "@types/node": "26.1.0",

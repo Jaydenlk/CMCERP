@@ -24,3 +24,12 @@ export { BarChart } from "./components/BarChart.js";
 export type { BarChartItem, BarChartProps } from "./components/BarChart.js";
 export { StatCard } from "./components/StatCard.js";
 export type { StatCardTone, StatCardProps } from "./components/StatCard.js";
+// T33 增量：系统级 ChatBot 桌面端视觉包装（悬浮入口 + 对话窗 + 确认卡片），
+// 消费 @mediahub/ui-shared 的端无关 useChatWidget hook（R7 铁律：视觉实现仅此一份）。
+export { ChatBubble } from "./components/ChatWidget/ChatBubble.js";
+export type { ChatBubbleProps } from "./components/ChatWidget/ChatBubble.js";
+export { ConfirmCard } from "./components/ChatWidget/ConfirmCard.js";
+export type { ConfirmCardProps } from "./components/ChatWidget/ConfirmCard.js";
+export { ChatWindow } from "./components/ChatWidget/ChatWindow.js";
+export type { ChatWindowProps } from "./components/ChatWidget/ChatWindow.js";
+export { ChatLauncher } from "./components/ChatWidget/ChatLauncher.js";
