@@ -67,9 +67,7 @@ export class RequestEquipmentBorrowAction implements BotAction<"low"> {
 
   constructor(private readonly equipmentService: EquipmentService) {}
 
-  async execute(
-    context: ActionExecutionContext,
-  ): Promise<ActionExecutionResult | DisambiguationResult> {
+  async execute(context: ActionExecutionContext): Promise<ActionExecutionResult> {
     const args = asArgs(context.args);
 
     const resolved = await this.resolveEquipmentId(args.equipmentName);

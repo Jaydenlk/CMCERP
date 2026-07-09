@@ -72,9 +72,7 @@ export class ReturnEquipmentAction implements BotAction<"low"> {
     private readonly equipmentRepo: Repository<Equipment>,
   ) {}
 
-  async execute(
-    context: ActionExecutionContext,
-  ): Promise<ActionExecutionResult | DisambiguationResult> {
+  async execute(context: ActionExecutionContext): Promise<ActionExecutionResult> {
     const args = asArgs(context.args);
 
     const resolved = args.borrowRecordId

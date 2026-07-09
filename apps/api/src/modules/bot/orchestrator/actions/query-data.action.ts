@@ -81,8 +81,25 @@ function asArgs(args: Record<string, unknown>): QueryDataArgs {
   return a as QueryDataArgs;
 }
 
-/** 消歧结果统一形状：多个候选时返回 `disambiguationNeeded:true`，交由 orchestrator 追问用户。 */
+/**
+ * 消歧结果统一形状：多个候选时返回 `disambiguationNeeded:true`，交由
+ * orchestrator 追问用户。
+ *
+ * 显式带 `[key: string]: unknown` 索引签名——`BotAction<TRisk>.execute()`
+ * 的返回类型被 `action-registry.ts` 收窄为 `Promise<ActionExecutionResult>`
+ * （`Record<string, unknown> & {...} | DeepLinkResult` 两段式联合类型），
+ * 本接口若不满足 `Record<string, unknown>` 的结构化子类型要求，
+ * `tsc --noEmit` 会在实现 `execute()` 处报 TS2416（`ts-jest` 默认
+ * transpileOnly 不做类型检查，此类问题只有 `tsc --noEmit` 单独跑才会
+ * 暴露，见《任务卡》T31 gates.mjs 步骤2）。加索引签名后本类型本身即为
+ * `ActionExecutionResult` 联合类型的合法成员，三个消费方
+ * （query-data/request-equipment-borrow/return-equipment）的 `execute()`
+ * 返回类型因此可以直接声明为 `Promise<ActionExecutionResult>`（与
+ * `BotAction` 接口完全一致），不需要另外扩宽成
+ * `ActionExecutionResult | DisambiguationResult` 联合。
+ */
 export interface DisambiguationResult {
+  [key: string]: unknown;
   disambiguationNeeded: true;
   candidates: { id: string; label: string }[];
   question: string;
