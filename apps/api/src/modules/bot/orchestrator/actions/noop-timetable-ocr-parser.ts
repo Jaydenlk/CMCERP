@@ -13,7 +13,8 @@ import type {
 } from "./submit-timetable-ocr.action";
 
 export const NOOP_TIMETABLE_OCR_PARSER: TimetableOcrParser = {
-  async parse(_rawImageAttachment: string): Promise<TimetableOcrParseResult> {
+  async parse(rawImageAttachment: string): Promise<TimetableOcrParseResult> {
+    void rawImageAttachment; // 占位实现刻意不解析附件内容，见文件头注释。
     return {
       ocrRawResult: null,
       structuredSlotsPreview: [],

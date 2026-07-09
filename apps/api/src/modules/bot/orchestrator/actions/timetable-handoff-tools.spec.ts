@@ -213,7 +213,8 @@ interface Harness {
 /** 可控 OCR 解析器 fake——供各测试用例注入固定返回值，不依赖真实 GLM/OCR 服务。 */
 class FakeOcrParser implements TimetableOcrParser {
   constructor(private readonly result: TimetableOcrParseResult) {}
-  async parse(_rawImageAttachment: string): Promise<TimetableOcrParseResult> {
+  async parse(rawImageAttachment: string): Promise<TimetableOcrParseResult> {
+    void rawImageAttachment; // fake 实现忽略入参，固定返回构造时传入的结果。
     return this.result;
   }
 }
