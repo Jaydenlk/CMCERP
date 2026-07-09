@@ -34,6 +34,17 @@ import { RecommendAssigneesAction } from "./recommend-assignees.action";
 import { DispatchTaskInvitationAction } from "./dispatch-task-invitation.action";
 import { UpdateTaskProgressAction } from "./update-task-progress.action";
 
+// T30 工具集 B（课表与接力）——追加导入，不改动上方 T29 导入行。
+import { TimetableService } from "../../../org/timetable/timetable.service";
+import { HandoffService } from "../../../handoff/handoff.service";
+import { TaskChecklistItem } from "../../../task/entities/task-checklist-item.entity";
+import {
+  SubmitTimetableOcrAction,
+  type TimetableOcrParser,
+} from "./submit-timetable-ocr.action";
+import { ConfirmTimetableAction } from "./confirm-timetable.action";
+import { GenerateHandoffPacketAction } from "./generate-handoff-packet.action";
+
 /** `create_task` 的 `taskTypeCode → taskTypeId` 解析器的最小可用实现（按 `code` 唯一索引查表，见 `TaskType` 实体注释）。 */
 export function makeTaskTypeCodeResolver(taskTypeRepo: {
   findOneBy(where: { code: string }): Promise<{ id: string } | null>;
@@ -82,7 +93,44 @@ export function registerTaskTools(registry: ActionRegistry, deps: TaskToolsDeps)
   registry.register(new UpdateTaskProgressAction(deps.taskService));
 }
 
-// 新工具在此追加（T30/T31/T32）：
-//   export function registerTimetableTools(registry: ActionRegistry, deps: TimetableToolsDeps): void { ... }
-//   export function registerHandoffTools(registry: ActionRegistry, deps: HandoffToolsDeps): void { ... }
-//   ……各自独立函数，不修改 `registerTaskTools()` 函数体。
+// T30 工具集 B（课表与接力）所需的外部依赖显式清单——`bot.module.ts` 按此
+// 形状组装真实 Nest provider 实例（同 `TaskToolsDeps` 模式）。
+export interface TimetableHandoffToolsDeps {
+  timetableService: TimetableService;
+  handoffService: HandoffService;
+  ocrParser: TimetableOcrParser;
+  timetableSubmissionRepo: Repository<TimetableSubmission>;
+  taskRepo: Repository<Task>;
+  memberRepo: Repository<Member>;
+  taskChecklistItemRepo: Repository<TaskChecklistItem>;
+}
+
+/**
+ * T30 三个工具（submit_timetable_ocr/confirm_timetable/
+ * generate_handoff_packet）注册入口——`bot.module.ts` `onModuleInit()`
+ * 追加一行调用本函数即可让三个工具对 GLM 可见（`registerTaskTools()` 那行
+ * 不受影响，见本文件头部注释约定②）。
+ */
+export function registerTimetableHandoffTools(
+  registry: ActionRegistry,
+  deps: TimetableHandoffToolsDeps,
+): void {
+  registry.register(
+    new SubmitTimetableOcrAction(deps.timetableService, deps.ocrParser, deps.timetableSubmissionRepo),
+  );
+  registry.register(
+    new ConfirmTimetableAction(deps.timetableService, deps.timetableSubmissionRepo),
+  );
+  registry.register(
+    new GenerateHandoffPacketAction(
+      deps.handoffService,
+      deps.taskRepo,
+      deps.memberRepo,
+      deps.taskChecklistItemRepo,
+    ),
+  );
+}
+
+// 新工具在此追加（T31/T32）：
+//   export function registerQueryEquipmentTools(registry: ActionRegistry, deps: QueryEquipmentToolsDeps): void { ... }
+//   ……各自独立函数，不修改 `registerTaskTools()`/`registerTimetableHandoffTools()` 函数体。
