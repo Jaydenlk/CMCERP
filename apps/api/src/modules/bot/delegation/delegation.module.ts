@@ -26,10 +26,12 @@ import { Delegation } from "./entities/delegation.entity";
 import { DelegationService } from "./delegation.service";
 import { DelegationOrchestratorService } from "./delegation-orchestrator.service";
 import { DelegationNotifyOutcomeAction } from "./delegation-notify-outcome.action";
+import { DelegationTimeoutCron } from "./delegation-timeout.cron";
 import { Member } from "../../org/entities/member.entity";
 import { ImAccountBinding } from "../../org/entities/im-account-binding.entity";
 import { ConversationSession } from "../entities/conversation-session.entity";
 import { ConversationMessage } from "../entities/conversation-message.entity";
+import { ImGatewayModule } from "../../im-gateway/im-gateway.module";
 
 @Module({
   imports: [
@@ -40,8 +42,16 @@ import { ConversationMessage } from "../entities/conversation-message.entity";
       ConversationSession,
       ConversationMessage,
     ]),
+    // `DelegationTimeoutCron`（§3.3 步骤⑥）需要 `FeishuAdapter` 真实投递
+    // 提醒/超时卡片；`ImGatewayModule` 已 export（见该模块 27 行）。
+    ImGatewayModule,
   ],
-  providers: [DelegationService, DelegationOrchestratorService, DelegationNotifyOutcomeAction],
+  providers: [
+    DelegationService,
+    DelegationOrchestratorService,
+    DelegationNotifyOutcomeAction,
+    DelegationTimeoutCron,
+  ],
   exports: [DelegationService, DelegationOrchestratorService, DelegationNotifyOutcomeAction],
 })
 export class DelegationModule {}
