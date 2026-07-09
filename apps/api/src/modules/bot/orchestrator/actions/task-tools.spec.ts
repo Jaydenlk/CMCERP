@@ -71,8 +71,10 @@ import {
 import { DispatchTaskInvitationAction } from "./dispatch-task-invitation.action";
 import { UpdateTaskProgressAction, HumanReadableActionError } from "./update-task-progress.action";
 import { makeTaskTypeCodeResolver } from "./index";
-import { MAX_ROUND_COUNT_BEFORE_ESCALATION } from "../orchestrator.service";
+import { OrchestratorService } from "../orchestrator.service";
 import { ConversationSession } from "../../entities/conversation-session.entity";
+import { ConversationMessage } from "../../entities/conversation-message.entity";
+import { BotActionLog } from "../../entities/bot-action-log.entity";
 import { MemberSkill } from "../../../org/entities/member-skill.entity";
 
 const WEEKDAYS: Weekday[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -159,6 +161,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
 interface Harness {
   db: FakeTaskDb;
   taskService: TaskService;
+  orchestrator: OrchestratorService;
   createTaskAction: CreateTaskAction;
   requestMissingInfoAction: RequestMissingInfoAction;
   recommendAssigneesAction: RecommendAssigneesAction;
@@ -167,11 +170,36 @@ interface Harness {
   sessions: ConversationSession[];
 }
 
-/** 同 `task.spec.ts` `buildTestHarness()` 的完整 TaskService 依赖装配（fin6 对接：ApprovalService→EscalationService→NotificationService 完整依赖面），供本文件"执行能力"用例复用真实 TaskService。 */
+/**
+ * 同 `task.spec.ts` `buildTestHarness()` 的完整 TaskService 依赖装配（fin6
+ * 对接：ApprovalService→EscalationService→NotificationService 完整依赖面），
+ * 供本文件"执行能力"用例复用真实 TaskService。
+ *
+ * [AUDIT-T29.md 发现1 返修]：`RequestMissingInfoAction` 的
+ * `roundCountTracker` 依赖必须是真实 `OrchestratorService` 实例（与
+ * `bot.module.ts` `registerTaskTools(this.orchestrator.registry, {
+ * roundCountTracker: this.orchestrator, ... })` 生产接线逐字一致），
+ * **不得**在本文件内联重新实现一份 `incrementRoundCount` 逻辑——审计发现
+ * 旧版在此自己重算了一份 `roundCount >= MAX_ROUND_COUNT_BEFORE_ESCALATION`，
+ * 导致把生产阈值 5 改成 4 时全部测试依旧绿（测试替身与生产实现"双写点"
+ * 漂移不被任何断言捕获）。现改为把 `OrchestratorService` 连同其真实
+ * 仓储依赖（`ConversationSession`/`ConversationMessage`/`BotActionLog`/
+ * `ImAccountBinding`/`Member`/`LlmService`）一并纳入
+ * `Test.createTestingModule` providers，`moduleRef.get(OrchestratorService)`
+ * 拿到的是与生产环境同一份 `incrementRoundCount()` 代码路径的真实实例——
+ * 该阈值常量被变异时本文件测试会真实 FAIL（见 [3] 用例头注释）。
+ *
+ * T30-T32 复用本 harness 模式时：任何工具若依赖 `OrchestratorService` 暴露
+ * 的框架能力（`incrementRoundCount`/`dispatchToolCall`/`resolveBatchOrDeepLink`
+ * 等），一律照此例把真实 `OrchestratorService` 纳入 providers 直接
+ * `moduleRef.get()`，不要在 `*.spec.ts` 里另起一份内联桩重算生产逻辑。
+ */
 async function buildHarness(): Promise<Harness> {
   const db = new FakeTaskDb();
   const memberSkills: MemberSkill[] = [];
   const sessions: ConversationSession[] = [];
+  const messages: ConversationMessage[] = [];
+  const actionLogs: BotActionLog[] = [];
 
   const moduleRef = await Test.createTestingModule({
     providers: [
@@ -182,6 +210,14 @@ async function buildHarness(): Promise<Harness> {
       RulesEngineService,
       QuietHoursService,
       DailyDigestBufferService,
+      // `OrchestratorService` 真实实例——[发现1 返修] 见上方函数头注释，
+      // `RequestMissingInfoAction` 复用它的 `incrementRoundCount()`，与
+      // `bot.module.ts` 生产接线同一代码路径（非重实现的测试替身）。
+      OrchestratorService,
+      LlmService,
+      MockProvider,
+      ReplayProvider,
+      GlmProvider,
       { provide: IM_CHANNEL_REGISTRY, useValue: { feishu: undefined } },
       { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
@@ -222,10 +258,16 @@ async function buildHarness(): Promise<Harness> {
       // `delete`——`incrementRoundCount()` 依赖 `update()`，见
       // `orchestrator.service.ts` 578行同一实现）。
       { provide: getRepositoryToken(ConversationSession), useValue: makeFakeBotRepo(sessions) },
+      // `OrchestratorService` 构造函数还需要以下三个仓储（本 harness 的
+      // 执行能力用例不会触达 `handleMessageReceive()`/`handleCardAction()`
+      // 主链路，故内容留空数组即可，只为满足 DI 装配、不产生行为分支）。
+      { provide: getRepositoryToken(ConversationMessage), useValue: makeFakeBotRepo(messages) },
+      { provide: getRepositoryToken(BotActionLog), useValue: makeFakeBotRepo(actionLogs) },
     ],
   }).compile();
 
   const taskService = moduleRef.get(TaskService);
+  const orchestrator = moduleRef.get(OrchestratorService);
   const taskTypeRepo = moduleRef.get(getRepositoryToken(TaskType));
   const taskRepo = moduleRef.get(getRepositoryToken(Task));
   const memberRepo = moduleRef.get(getRepositoryToken(Member));
@@ -233,22 +275,13 @@ async function buildHarness(): Promise<Harness> {
   const timetableSlotRepo = moduleRef.get(getRepositoryToken(TimetableSlot));
   const timetableSubmissionRepo = moduleRef.get(getRepositoryToken(TimetableSubmission));
   const taskAssignmentRepo = moduleRef.get(getRepositoryToken(TaskAssignment));
-  const sessionRepo = moduleRef.get(getRepositoryToken(ConversationSession));
 
   const createTaskAction = new CreateTaskAction(taskService, makeTaskTypeCodeResolver(taskTypeRepo));
-  const requestMissingInfoAction = new RequestMissingInfoAction({
-    async incrementRoundCount(sessionId: string) {
-      const session = await sessionRepo.findOneBy({ id: sessionId });
-      if (!session) throw new Error(`session ${sessionId} 不存在`);
-      const roundCount = session.roundCount + 1;
-      const escalated = roundCount >= MAX_ROUND_COUNT_BEFORE_ESCALATION;
-      await sessionRepo.update(
-        { id: sessionId },
-        { roundCount, escalatedToWebForm: escalated || session.escalatedToWebForm },
-      );
-      return { roundCount, escalated };
-    },
-  });
+  // roundCountTracker: orchestrator——与 `bot.module.ts`
+  // `registerTaskTools(this.orchestrator.registry, { roundCountTracker:
+  // this.orchestrator, ... })` 生产接线逐字一致，真实调用
+  // `OrchestratorService.incrementRoundCount()`（非内联重实现）。
+  const requestMissingInfoAction = new RequestMissingInfoAction(orchestrator);
   const recommendAssigneesAction = new RecommendAssigneesAction(
     taskRepo,
     memberRepo,
@@ -263,6 +296,7 @@ async function buildHarness(): Promise<Harness> {
   return {
     db,
     taskService,
+    orchestrator,
     createTaskAction,
     requestMissingInfoAction,
     recommendAssigneesAction,
@@ -319,6 +353,13 @@ describe("T29 task-tools 决策能力测试（mock 阶段验证工具选择逻�
   // [3] request_missing_info 决策：连续追问超过 5 轮仍未收口的边界场景——
   // 验证 roundCount 达到 5 后按 orchestrator 层约束触发
   // escalatedToWebForm=true（PRD §8，禁止放宽轮数，见任务卡禁止触碰清单第二条）。
+  //
+  // [AUDIT-T29.md 发现1 返修]：`harness.requestMissingInfoAction` 注入的
+  // `roundCountTracker` 现在是 `buildHarness()` 里 `moduleRef.get()` 出来的
+  // 真实 `OrchestratorService` 实例（非本文件重新实现的计数逻辑），本用例
+  // 因此真实钉住生产 `MAX_ROUND_COUNT_BEFORE_ESCALATION` 常量——把
+  // `orchestrator.service.ts` 该常量由 5 改成 4 会使本用例断言 FAIL
+  // （第4轮就会 escalated，与下方"第4轮应仍为 false"矛盾）。
   // ---------------------------------------------------------------------
   it("[3] request_missing_info 决策：累计满5轮未收口触发 escalatedToWebForm=true（不得放宽轮数）", async () => {
     const harness = await buildHarness();
@@ -327,17 +368,26 @@ describe("T29 task-tools 决策能力测试（mock 阶段验证工具选择逻�
 
     let lastResult: Record<string, unknown> = {};
     // 模拟用户连续 5 轮含糊回答，GLM 每轮都判定信息仍不足、继续追问。
+    // 边界两侧都要在循环内逐轮捕获断言（而非只看第5轮的终态）：第4轮
+    // 结束时 escalated 必须仍为 false，第5轮结束时才允许翻转为
+    // true——只断言终态无法钉住"恰好第5轮"这个阈值本身，如
+    // `MAX_ROUND_COUNT_BEFORE_ESCALATION` 被错误改小（如改成4），终态断言
+    // （roundCount=5/escalated=true）依旧成立而不会 FAIL。
     for (let round = 1; round <= 5; round += 1) {
       lastResult = (await harness.requestMissingInfoAction.execute({
         sessionId: session.id,
         memberId: "m1",
         args: { missingFields: ["deliverableDeadline"], question: `第${round}轮追问：能说下具体时间吗？` },
       })) as Record<string, unknown>;
+      if (round < 5) {
+        expect(lastResult.roundCount).toBe(round);
+        expect(lastResult.escalatedToWebForm).toBe(false);
+      }
     }
 
     expect(lastResult.roundCount).toBe(5);
     expect(lastResult.escalatedToWebForm).toBe(true);
-    // 第 4 轮应仍为 false（边界两侧都要确定性验证，避免"洗出来"的假绿）。
+    // 终态落库同样核对（边界两侧都要确定性验证，避免"洗出来"的假绿）。
     const persisted = await harness.sessions.find((s) => s.id === session.id);
     expect(persisted?.escalatedToWebForm).toBe(true);
     expect(persisted?.roundCount).toBe(5);
