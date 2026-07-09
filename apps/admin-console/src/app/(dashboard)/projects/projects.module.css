@@ -1,0 +1,126 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.hint {
+  color: var(--color-muted-foreground);
+  font-size: 13px;
+  margin: -8px 0 0;
+}
+
+.loading {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.card {
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 100%;
+}
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cardTitle {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.goal {
+  font-size: 13px;
+  color: var(--color-muted-foreground);
+  margin: 0;
+}
+
+.metaRow {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+.sectionBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+
+.sectionLabel {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-muted-foreground);
+}
+
+.taskChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.taskChip {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-muted, #e8ecf1);
+  color: var(--color-foreground);
+}
+
+.equipmentChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.equipmentChip {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+}
+
+.emptyInline {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+.progressBarTrack {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-muted, #e8ecf1);
+  overflow: hidden;
+}
+
+.progressBarFill {
+  height: 100%;
+  background: #15803d;
+  border-radius: 999px;
+}
+
+.progressStats {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}

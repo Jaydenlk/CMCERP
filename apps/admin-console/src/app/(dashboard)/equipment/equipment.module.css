@@ -1,0 +1,88 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.hint {
+  color: var(--color-muted-foreground);
+  font-size: 13px;
+  margin: -8px 0 0;
+}
+
+.filters {
+  display: flex;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.filterField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+.filterField select {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  font-size: 13px;
+  min-width: 160px;
+  background: var(--color-card);
+  color: var(--color-foreground);
+}
+
+.assetNo {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted-foreground);
+}
+
+.tierBadgeCell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.loading {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.summaryRow {
+  display: flex;
+  gap: var(--space-4);
+}
+
+.summaryCard {
+  flex: 1;
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+}
+
+.summaryLabel {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+.summaryValue {
+  font-size: 24px;
+  font-weight: 700;
+  margin-top: 4px;
+}
