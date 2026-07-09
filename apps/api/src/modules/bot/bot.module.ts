@@ -33,6 +33,7 @@ import { BotActionLog } from "./entities/bot-action-log.entity";
 import { OrchestratorService } from "./orchestrator/orchestrator.service";
 import { registerTaskTools, makeTaskTypeCodeResolver } from "./orchestrator/actions";
 import { TASK_TOOLS_MOCK_RULES } from "./orchestrator/actions/task-tools.mock-rules";
+import { buildConfirmationCard } from "./orchestrator/bot-reply-card";
 
 @Module({
   imports: [
@@ -102,6 +103,25 @@ export class BotModule implements OnModuleInit {
       } else if (event.eventType === "card_action") {
         await this.orchestrator.handleCardAction(event);
       }
+    });
+
+    // 确认卡片真实投递接线（《任务卡》T47 交付物①）：`sendConfirmationCard`
+    // 此前只在未接线 cardSink 时打 WARN 日志、不真正发送——`submitForConfirmation()`
+    // 流程本身（T28）是对的，只是缺"渲染成真实飞书卡片并发出去"这一步。
+    // `buildConfirmationCard()` 产出的按钮 `behaviors[].value` 携带
+    // `botActionLogId`/`decision`，与 `feishu-event-subscriber.ts` 对
+    // `card.action.trigger` 事件的解析（`action.value` → `cardActionValue`）
+    // 完全对齐，`handleCardAction()` 不需要改动即可消费。
+    this.orchestrator.setCardSink(async (params) => {
+      const card = buildConfirmationCard({
+        botActionLogId: params.botActionLogId,
+        actionName: params.actionName,
+        summary: params.summary,
+      });
+      await this.feishuAdapter.sendCard(
+        { chatId: params.chatId, imUserId: params.imUserId },
+        card,
+      );
     });
 
     // 新工具域在此追加一行 registerXxxTools(...)，不修改已有行：
