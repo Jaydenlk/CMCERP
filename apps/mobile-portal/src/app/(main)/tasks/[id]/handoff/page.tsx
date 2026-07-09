@@ -85,16 +85,23 @@ export default function TaskHandoffPage(): ReactElement {
 
   const latestPacket = packets.length > 0 ? packets[packets.length - 1] : null;
   const isCurrentHolder = task.currentHolderMemberId === currentMemberId;
-  const isRecipientOfLatest = latestPacket?.toMemberId === currentMemberId;
+  // 修复 AUDIT-T17.md #1（blocking）：原判定仅看"这份包是不是发给我的"，未排除"我已确认收到"
+  // 的情形——对接力链上除首任持有人外的任何后续持有人恒真（持有人流转必然伴随一次以其为
+  // toMemberId 的交接包），导致 isCurrentHolder 分支永不可达，整条链最多只能交接一次。
+  // 叠加"未确认"条件：只有"待我确认的未读交接包"才应停在只读确认视图；一旦确认过，
+  // 即视为已消费该状态，作为新持有人应能看到发起交接表单，走通多跳接力（PRD §4.3）。
+  const isPendingRecipientOfLatest =
+    latestPacket?.toMemberId === currentMemberId && !latestPacket.acknowledgedAt;
 
   // 视角判定（三态互斥，MECE）：
-  // ①我是接手人且这份交接包是发给我的最新一份 → 展示交接包 + 确认收到；
-  // ②我是当前持有人（且不是①的情况，即尚未有发给自己的待确认交接包）→ 展示发起交接表单；
+  // ①我是接手人且这份发给我的最新交接包**尚未确认** → 展示交接包 + 确认收到；
+  // ②我是当前持有人（且不是①的情况，即没有待自己确认的未确认交接包——包括从未收到过、
+  //   或已确认过转为新持有人两种情形）→ 展示发起交接表单，可再次接力给下一棒；
   // ③两者都不是 → 只读提示，不提供可操作表单（真正的拦截在提交时由后端兜底，此处只是体验层不假装可操作）。
   return (
     <PageShell>
       <TaskSummaryCard task={task} />
-      {isRecipientOfLatest ? (
+      {isPendingRecipientOfLatest ? (
         <ReceivedPacketView packet={latestPacket!} task={task} onAcknowledged={load} />
       ) : isCurrentHolder ? (
         <InitiateHandoffForm task={task} onSubmitted={load} />
