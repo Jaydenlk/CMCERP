@@ -49,11 +49,16 @@ export function Table<T>({
       style={{
         border: "1px solid var(--color-border, #E2E8F0)",
         borderRadius: "var(--radius-lg, 10px)",
-        overflow: "hidden",
+        // `overflow-x: auto`（非 hidden）——桌面端信息密度高的表格在窄视口
+        // （如移动浏览器直接访问本页，任务卡 T14 要求"至少可查看"）下不得裁切
+        // 内容，允许横向滚动查看完整列（ui-ux-pro-max Quick Reference
+        // `horizontal-scroll`：内容需在自身容器内滚动，不得整体裁切）。
+        overflowX: "auto",
+        overflowY: "hidden",
         background: "var(--color-card, #FFFFFF)",
       }}
     >
-      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+      <table style={{ width: "100%", minWidth: 560, borderCollapse: "collapse", fontSize: 13 }}>
         <thead>
           <tr style={{ background: "var(--color-muted, #E8ECF1)" }}>
             {selectable ? (
