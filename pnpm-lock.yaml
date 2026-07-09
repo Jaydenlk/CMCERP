@@ -20,6 +20,9 @@ importers:
       '@mediahub/ui-desktop':
         specifier: workspace:*
         version: link:../../packages/ui-desktop
+      '@mediahub/ui-shared':
+        specifier: workspace:*
+        version: link:../../packages/ui-shared
       next:
         specifier: 16.2.10
         version: 16.2.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -206,6 +209,9 @@ importers:
       '@mediahub/ui-mobile':
         specifier: workspace:*
         version: link:../../packages/ui-mobile
+      '@mediahub/ui-shared':
+        specifier: workspace:*
+        version: link:../../packages/ui-shared
       next:
         specifier: 16.2.10
         version: 16.2.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -312,6 +318,10 @@ importers:
         version: 8.62.1(eslint@10.6.0)(typescript@6.0.3)
 
   packages/ui-desktop:
+    dependencies:
+      '@mediahub/ui-shared':
+        specifier: workspace:*
+        version: link:../ui-shared
     devDependencies:
       '@mediahub/config':
         specifier: workspace:*
@@ -336,6 +346,10 @@ importers:
         version: 8.62.1(eslint@10.6.0)(typescript@6.0.3)
 
   packages/ui-mobile:
+    dependencies:
+      '@mediahub/ui-shared':
+        specifier: workspace:*
+        version: link:../ui-shared
     devDependencies:
       '@mediahub/config':
         specifier: workspace:*
@@ -367,9 +381,15 @@ importers:
       '@types/node':
         specifier: 26.1.0
         version: 26.1.0
+      '@types/react':
+        specifier: 19.2.17
+        version: 19.2.17
       eslint:
         specifier: 10.6.0
         version: 10.6.0
+      react:
+        specifier: 19.2.7
+        version: 19.2.7
       typescript:
         specifier: 6.0.3
         version: 6.0.3
