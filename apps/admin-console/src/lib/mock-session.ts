@@ -22,6 +22,14 @@ export interface MockSessionPayload {
   name: string;
   baseRole: "instructor" | "chair" | "department_head" | "staff";
   department: "photo" | "video";
+  /**
+   * `+SA`（系统管理员）叠加角色标记 — T22 增量字段。真实后端里 `+SA` 来自
+   * `RoleAssignment(roleType='system_admin')` 独立于 `baseRole`（《接口》§1.5
+   * 角色代码表，`role-code.util.ts` 第29-31行），本 mock 简化为会话上的布尔位，
+   * 不建立独立的 mock `RoleAssignment` 表——契约结果一致（`roles` 数组里是否含
+   * `+SA`），仅内部表示简化，不影响页面消费方判断逻辑。
+   */
+  isSystemAdmin?: boolean;
 }
 
 export function encodeMockToken(payload: MockSessionPayload): string {

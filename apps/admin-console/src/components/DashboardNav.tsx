@@ -11,6 +11,8 @@
 // `/equipment` 与 `/equipment/borrow-records` 前缀重叠，`computeActive()` 按
 // "最长匹配前缀"取唯一高亮项，避免两个导航项同时高亮（frontend-logic-design
 // 一致性矩阵：导航高亮状态必须互斥，不得多选）。
+// T22 增量：追加"贡献度"导航项，指向 `/contribution`（个人曲线，最贴近"干事只能
+// 看自己"的默认落点，见 `contribution/page.tsx` 头部注释）。
 import { usePathname } from "next/navigation";
 import { Nav, type NavItem } from "@mediahub/ui-desktop";
 
@@ -25,6 +27,7 @@ const NAV_ITEMS: Omit<NavItem, "active">[] = [
   { label: "设备台账", href: "/equipment" },
   { label: "借还审批", href: "/equipment/borrow-records" },
   { label: "项目看板", href: "/projects" },
+  { label: "贡献度", href: "/contribution" },
 ];
 
 function computeActiveHref(pathname: string): string | null {

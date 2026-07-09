@@ -1,0 +1,60 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 360px;
+  margin-bottom: var(--space-8);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.select,
+.input {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  font-size: 14px;
+  background: var(--color-card);
+  color: var(--color-foreground);
+  min-height: 44px;
+}
+
+.historyTitle {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0 0 var(--space-3);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 10px 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.table th {
+  background: var(--color-muted);
+  color: var(--color-muted-foreground);
+  font-weight: 600;
+  border-top: none;
+}
+
+.table td {
+  font-variant-numeric: tabular-nums;
+}

@@ -40,3 +40,24 @@ export const MOCK_FEISHU_MEMBER = {
   baseRole: "department_head" as const,
   department: "video" as const,
 };
+
+/**
+ * T22 增量：额外两个 mock 身份，供权重配置页"+SA 门槛"与干事视角边界场景
+ * 走查——真实环境这两种身份也是走同一条飞书 OAuth 回调，仅登录后台记录的
+ * `baseRole`/`RoleAssignment` 不同，mock 层用固定 code 分支模拟，不新增
+ * 登录方式。
+ */
+export const MOCK_SYSTEM_ADMIN_MEMBER = {
+  memberId: "mock-member-feishu-001",
+  name: "王部长",
+  baseRole: "department_head" as const,
+  department: "video" as const,
+  isSystemAdmin: true as const,
+};
+
+export const MOCK_STAFF_MEMBER = {
+  memberId: "mock-member-staff-001",
+  name: "陈干事",
+  baseRole: "staff" as const,
+  department: "photo" as const,
+};

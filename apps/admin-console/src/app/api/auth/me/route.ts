@@ -19,7 +19,7 @@ export async function GET(): Promise<NextResponse> {
       department: session.department,
       status: "active",
     },
-    roles: computeMockRoleCodes(session.baseRole),
+    roles: computeMockRoleCodes(session),
     roleLabel: roleLabelOf(session.baseRole),
   });
 }
