@@ -10,6 +10,7 @@ import { ImAccountBinding } from "../../org/entities/im-account-binding.entity";
 import { ConversationSession } from "../entities/conversation-session.entity";
 import { ConversationMessage } from "../entities/conversation-message.entity";
 import { BotActionLog } from "../entities/bot-action-log.entity";
+import { Delegation } from "../delegation/entities/delegation.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -30,6 +31,11 @@ export class FakeBotDb {
   sessions: ConversationSession[] = [];
   messages: ConversationMessage[] = [];
   actionLogs: BotActionLog[] = [];
+  /** T48b：`DelegationService`/`DelegationOrchestratorService` 共用同一份
+   * 假仓储，供 `delegation-orchestration.spec.ts` 组装
+   * `OrchestratorService`+`DelegationOrchestratorService` 共享数据的集成
+   * harness（同本文件既有 `members`/`sessions` 等数组的一贯手法）。 */
+  delegations: Delegation[] = [];
 }
 
 /** 与 TypeORM `UpdateResult` 对齐的最小子集——`OrchestratorService.updateIfStatus()` 依赖 `.affected` 判断条件更新是否命中（T28 返修：确认卡片二次交互原子化）。 */

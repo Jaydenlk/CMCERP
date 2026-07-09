@@ -138,6 +138,50 @@ export interface HandleMessageResult {
   guidanceCardSent?: boolean;
 }
 
+/**
+ * 委托编排钩子（T48b docs/09 §3.4 会话路由）——`OrchestratorService` 不直接
+ * 依赖 `DelegationModule`（避免 `BotModule`⇄`DelegationModule` 循环依赖：
+ * `DelegationOrchestratorService.handleInitiatorConfirmCardAction()` 需要
+ * `this.registry`），改用同 `setCardSink()` 一致的 setter 注入约定，由
+ * `bot.module.ts` 装配层负责接线真实的 `DelegationOrchestratorService`
+ * 实现（未接线时两个钩子均为 `undefined`，两处调用点均已判空跳过，不影响
+ * 既有非委托场景的端到端 loop——`orchestrator.spec.ts` 现有用例不受影响）。
+ */
+export interface DelegationHooks {
+  /**
+   * §3.4 会话路由第一判据："发送者是否某 active Delegation 的 target"。
+   * 命中则整条消息已被委托收集流处理完毕，`handleMessageReceive()` 直接
+   * 返回，不再送 GLM 走正常对话。
+   */
+  tryRouteAsDelegationTarget(
+    event: NormalizedImEvent,
+    member: Member,
+    adapter: ImChannelAdapter,
+  ): Promise<{ handled: boolean }>;
+  /**
+   * §3.3 步骤①：发起人消息经 GLM(mock) 检测委托意图。命中则外呼/回报已在
+   * 钩子内部完成，`handleMessageReceive()` 不再继续送 GLM 走正常对话；
+   * 未命中（`isDelegationIntent:false`）则调用方按原逻辑继续。
+   */
+  handleInitiatorMessage(
+    event: NormalizedImEvent,
+    member: Member,
+    session: ConversationSession,
+    adapter: ImChannelAdapter,
+  ): Promise<{ isDelegationIntent: boolean }>;
+  /**
+   * §3.4 会话路由第二判据："发起人在其 initiatorSession 里对回报卡片的按钮
+   * 点击（换人/改期/确认落地）→ handleCardAction 路由回对应 Delegation"。
+   * `cardActionValue.delegationId` 存在时才应调用本钩子；本方法内部会先判
+   * 是否真的携带 `delegationId`，未携带则返回 `handled:false`。
+   */
+  handleDelegationCardAction(
+    event: NormalizedImEvent,
+    registry: ActionRegistry,
+    adapter: ImChannelAdapter,
+  ): Promise<{ handled: boolean }>;
+}
+
 /** 单个 `ToolCall` 经风险闸路由后的结果——测试/日志用，不影响端到端回复文案之外的行为。 */
 export interface ToolCallOutcome {
   toolName: string;
@@ -152,6 +196,14 @@ export interface ToolCallOutcome {
 export class OrchestratorService implements BotActionLogPort, ConfirmationCardPort {
   private readonly logger = new Logger(OrchestratorService.name);
   readonly registry = new ActionRegistry();
+
+  /** T48b docs/09 §3.4 会话路由钩子，`bot.module.ts` 接线；见 `DelegationHooks` 头部注释。 */
+  private delegationHooks: DelegationHooks | undefined;
+
+  /** 供 `bot.module.ts`/测试注入委托编排钩子（同 `setCardSink()` 一致的装配约定）。 */
+  setDelegationHooks(hooks: DelegationHooks): void {
+    this.delegationHooks = hooks;
+  }
 
   constructor(
     @InjectRepository(ConversationSession)
@@ -212,6 +264,18 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
 
     const target: ImTarget = { chatId: event.chatId, imUserId: event.senderImUserId };
 
+    // T48b docs/09 §3.4 会话路由第一判据：发送者是否某 active Delegation 的
+    // target？是则整条消息已被委托收集流处理完毕（追问/回报均在钩子内部
+    // 完成），不当作全新用户请求继续往下走 GLM 正常对话。放在幂等声明之后
+    // （已消费幂等键，不重复处理）、👀 表情反馈之前——委托收集流有自己的
+    // 追问卡片语义，不需要通用"处理中"表情。
+    if (this.delegationHooks) {
+      const routed = await this.delegationHooks.tryRouteAsDelegationTarget(event, member, adapter);
+      if (routed.handled) {
+        return { handled: true };
+      }
+    }
+
     // ① 立刻回 👀 表情（处理中反馈）。
     let reactionId: string | undefined;
     if (event.messageId && isReactionCapable(adapter)) {
@@ -221,6 +285,23 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     try {
       const session = await this.getOrCreateSession(member.id, event.channel);
       await this.appendMessage(session.id, "user", event.text);
+
+      // T48b docs/09 §3.3 步骤①：发起人消息先经 GLM(mock) 检测委托意图
+      // （"去找 A 约…"这类结构）。命中则外呼/回报已在钩子内部完成，直接
+      // 返回，不再送本次消息去正常 GLM 对话链路（避免委托意图被通用 GLM
+      // 误判为普通闲聊）。未命中（`isDelegationIntent:false`）则继续走
+      // 原有②③④⑤流程，现状行为完全不变。
+      if (this.delegationHooks) {
+        const initiatorResult = await this.delegationHooks.handleInitiatorMessage(
+          event,
+          member,
+          session,
+          adapter,
+        );
+        if (initiatorResult.isDelegationIntent) {
+          return { handled: true, sessionId: session.id };
+        }
+      }
 
       // ② 调 GLM 理解意图 + 生成回复。`tools` 传入当前已注册 action 集合
       // 的 JSON Schema（《接口设计》§4.0 第1点不变量），GLM 可能返回纯文本
@@ -284,8 +365,22 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
    *    正确性保证——两者互补而非互相替代，前者是性能优化/快速拒绝，
    *    后者是不可绕过的原子性底线。
    */
-  async handleCardAction(event: NormalizedImEvent): Promise<void> {
+  async handleCardAction(event: NormalizedImEvent, adapter?: ImChannelAdapter): Promise<void> {
     const value = event.cardActionValue;
+
+    // T48b docs/09 §3.4 会话路由第二判据："发起人在其 initiatorSession 里
+    // 对回报卡片的按钮点击（换人/改期/确认落地）→ handleCardAction 路由回
+    // 对应 Delegation"。委托卡片的 `value` 携带 `delegationId`（见
+    // `delegation-cards.ts`），与既有确认卡片的 `botActionLogId` 走不同字段，
+    // 两者互斥判断，不会误路由。`adapter` 参数新增为可选（向后兼容既有
+    // 未传 adapter 的调用点/测试），委托路由需要 adapter 才能回卡片给
+    // 双方——未传时降级为不处理委托分支（同其余"未接线"分支的一贯降级
+    // 处理方式，不抛错阻断主链路）。
+    if (typeof value?.delegationId === "string" && this.delegationHooks && adapter) {
+      await this.delegationHooks.handleDelegationCardAction(event, this.registry, adapter);
+      return;
+    }
+
     const botActionLogId = value?.botActionLogId;
     const decisionRaw = value?.decision;
     if (typeof botActionLogId !== "string" || typeof decisionRaw !== "string") {

@@ -1,0 +1,616 @@
+// `delegation-orchestration.spec.ts` — 《任务卡》T48b 委托编排集成测试
+// （docs/09 §3.3 编排 6 步 + §3.4 会话路由），N≥12：
+// [1]  委托意图检测 + 目标解析成功 → 主动外呼 A（sendCard 给 A + contacting_target）
+// [2]  目标人未绑定 IM → target_unreachable 回报发起人（D1：绝不外呼未绑定账号）
+// [3]  目标人姓名 0/≥2 命中（消歧失败）→ 同样降级 target_unreachable
+// [4]  非委托意图消息 → isDelegationIntent=false，调用方应继续走正常流程
+// [5]  §3.4 会话路由：A 的回复被路由进委托收集流，不当作全新用户请求
+//      （断言 GLM 未被当作陌生新对话调用——orchestrator 正常对话链路未触发）
+// [6]  A 回复缺时间信息 → 多轮追问（不推进状态机，仍 contacting_target）
+// [7]  A 回复含时间信息 → target_responded → awaiting_initiator_confirm，
+//      回发起人确认卡片（[确认执行][改期][取消]）
+// [8]  **落地必经发起人确认（D2 核心判据）**：状态机物理拒绝
+//      target_responded 直接 -> executing（断言抛
+//      IllegalDelegationStatusTransitionError），必须先到
+//      awaiting_initiator_confirm
+// [9]  发起人点[确认执行] → executing → 经 registry 调用
+//      delegation_notify_outcome action → completed，双方各收一张完成卡片
+// [10] 发起人点[改期] → 回 contacting_target，重新问 A（A 再收一张追问卡片）
+// [11] 发起人点[取消] → cancelled，终态，不再触发任何落地动作
+// [12] 超时提醒（时钟注入边界①）：到期且未提醒 → 提醒 A 一次 + remindedAt 置位
+// [13] 超时终态（时钟注入边界②）：已提醒仍超时 → timed_out + 回报发起人
+//      （换人/改期/取消按钮）
+// [14] 端到端会话路由：`OrchestratorService.handleMessageReceive()` 接线
+//      `setDelegationHooks()` 后，发起人发"帮我去找X约Y"这条消息全链路走通
+//      （不需要测试直接调用 DelegationOrchestratorService，验证 orchestrator
+//      层真实接线生效）
+import "reflect-metadata";
+import { randomUUID } from "node:crypto";
+import { Test } from "@nestjs/testing";
+import { getRepositoryToken } from "@nestjs/typeorm";
+
+import { OrchestratorService } from "../orchestrator/orchestrator.service";
+import { LlmService } from "../../llm/llm.service";
+import { MockProvider } from "../../llm/providers/mock.provider";
+import { ReplayProvider } from "../../llm/providers/replay.provider";
+import { GlmProvider } from "../../llm/providers/glm.provider";
+
+import { Member } from "../../org/entities/member.entity";
+import { ImAccountBinding } from "../../org/entities/im-account-binding.entity";
+import { ConversationSession } from "../entities/conversation-session.entity";
+import { ConversationMessage } from "../entities/conversation-message.entity";
+import { BotActionLog } from "../entities/bot-action-log.entity";
+import { Delegation } from "./entities/delegation.entity";
+
+import { DelegationService } from "./delegation.service";
+import { DelegationOrchestratorService } from "./delegation-orchestrator.service";
+import { DelegationNotifyOutcomeAction } from "./delegation-notify-outcome.action";
+import { IllegalDelegationStatusTransitionError } from "./delegation-state-machine";
+
+import { FakeBotDb, makeFakeRepo } from "../test-support/fake-bot-db";
+import type { ImChannelAdapter, NormalizedImEvent } from "../../im-gateway/im-channel-adapter.interface";
+
+function makeMember(overrides: Partial<Member> = {}): Member {
+  const id = overrides.id ?? randomUUID();
+  return {
+    id,
+    name: "测试成员",
+    studentId: `S-${id.slice(0, 8)}`,
+    grade: "2024",
+    major: null,
+    phone: `138${id.replace(/-/g, "").slice(0, 8)}`,
+    email: `${id.slice(0, 8)}@example.com`,
+    department: "video",
+    baseRole: "staff",
+    status: "active",
+    authProvider: "invite_code",
+    passwordHash: null,
+    departedAt: null,
+    retentionArchivedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as Member;
+}
+
+function makeImBinding(overrides: Partial<ImAccountBinding> = {}): ImAccountBinding {
+  return {
+    id: randomUUID(),
+    memberId: overrides.memberId ?? randomUUID(),
+    imChannel: "feishu",
+    imUserId: `ou_${randomUUID().slice(0, 8)}`,
+    isPrimary: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as ImAccountBinding;
+}
+
+function flattenCardText(card: Record<string, unknown>): string {
+  const body = (card as { body?: { elements?: unknown[] } }).body;
+  const elements = body?.elements ?? [];
+  return elements
+    .map((el) => {
+      const e = el as Record<string, unknown>;
+      if (typeof e.content === "string") return e.content;
+      if (e.tag === "button") {
+        const text = e.text as { content?: string } | undefined;
+        return text?.content ?? "";
+      }
+      return "";
+    })
+    .join(" ");
+}
+
+function makeFakeAdapter(): ImChannelAdapter & {
+  sentCards: { target: { chatId?: string; imUserId?: string }; card: Record<string, unknown>; text: string }[];
+} {
+  const sentCards: { target: { chatId?: string; imUserId?: string }; card: Record<string, unknown>; text: string }[] = [];
+  return {
+    sentCards,
+    async sendMessage() {
+      return { success: true, messageId: `mid_${randomUUID().slice(0, 8)}` };
+    },
+    async sendCard(target, payload) {
+      sentCards.push({ target, card: payload.card, text: flattenCardText(payload.card) });
+      return { success: true, messageId: `mid_${randomUUID().slice(0, 8)}` };
+    },
+    onEvent() {},
+    verifySignature() {
+      return true;
+    },
+    async addReaction(messageId: string) {
+      return `reaction_${messageId}`;
+    },
+    async removeReaction() {},
+  };
+}
+
+function makeMessageEvent(overrides: Partial<NormalizedImEvent> = {}): NormalizedImEvent {
+  return {
+    channel: "feishu",
+    eventType: "message_receive",
+    eventId: `ev_${randomUUID().slice(0, 8)}`,
+    occurredAt: new Date(),
+    messageId: `om_${randomUUID().slice(0, 8)}`,
+    chatId: "oc_test_chat",
+    senderImUserId: "ou_test_sender",
+    text: "帮我查一下今天的排班",
+    ...overrides,
+  };
+}
+
+/** 组装 OrchestratorService + DelegationOrchestratorService 共享同一份 FakeBotDb（同 orchestrator.spec.ts buildTestingModule 手法，扩到两个 service）。 */
+async function buildHarness(db: FakeBotDb) {
+  const moduleRef = await Test.createTestingModule({
+    providers: [
+      OrchestratorService,
+      LlmService,
+      MockProvider,
+      ReplayProvider,
+      GlmProvider,
+      DelegationService,
+      DelegationOrchestratorService,
+      DelegationNotifyOutcomeAction,
+      { provide: getRepositoryToken(ConversationSession), useValue: makeFakeRepo(db.sessions) },
+      { provide: getRepositoryToken(ConversationMessage), useValue: makeFakeRepo(db.messages) },
+      { provide: getRepositoryToken(BotActionLog), useValue: makeFakeRepo(db.actionLogs) },
+      { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
+      { provide: getRepositoryToken(ImAccountBinding), useValue: makeFakeRepo(db.imAccountBindings) },
+      { provide: getRepositoryToken(Delegation), useValue: makeFakeRepo(db.delegations) },
+    ],
+  }).compile();
+
+  const orchestrator = moduleRef.get(OrchestratorService);
+  const delegationOrchestrator = moduleRef.get(DelegationOrchestratorService);
+  const delegationService = moduleRef.get(DelegationService);
+  const notifyAction = moduleRef.get(DelegationNotifyOutcomeAction);
+
+  orchestrator.registry.register(notifyAction);
+
+  // 同 bot.module.ts onModuleInit() 的真实接线约定（本测试不装配 BotModule，
+  // 手工复刻同一套 setDelegationHooks() 调用，验证 orchestrator 侧路由代码
+  // 本身，而不是重新实现一遍编排逻辑）。
+  orchestrator.setDelegationHooks({
+    tryRouteAsDelegationTarget: (event, member, adapter) =>
+      delegationOrchestrator.tryRouteAsDelegationTarget(event, member, adapter),
+    handleInitiatorMessage: (event, member, session, adapter) =>
+      delegationOrchestrator.handleInitiatorMessage(event, member, session, adapter),
+    handleDelegationCardAction: (event, registry, adapter) =>
+      delegationOrchestrator.handleInitiatorConfirmCardAction(event, registry, adapter),
+  });
+
+  return { orchestrator, delegationOrchestrator, delegationService };
+}
+
+describe("委托编排（T48b docs/09 §3.3/§3.4）", () => {
+  let db: FakeBotDb;
+  let initiator: Member;
+  let initiatorBinding: ImAccountBinding;
+
+  beforeEach(() => {
+    db = new FakeBotDb();
+    initiator = makeMember({ name: "王发起" });
+    initiatorBinding = makeImBinding({ memberId: initiator.id, imUserId: "ou_initiator" });
+    db.members.push(initiator);
+    db.imAccountBindings.push(initiatorBinding);
+  });
+
+  // ---------------------------------------------------------------------
+  // [1] 委托意图检测 + 目标解析成功 → 主动外呼
+  // ---------------------------------------------------------------------
+  it("[1] 委托意图命中 + 目标已绑定 → 主动外呼 A（sendCard 说明来龙去脉）+ 状态推进 contacting_target", async () => {
+    const target = makeMember({ name: "张三" });
+    const targetBinding = makeImBinding({ memberId: target.id, imUserId: "ou_zhangsan" });
+    db.members.push(target);
+    db.imAccountBindings.push(targetBinding);
+
+    const { delegationOrchestrator, delegationService } = await buildHarness(db);
+    const adapter = makeFakeAdapter();
+    const session = db.sessions[0] ?? { id: randomUUID() } as ConversationSession;
+    if (!db.sessions.includes(session)) db.sessions.push(session);
+
+    const result = await delegationOrchestrator.handleInitiatorMessage(
+      makeMessageEvent({ text: "帮我去找张三约一下周会时间" }),
+      initiator,
+      session,
+      adapter,
+    );
+
+    expect(result.isDelegationIntent).toBe(true);
+    expect(result.status).toBe("contacting_target");
+    const delegation = await delegationService.findById(result.delegationId!);
+    expect(delegation.targetMemberId).toBe(target.id);
+    expect(delegation.status).toBe("contacting_target");
+    expect(delegation.targetSessionId).toBeTruthy();
+
+    // 外呼卡片发给了 A（target open_id），文案含发起人姓名+事由。
+    const outreach = adapter.sentCards.find((c) => c.target.imUserId === "ou_zhangsan");
+    expect(outreach).toBeDefined();
+    expect(outreach!.text).toContain("王发起");
+    expect(outreach!.text).toContain("周会时间");
+  });
+
+  // ---------------------------------------------------------------------
+  // [2] D1：目标人未绑定 IM → target_unreachable，绝不外呼
+  // ---------------------------------------------------------------------
+  it("[2] D1：目标人姓名唯一但未绑定 IM 账号 → target_unreachable 回报发起人，不外呼任何账号", async () => {
+    const target = makeMember({ name: "李四" });
+    db.members.push(target); // 故意不建 imAccountBindings
+
+    const { delegationOrchestrator, delegationService } = await buildHarness(db);
+    const adapter = makeFakeAdapter();
+    const session = { id: randomUUID() } as ConversationSession;
+    db.sessions.push(session);
+
+    const result = await delegationOrchestrator.handleInitiatorMessage(
+      makeMessageEvent({
+        senderImUserId: initiatorBinding.imUserId,
+        text: "帮我去找李四问一下拍摄设备还回来了没",
+      }),
+      initiator,
+      session,
+      adapter,
+    );
+
+    expect(result.status).toBe("target_unreachable");
+    const delegation = await delegationService.findById(result.delegationId!);
+    expect(delegation.status).toBe("target_unreachable");
+
+    // 只发了一张卡片，且是回给发起人的（D1：不外呼未绑定账号）。
+    expect(adapter.sentCards).toHaveLength(1);
+    expect(adapter.sentCards[0]!.target.imUserId).toBe(initiatorBinding.imUserId);
+    expect(adapter.sentCards[0]!.text).toContain("还没绑定");
+  });
+
+  // ---------------------------------------------------------------------
+  // [3] 姓名消歧失败（0/≥2 命中）→ 同样降级 target_unreachable
+  // ---------------------------------------------------------------------
+  it("[3] 目标人姓名 0 命中 → target_unreachable（消歧失败同一降级路径）", async () => {
+    const { delegationOrchestrator, delegationService } = await buildHarness(db);
+    const adapter = makeFakeAdapter();
+    const session = { id: randomUUID() } as ConversationSession;
+    db.sessions.push(session);
+
+    const result = await delegationOrchestrator.handleInitiatorMessage(
+      makeMessageEvent({ text: "帮我去找不存在的人约一下开会时间" }),
+      initiator,
+      session,
+      adapter,
+    );
+
+    expect(result.status).toBe("target_unreachable");
+    const delegation = await delegationService.findById(result.delegationId!);
+    expect(delegation.targetMemberId).toBeNull();
+  });
+
+  it("[3b] 目标人姓名 ≥2 命中（同名成员）→ target_unreachable（不得随机选择其一）", async () => {
+    db.members.push(makeMember({ name: "重名" }), makeMember({ name: "重名" }));
+    const { delegationOrchestrator, delegationService } = await buildHarness(db);
+    const adapter = makeFakeAdapter();
+    const session = { id: randomUUID() } as ConversationSession;
+    db.sessions.push(session);
+
+    const result = await delegationOrchestrator.handleInitiatorMessage(
+      makeMessageEvent({ text: "帮我去找重名约一下开会时间" }),
+      initiator,
+      session,
+      adapter,
+    );
+
+    expect(result.status).toBe("target_unreachable");
+    const delegation = await delegationService.findById(result.delegationId!);
+    expect(delegation.targetMemberId).toBeNull();
+  });
+
+  // ---------------------------------------------------------------------
+  // [4] 非委托意图消息 → 不拦截，调用方应继续走正常流程
+  // ---------------------------------------------------------------------
+  it("[4] 非委托意图消息（普通查询）→ isDelegationIntent=false，不创建 Delegation 记录", async () => {
+    const { delegationOrchestrator } = await buildHarness(db);
+    const adapter = makeFakeAdapter();
+    const session = { id: randomUUID() } as ConversationSession;
+    db.sessions.push(session);
+
+    const result = await delegationOrchestrator.handleInitiatorMessage(
+      makeMessageEvent({ text: "帮我查一下今天的排班" }),
+      initiator,
+      session,
+      adapter,
+    );
+
+    expect(result.isDelegationIntent).toBe(false);
+    expect(db.delegations).toHaveLength(0);
+    expect(adapter.sentCards).toHaveLength(0);
+  });
+
+  // ---------------------------------------------------------------------
+  // 建立一个已进入 contacting_target 的委托，供 [5]-[13] 复用。
+  // ---------------------------------------------------------------------
+  async function setupContactingTargetDelegation(db2: FakeBotDb) {
+    const target = makeMember({ name: "张三" });
+    const targetBinding = makeImBinding({ memberId: target.id, imUserId: "ou_zhangsan" });
+    db2.members.push(target);
+    db2.imAccountBindings.push(targetBinding);
+
+    const harness = await buildHarness(db2);
+    const adapter = makeFakeAdapter();
+    const initiatorSession = { id: randomUUID() } as ConversationSession;
+    db2.sessions.push(initiatorSession);
+
+    const initResult = await harness.delegationOrchestrator.handleInitiatorMessage(
+      makeMessageEvent({ text: "帮我去找张三约一下周会时间" }),
+      initiator,
+      initiatorSession,
+      adapter,
+    );
+    const delegation = await harness.delegationService.findById(initResult.delegationId!);
+    return { ...harness, adapter, target, targetBinding, delegation };
+  }
+
+  // ---------------------------------------------------------------------
+  // [5] §3.4 会话路由：A 的回复被路由进委托收集流，不当作全新用户请求
+  // ---------------------------------------------------------------------
+  it("[5] §3.4 会话路由：A（target）发消息被路由进委托收集流，不触发正常 GLM 对话回复", async () => {
+    const { orchestrator, targetBinding } = await setupContactingTargetDelegation(db);
+
+    const adapter = makeFakeAdapter();
+    const result = await orchestrator.handleMessageReceive(
+      makeMessageEvent({
+        senderImUserId: targetBinding.imUserId,
+        messageId: "om_target_reply_1",
+        text: "周四下午可以",
+      }),
+      adapter,
+    );
+
+    expect(result.handled).toBe(true);
+    // 关键判据①：`handleMessageReceive()` 正常路径必产出 `sessionId`/
+    // `replyText`（走过 GLM 对话链路才会有这两个字段）；委托路由分支
+    // `tryRouteAsDelegationTarget()` 命中后直接 `return {handled:true}`，
+    // 不携带这两个字段——证明确实没有落入正常 GLM 对话处理逻辑。
+    expect(result.sessionId).toBeUndefined();
+    expect(result.replyText).toBeUndefined();
+    expect(result.toolOutcomes).toBeUndefined();
+    // 关键判据②：卡片确实是委托确认卡（发给发起人，含三按钮），而不是A自己
+    // 收到的通用 GLM 回复卡片——A 本次消息一张卡都没收到（事由已解决直接
+    // 转发起人确认，不需要再回A）。
+    const cardToTarget = adapter.sentCards.find((c) => c.target.imUserId === targetBinding.imUserId);
+    expect(cardToTarget).toBeUndefined();
+    const cardToInitiator = adapter.sentCards.find((c) => c.target.imUserId === "ou_initiator");
+    expect(cardToInitiator!.text).toContain("确认执行");
+  });
+
+  // ---------------------------------------------------------------------
+  // [6] A 回复缺时间信息 → 多轮追问
+  // ---------------------------------------------------------------------
+  it("[6] A 回复缺时间信息 → 多轮追问，不推进状态机（仍 contacting_target）", async () => {
+    const { delegationOrchestrator, delegationService, adapter, targetBinding, delegation } =
+      await setupContactingTargetDelegation(db);
+
+    const result = await delegationOrchestrator.tryRouteAsDelegationTarget(
+      makeMessageEvent({ senderImUserId: targetBinding.imUserId, text: "再说吧" }),
+      db.members.find((m) => m.id === delegation.targetMemberId)!,
+      adapter,
+    );
+
+    expect(result).toMatchObject({ handled: true, resolved: false });
+    const reloaded = await delegationService.findById(delegation.id);
+    expect(reloaded.status).toBe("contacting_target");
+    const followUp = adapter.sentCards.find((c) => c.target.imUserId === targetBinding.imUserId);
+    expect(followUp!.text).toContain("周会时间");
+  });
+
+  // ---------------------------------------------------------------------
+  // [7] A 回复含时间信息 → target_responded → awaiting_initiator_confirm
+  // ---------------------------------------------------------------------
+  it("[7] A 回复含时间信息 → 推进 awaiting_initiator_confirm，回发起人确认卡片（含三按钮）", async () => {
+    const { delegationOrchestrator, delegationService, adapter, targetBinding, delegation } =
+      await setupContactingTargetDelegation(db);
+
+    const targetMember = db.members.find((m) => m.id === delegation.targetMemberId)!;
+    const result = await delegationOrchestrator.tryRouteAsDelegationTarget(
+      makeMessageEvent({ senderImUserId: targetBinding.imUserId, text: "周四下午可以" }),
+      targetMember,
+      adapter,
+    );
+
+    expect(result).toMatchObject({ handled: true, resolved: true });
+    const reloaded = await delegationService.findById(delegation.id);
+    expect(reloaded.status).toBe("awaiting_initiator_confirm");
+    expect(reloaded.collectedContext).toBeTruthy();
+
+    const confirmCard = adapter.sentCards.find((c) => c.target.imUserId === "ou_initiator");
+    expect(confirmCard).toBeDefined();
+    expect(confirmCard!.text).toContain("张三");
+    expect(confirmCard!.text).toContain("确认执行");
+    expect(confirmCard!.text).toContain("改期");
+    expect(confirmCard!.text).toContain("取消");
+  });
+
+  // ---------------------------------------------------------------------
+  // [8] D2 核心判据：落地必经发起人确认，状态机物理拒绝直执弧
+  // ---------------------------------------------------------------------
+  it("[8] D2 核心判据：target_responded 不得直接迁移 executing，必须先到 awaiting_initiator_confirm", async () => {
+    const { delegationService, delegation } = await setupContactingTargetDelegation(db);
+
+    // 手工把委托推进到 target_responded（跳过 collectedContext 写入，只测状态机边界）。
+    const idx = db.delegations.findIndex((d) => d.id === delegation.id);
+    db.delegations[idx]!.status = "target_responded";
+
+    await expect(
+      delegationService.transitionStatus(delegation.id, "executing"),
+    ).rejects.toThrow(IllegalDelegationStatusTransitionError);
+
+    const reloaded = await delegationService.findById(delegation.id);
+    expect(reloaded.status).toBe("target_responded");
+
+    // 合法路径：target_responded -> awaiting_initiator_confirm -> executing 才允许。
+    await delegationService.transitionStatus(delegation.id, "awaiting_initiator_confirm");
+    const nowExecuting = await delegationService.transitionStatus(delegation.id, "executing");
+    expect(nowExecuting.status).toBe("executing");
+  });
+
+  // ---------------------------------------------------------------------
+  // [9] 发起人点[确认执行] → executing → registry action → completed，回报双方
+  // ---------------------------------------------------------------------
+  it("[9] 发起人点[确认执行] → 经 registry 调用 delegation_notify_outcome → completed，双方各收一张完成卡片", async () => {
+    const { orchestrator, delegationService, targetBinding, delegation } =
+      await setupContactingTargetDelegation(db);
+    const adapter2 = makeFakeAdapter();
+    await orchestrator.handleMessageReceive(
+      makeMessageEvent({ senderImUserId: targetBinding.imUserId, text: "周四下午可以" }),
+      adapter2,
+    );
+
+    const awaiting = await delegationService.findById(delegation.id);
+    expect(awaiting.status).toBe("awaiting_initiator_confirm");
+
+    const confirmAdapter = makeFakeAdapter();
+    const cardEvent: NormalizedImEvent = {
+      channel: "feishu",
+      eventType: "card_action",
+      eventId: `ev_${randomUUID().slice(0, 8)}`,
+      occurredAt: new Date(),
+      senderImUserId: "ou_initiator",
+      cardActionValue: { delegationId: delegation.id, decision: "confirm" },
+    };
+    await orchestrator.handleCardAction(cardEvent, confirmAdapter);
+
+    const completed = await delegationService.findById(delegation.id);
+    expect(completed.status).toBe("completed");
+    expect(completed.outcomeActionLogId).toBeDefined(); // 允许为 null（v1 无独立日志表），但字段必须存在于返回对象
+
+    expect(confirmAdapter.sentCards).toHaveLength(2);
+    const initiatorCard = confirmAdapter.sentCards.find((c) => c.target.imUserId === "ou_initiator");
+    const targetCard = confirmAdapter.sentCards.find((c) => c.target.imUserId === targetBinding.imUserId);
+    expect(initiatorCard!.text).toContain("已经帮你跟");
+    expect(targetCard!.text).toContain("已经确认完成");
+  });
+
+  // ---------------------------------------------------------------------
+  // [10] 发起人点[改期] → 回 contacting_target，重新问 A
+  // ---------------------------------------------------------------------
+  it("[10] 发起人点[改期] → 回 contacting_target，A 再收一张追问卡片", async () => {
+    const { orchestrator, delegationService, targetBinding, delegation } =
+      await setupContactingTargetDelegation(db);
+    await orchestrator.handleMessageReceive(
+      makeMessageEvent({ senderImUserId: targetBinding.imUserId, text: "周四下午可以" }),
+      makeFakeAdapter(),
+    );
+
+    const rescheduleAdapter = makeFakeAdapter();
+    const cardEvent: NormalizedImEvent = {
+      channel: "feishu",
+      eventType: "card_action",
+      eventId: `ev_${randomUUID().slice(0, 8)}`,
+      occurredAt: new Date(),
+      senderImUserId: "ou_initiator",
+      cardActionValue: { delegationId: delegation.id, decision: "reschedule" },
+    };
+    await orchestrator.handleCardAction(cardEvent, rescheduleAdapter);
+
+    const reloaded = await delegationService.findById(delegation.id);
+    expect(reloaded.status).toBe("contacting_target");
+    const followUp = rescheduleAdapter.sentCards.find((c) => c.target.imUserId === targetBinding.imUserId);
+    expect(followUp).toBeDefined();
+  });
+
+  // ---------------------------------------------------------------------
+  // [11] 发起人点[取消] → cancelled 终态
+  // ---------------------------------------------------------------------
+  it("[11] 发起人点[取消] → cancelled 终态，不触发任何落地动作", async () => {
+    const { orchestrator, delegationService, targetBinding, delegation } =
+      await setupContactingTargetDelegation(db);
+    await orchestrator.handleMessageReceive(
+      makeMessageEvent({ senderImUserId: targetBinding.imUserId, text: "周四下午可以" }),
+      makeFakeAdapter(),
+    );
+
+    const cancelAdapter = makeFakeAdapter();
+    const cardEvent: NormalizedImEvent = {
+      channel: "feishu",
+      eventType: "card_action",
+      eventId: `ev_${randomUUID().slice(0, 8)}`,
+      occurredAt: new Date(),
+      senderImUserId: "ou_initiator",
+      cardActionValue: { delegationId: delegation.id, decision: "cancel" },
+    };
+    await orchestrator.handleCardAction(cardEvent, cancelAdapter);
+
+    const reloaded = await delegationService.findById(delegation.id);
+    expect(reloaded.status).toBe("cancelled");
+    expect(cancelAdapter.sentCards).toHaveLength(0);
+  });
+
+  // ---------------------------------------------------------------------
+  // [12]/[13] 超时（时钟注入双边界）
+  // ---------------------------------------------------------------------
+  it("[12] 超时提醒（时钟注入边界①）：timeoutAt 已到期且未提醒 → 提醒 A 一次 + remindedAt 置位，状态仍 contacting_target", async () => {
+    const { delegationOrchestrator, delegationService, adapter, targetBinding, delegation } =
+      await setupContactingTargetDelegation(db);
+
+    // 手工把 timeoutAt 拨回过去，模拟"已到期"。
+    const idx = db.delegations.findIndex((d) => d.id === delegation.id);
+    db.delegations[idx]!.timeoutAt = new Date(Date.now() - 60 * 1000);
+
+    const now = new Date();
+    const summary = await delegationOrchestrator.scanAndProcessTimeouts(adapter, now);
+
+    expect(summary).toEqual({ reminded: 1, timedOut: 0 });
+    const reloaded = await delegationService.findById(delegation.id);
+    expect(reloaded.status).toBe("contacting_target");
+    expect(reloaded.remindedAt).toEqual(now);
+    const reminderCard = adapter.sentCards.find((c) => c.target.imUserId === targetBinding.imUserId);
+    expect(reminderCard!.text).toContain("王发起");
+  });
+
+  it("[13] 超时终态（时钟注入边界②）：已提醒仍超时 → timed_out + 回报发起人（换人/改期/取消）", async () => {
+    const { delegationOrchestrator, delegationService, adapter, delegation } =
+      await setupContactingTargetDelegation(db);
+
+    const idx = db.delegations.findIndex((d) => d.id === delegation.id);
+    db.delegations[idx]!.timeoutAt = new Date(Date.now() - 60 * 1000);
+    db.delegations[idx]!.remindedAt = new Date(Date.now() - 30 * 1000);
+
+    const now = new Date();
+    const summary = await delegationOrchestrator.scanAndProcessTimeouts(adapter, now);
+
+    expect(summary).toEqual({ reminded: 0, timedOut: 1 });
+    const reloaded = await delegationService.findById(delegation.id);
+    expect(reloaded.status).toBe("timed_out");
+    const timedOutCard = adapter.sentCards.find((c) => c.target.imUserId === "ou_initiator");
+    expect(timedOutCard!.text).toContain("换人");
+    expect(timedOutCard!.text).toContain("改期");
+    expect(timedOutCard!.text).toContain("取消");
+  });
+
+  // ---------------------------------------------------------------------
+  // [14] 端到端会话路由：发起人在 handleMessageReceive() 全链路发起委托
+  // ---------------------------------------------------------------------
+  it("[14] 端到端：发起人发「帮我去找X约Y」经 handleMessageReceive() 全链路走通（不需直调 DelegationOrchestratorService）", async () => {
+    const target = makeMember({ name: "赵六" });
+    const targetBinding = makeImBinding({ memberId: target.id, imUserId: "ou_zhaoliu" });
+    db.members.push(target);
+    db.imAccountBindings.push(targetBinding);
+
+    const { orchestrator } = await buildHarness(db);
+    const adapter = makeFakeAdapter();
+
+    const result = await orchestrator.handleMessageReceive(
+      makeMessageEvent({
+        senderImUserId: "ou_initiator",
+        messageId: "om_e2e_delegation",
+        text: "帮我去找赵六约一下下周碰头会",
+      }),
+      adapter,
+    );
+
+    expect(result.handled).toBe(true);
+    expect(db.delegations).toHaveLength(1);
+    expect(db.delegations[0]!.status).toBe("contacting_target");
+    expect(db.delegations[0]!.targetMemberId).toBe(target.id);
+    const outreach = adapter.sentCards.find((c) => c.target.imUserId === "ou_zhaoliu");
+    expect(outreach).toBeDefined();
+  });
+});
