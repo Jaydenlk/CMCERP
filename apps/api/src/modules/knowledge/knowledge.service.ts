@@ -26,6 +26,7 @@ import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { computeRoleCodes, RoleCode } from "../auth/role-code.util";
 import { unauthenticated } from "../auth/http-error.util";
 import { KnowledgeItem } from "./entities/knowledge-item.entity";
+import type { KnowledgePublishStatus } from "./entities/knowledge-item.entity";
 import {
   IllegalKnowledgePublishTransitionError,
   KnowledgeImportantReviewRequiredError,
@@ -360,21 +361,44 @@ export class KnowledgeService {
   }
 
   /**
-   * `delete_knowledge_item.rollback()` 的执行层：恢复到软删除前的
+   * `delete_knowledge_item.rollback()` 的执行层：恢复到软删除前的真实
    * `publishStatus`（`rollback()` 调用方——`delete-knowledge-item.action.ts`
-   * ——从 `BotActionLog`/自身内存态取得删除前快照后传入 `restoreToStatus`）。
-   * `restoreToStatus='draft'` 场景（删除前本就是草稿）等价空操作。
+   * ——从自身内存态取得删除前快照后传入 `restoreToStatus`，三态原样传递，
+   * 不窄化）。`restoreToStatus==='draft'` 场景（删除前本就是草稿）等价
+   * 空操作（当前 `item.publishStatus` 已是 `draft`，见下方 guard）。
+   *
+   * AUDIT-T32 问题1修复——`viaReviewApproval` 免审核标记此前硬编码
+   * `true`，导致"删除前从未通过审核、当前是 draft 的重要文档"经
+   * `rollback()` 兜底传入 `restoreToStatus='published'` 时也被无条件放行，
+   * 构成绕过 `KnowledgeImportantReviewRequiredError` 的越权发布。
+   *
+   * 收紧后的条件：`viaReviewApproval:true`（跳过审核检查）仅在
+   * "恢复目标是 published 且该文档存在真实的历史审核记录
+   * （`reviewedByMemberId` 非空——只有 `publishItem()`/`reviewItem()`
+   * 审核通过时才会被赋值，是"确实合法发布/审核通过过"的持久化证据）"
+   * 同时成立时才允许；否则 `viaReviewApproval:false`，交由状态机正常校验
+   * ——一份从未审核的重要文档，无论如何都不可能经 restore 变成 published
+   * （`transitionKnowledgePublishStatus()` 会抛
+   * `KnowledgeImportantReviewRequiredError`，与直接调用
+   * `publishItem()` 时的行为一致，不因"这是 rollback 路径"而享有特权）。
    */
-  async restoreItem(id: string, restoreToStatus: "published" | "pending_review"): Promise<KnowledgeItem> {
+  async restoreItem(
+    id: string,
+    restoreToStatus: KnowledgePublishStatus,
+  ): Promise<KnowledgeItem> {
     const item = await this.knowledgeItemRepo.findOneBy({ id });
     if (!item) throw notFoundKnowledge();
     if (item.publishStatus !== "draft") {
       return item;
     }
+    if (restoreToStatus === "draft") {
+      return item;
+    }
+    const hasGenuineReviewHistory = item.reviewedByMemberId !== null;
     const next = transitionKnowledgePublishStatus(
       { id: item.id, publishStatus: item.publishStatus, isImportant: item.isImportant },
       restoreToStatus,
-      { viaReviewApproval: true },
+      { viaReviewApproval: restoreToStatus === "published" && hasGenuineReviewHistory },
     );
     item.publishStatus = next.publishStatus;
     return await this.knowledgeItemRepo.save(item);

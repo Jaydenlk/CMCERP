@@ -91,7 +91,7 @@ export function registerTaskTools(registry: ActionRegistry, deps: TaskToolsDeps)
   registry.register(new UpdateTaskProgressAction(deps.taskService));
 }
 
-// 新工具在此追加（T30/T31）：
+// 新工具在此追加（T30/T31/T32）：
 //   export function registerTimetableTools(registry: ActionRegistry, deps: TimetableToolsDeps): void { ... }
 //   export function registerHandoffTools(registry: ActionRegistry, deps: HandoffToolsDeps): void { ... }
 //   ……各自独立函数，不修改 `registerTaskTools()` 函数体。

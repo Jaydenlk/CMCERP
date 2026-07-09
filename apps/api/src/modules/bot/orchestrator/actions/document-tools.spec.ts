@@ -17,6 +17,9 @@
 // [5] publish_document 执行：未经确认卡片直接调用 execute() 被服务层拒绝
 // [6] publish_document 执行：确认后执行成功 + rollback() 验证可回滚
 // [7] delete_knowledge_item 执行：确认后执行成功 + rollback() 验证可回滚
+// [8] delete_knowledge_item 执行：AUDIT-T32问题1回归——重要文档删除前为
+//     draft（从未送审）时，rollback() 绝不能把 publishStatus 伪造成
+//     published（越权绕过审核发布攻击路径）
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import { Test } from "@nestjs/testing";
@@ -477,5 +480,65 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
     const afterRollbackRow = harness.db.knowledgeItems.find((i) => i.id === item.id);
     expect(afterRollbackRow?.publishStatus).toBe("published");
     expect(afterRollbackRow?.feishuDocId).toBe("mockdoc_delete_1");
+  });
+
+  // ---------------------------------------------------------------------
+  // [8] delete_knowledge_item 执行：AUDIT-T32 问题1攻击路径回归——
+  // isImportant=true 且删除前状态本就是 draft（从未提交审核、从未真正
+  // published 过）的重要文档，delete→rollback 后绝不能被置为 published。
+  //
+  // 旧版本漏洞链路：`toRestoreTarget("draft")` 返回 `null` →
+  // `rollback()` 落入 `?? "published"` 兜底 → `restoreItem(id,"published")`
+  // 内部硬编码 `viaReviewApproval:true` 无条件跳过
+  // `KnowledgeImportantReviewRequiredError` → 一份从未审核的重要文档被
+  // 直接伪造成已发布。修复后：rollback 必须忠实恢复删除前的真实快照状态
+  // （draft），不得凭空产生"发布"事实。
+  // ---------------------------------------------------------------------
+  it("[8] delete_knowledge_item 执行：重要文档删除前为draft（从未送审）时，rollback()绝不能伪造published（AUDIT-T32越权回归）", async () => {
+    const harness = await buildHarness();
+    const dh = makeMember({ baseRole: "department_head" });
+    harness.db.members.push(dh);
+    const item = makeKnowledgeItem({
+      title: "从未送审的重要文档",
+      publishStatus: "draft",
+      isImportant: true,
+      reviewedByMemberId: null,
+      createdByMemberId: dh.id,
+      feishuDocId: "mockdoc_attack_1",
+    });
+    harness.db.knowledgeItems.push(item);
+
+    // ① 删除前状态本就是 draft：softDeleteItem() 对已是 draft 的文档幂等
+    // 直接返回，execute() 仍会记录"删除前快照=draft"。
+    const log = await harness.orchestrator.submitHighRiskAction({
+      sessionId: "s1",
+      actionName: "delete_knowledge_item",
+      targetEntityId: item.id,
+      summary: `要删除《${item.title}》吗？删除后所有人将看不到（重要文档）`,
+    });
+    const outcome = await handleConfirmationDecision(
+      harness.orchestrator,
+      harness.deleteKnowledgeItemAction as AnyBotAction,
+      log.id,
+      "confirm",
+      { sessionId: "s1", memberId: dh.id, args: { knowledgeItemId: item.id } },
+    );
+    expect(outcome.status).toBe("executed");
+
+    const afterDeleteRow = harness.db.knowledgeItems.find((i) => i.id === item.id);
+    expect(afterDeleteRow?.publishStatus).toBe("draft"); // 幂等：删除前后都是 draft
+
+    // ② rollback()：核心攻击路径断言——绝不能变成 published（漏洞在时
+    // 这里会失败：afterRollback.publishStatus === "published"）。
+    await harness.deleteKnowledgeItemAction.rollback({
+      botActionLogId: log.id,
+      targetEntityType: "KnowledgeItem",
+      targetEntityId: item.id,
+    });
+
+    const afterRollback = harness.db.knowledgeItems.find((i) => i.id === item.id);
+    expect(afterRollback?.publishStatus).toBe("draft");
+    expect(afterRollback?.publishStatus).not.toBe("published");
+    expect(afterRollback?.feishuDocId).toBe("mockdoc_attack_1"); // 飞书文档物理未变
   });
 });

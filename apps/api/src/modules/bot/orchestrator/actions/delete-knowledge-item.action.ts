@@ -56,10 +56,15 @@ function asArgs(args: Record<string, unknown>): DeleteKnowledgeItemArgs {
   return a as DeleteKnowledgeItemArgs;
 }
 
-/** `restoreItem()` 只接受 published/pending_review 两种恢复目标；draft 不需要恢复（本就可见给创建人）。 */
-function toRestoreTarget(status: KnowledgePublishStatus): "published" | "pending_review" | null {
-  if (status === "published" || status === "pending_review") return status;
-  return null;
+/**
+ * `restoreItem()` 恢复目标 = 删除前快照里的真实 `publishStatus`（三态全部
+ * 如实传递，不做"draft 视为无需恢复"的窄化）。AUDIT-T32 问题1修复：此前
+ * 版本对 `draft` 返回 `null`，迫使调用方落入 `?? "published"` 兜底——
+ * 该兜底会把"删除前从未发布过"的文档伪造成"已发布"，且绕开审核。
+ * rollback 的唯一职责是"忠实恢复删除前的真实状态"，三态都必须原样传递。
+ */
+function toRestoreTarget(status: KnowledgePublishStatus): KnowledgePublishStatus {
+  return status;
 }
 
 @Injectable()
@@ -95,15 +100,22 @@ export class DeleteKnowledgeItemAction implements BotAction<"high"> {
   }
 
   /**
-   * rollback()：恢复到软删除前的 `publishStatus`（《接口设计》§4.12 回滚
-   * 方式原文"恢复可见性，不做物理删除"）。找不到快照（如跨进程重启后调用，
-   * 见文件头注释生命周期说明）时保守恢复为 `published`，避免"删除后无法
-   * 恢复"这一 STOP 判据（《06》T32 STOP 点：rollback 验证失败=blocking）。
+   * rollback()：恢复到软删除前的真实 `publishStatus`（《接口设计》§4.12
+   * 回滚方式原文"恢复可见性，不做物理删除"）——**必须是删除前的真实快照
+   * 状态**，绝不允许凭空断言/伪造一个"发布"事实（AUDIT-T32 问题1：旧版本
+   * `?? "published"` 兜底会把"删除前是 draft、从未发布过"的文档伪造成
+   * `published` 且绕开审核，构成越权发布漏洞，已修复）。
+   *
+   * 找不到快照（理论上只会发生在跨进程重启后调用，见文件头注释生命周期
+   * 说明——正常单进程 execute()→rollback() 生命周期内不会发生）视为异常：
+   * 宁可保守恢复到 `draft`（不产生任何新发布事实，最多是"仍然不可见"，
+   * 不违反"删除后必须能恢复"的 STOP 判据），也绝不能凭空恢复到
+   * `published`——那是编造一个从未发生过的发布事实。
    */
   async rollback(context: ActionRollbackContext): Promise<void> {
     const snapshot = this.preDeleteStatus.get(context.targetEntityId);
     this.preDeleteStatus.delete(context.targetEntityId);
-    const restoreTo = (snapshot && toRestoreTarget(snapshot)) ?? "published";
+    const restoreTo = snapshot ? toRestoreTarget(snapshot) : "draft";
     await this.knowledgeService.restoreItem(context.targetEntityId, restoreTo);
   }
 }
