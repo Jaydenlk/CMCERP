@@ -1,0 +1,50 @@
+"use client";
+
+// 作品墙完整页 —— 任务卡 T40 交付物，调用 `GET /knowledge/items?itemType=portfolio`
+// （mock BFF，`src/app/api/knowledge/items/route.ts`）。
+import Link from "next/link";
+import PortfolioWall from "../../components/PortfolioWall";
+import SiteFooter from "../../components/SiteFooter";
+import SiteNav from "../../components/SiteNav";
+import { usePortfolioItems } from "../../lib/use-portfolio-items";
+import styles from "./portfolio.module.css";
+
+export default function PortfolioPage(): React.ReactElement {
+  const { items, loading, error } = usePortfolioItems();
+
+  return (
+    <>
+      <SiteNav />
+      <main>
+        <section className={styles.header}>
+          <div className={styles.headerInner}>
+            <h1 className={styles.title}>作品墙</h1>
+            <p className={styles.description}>
+              摄影部与视频部历年产出的活动记录、宣传片与创意作品，均来自真实校园活动的第一手拍摄与剪辑。
+            </p>
+          </div>
+        </section>
+
+        <section className={styles.gridSection}>
+          <div className={styles.gridInner}>
+            {loading ? (
+              <p className={styles.stateText}>作品加载中…</p>
+            ) : error ? (
+              <p className={styles.stateText}>作品墙暂时加载失败，请稍后再试。</p>
+            ) : (
+              <PortfolioWall items={items} variant="full" />
+            )}
+          </div>
+        </section>
+
+        <section className={styles.ctaSection}>
+          <p className={styles.ctaText}>喜欢我们的作品？加入我们，一起创作更多。</p>
+          <Link href="/join" className={styles.ctaLink}>
+            了解如何加入 →
+          </Link>
+        </section>
+      </main>
+      <SiteFooter />
+    </>
+  );
+}

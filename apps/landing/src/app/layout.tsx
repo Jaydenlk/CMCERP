@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
+import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "MediaHub",
-  description: "MediaHub 对外公网 Landing + 招新（骨架阶段）",
+  title: "中心传媒中心 · 招新与作品展示",
+  description: "中心传媒中心对外公网主页：中心介绍、作品墙、往期活动与招新入口。",
 };
 
 export default function RootLayout({

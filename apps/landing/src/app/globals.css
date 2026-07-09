@@ -1,0 +1,104 @@
+/*
+ * 设计令牌 —— ui-ux-pro-max 技能诊断产出（见任务交付报告"两技能诊断记录"）。
+ * 配色选取暖色调（珊瑚橙主色 + 深炭灰底），区别于 admin-console 的企业级
+ * navy/blue 配色（那套面向"部长/管理层批量与全局操作"的高信息密度后台场景，
+ * landing 面向陌生访客的第一印象是"有活力的创作型学生组织"，需要更强的视觉
+ * 感染力，同一套配色不适合两种截然不同的场景，故不复用 admin-console 令牌）。
+ * 字体沿用系统字体栈（同 T09/T14 既有决定：《架构》§7 未登记字体 CDN 域名，
+ * 系统字体零外部请求、无 FOIT/FOUT，且中文界面下系统字体渲染质量已足够）。
+ */
+:root {
+  --color-primary: #ea580c;
+  --color-primary-hover: #c2410c;
+  --color-on-primary: #ffffff;
+  --color-accent: #0891b2;
+  --color-accent-hover: #0e7490;
+  --color-background: #fffaf5;
+  --color-foreground: #1c1917;
+  --color-card: #ffffff;
+  --color-muted: #f5efe8;
+  --color-muted-foreground: #78716c;
+  --color-border: #e7e0d8;
+  --color-destructive: #dc2626;
+  --color-destructive-bg: #fef2f2;
+  --color-ring: #ea580c;
+  --color-dark-surface: #1c1917;
+  --color-dark-foreground: #fafaf9;
+
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+
+  --container-max: 1120px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font-size: 16px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  min-width: 0;
+}
+
+img {
+  max-width: 100%;
+  display: block;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+}
+
+a {
+  color: var(--color-accent);
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-ring);
+  outline-offset: 2px;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}

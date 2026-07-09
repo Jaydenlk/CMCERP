@@ -1,0 +1,60 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-5);
+}
+
+.gridPreview {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-5);
+}
+
+.card {
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.cardBody {
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.cardTitle {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-foreground);
+}
+
+.cardCategory {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-accent);
+}
+
+.cardSummary {
+  font-size: 14px;
+  color: var(--color-muted-foreground);
+  line-height: 1.5;
+}
+
+.empty {
+  color: var(--color-muted-foreground);
+  font-size: 15px;
+  padding: var(--space-8) 0;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .grid,
+  .gridPreview {
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: var(--space-3);
+  }
+}
