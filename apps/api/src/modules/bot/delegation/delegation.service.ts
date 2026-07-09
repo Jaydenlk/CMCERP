@@ -101,6 +101,39 @@ export class DelegationService {
     return this.delegationRepo.save(current);
   }
 
+  // -------------------------------------------------------------------
+  // T48b 新增原语（编排层需要的非状态字段写入）——`transitionStatus()`
+  // 仍是 status/remindedAt/outcomeActionLogId 三个状态机相关字段的唯一写入
+  // 入口（不改动），以下三个方法只写状态机以外的字段（targetSessionId/
+  // collectedContext/timeoutAt），职责边界清晰分离，同一原则：调用方
+  // （`DelegationOrchestratorService`）不越权直接注入 `Repository<Delegation>`
+  // 绕过本 service。
+  // -------------------------------------------------------------------
+
+  /** 回填 `targetSessionId`（docs/09 §3.1，外呼成功后"建 A 的 targetSession"）。 */
+  async linkTargetSession(id: string, targetSessionId: string): Promise<Delegation> {
+    const current = await this.findById(id);
+    current.targetSessionId = targetSessionId;
+    return this.delegationRepo.save(current);
+  }
+
+  /** 写入 A 多轮回应的结构化归纳（docs/09 §3.1 `collectedContext`，GLM 解析结果）。 */
+  async setCollectedContext(
+    id: string,
+    context: Record<string, unknown>,
+  ): Promise<Delegation> {
+    const current = await this.findById(id);
+    current.collectedContext = context;
+    return this.delegationRepo.save(current);
+  }
+
+  /** 改期/换人后重置 `timeoutAt`（docs/09 §3.3 步骤④[改期]分支"带新要求回第2步重问 A"）。 */
+  async resetTimeout(id: string, timeoutAt: Date): Promise<Delegation> {
+    const current = await this.findById(id);
+    current.timeoutAt = timeoutAt;
+    return this.delegationRepo.save(current);
+  }
+
   /**
    * 超时扫描原语（T48b cron 消费入口）：找出 `status='contacting_target'`
    * 且 `timeoutAt` 已到期的委托记录，按 `remindedAt` 是否已置区分"待提醒"与
