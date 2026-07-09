@@ -58,6 +58,13 @@ import { Project } from "../project/entities/project.entity";
 import { BorrowRecord } from "../equipment/entities/borrow-record.entity";
 import { Equipment } from "../equipment/entities/equipment.entity";
 import { QUERY_EQUIPMENT_TOOLS_MOCK_RULES } from "./orchestrator/actions/query-equipment-tools.mock-rules";
+// T48b（代理式多方沟通）——追加依赖，不改动上方 T29/T30/T31 依赖导入行。
+// `DelegationModule` 装配 `DelegationService`+`DelegationOrchestratorService`
+// +`DelegationNotifyOutcomeAction`（见该模块头注：本卡"bot.module.ts 若需
+// 接线按最小改动做并披露"授权范围内的必要接线，docs/09 §3.3/§3.4）。
+import { DelegationModule } from "./delegation/delegation.module";
+import { DelegationOrchestratorService } from "./delegation/delegation-orchestrator.service";
+import { DelegationNotifyOutcomeAction } from "./delegation/delegation-notify-outcome.action";
 
 @Module({
   imports: [
@@ -115,6 +122,8 @@ import { QUERY_EQUIPMENT_TOOLS_MOCK_RULES } from "./orchestrator/actions/query-e
     // 此处不重复声明。
     DashboardModule,
     EquipmentModule,
+    // T48b（代理式多方沟通）——追加一行，不改动上方已有 imports。
+    DelegationModule,
   ],
   providers: [OrchestratorService],
   exports: [OrchestratorService],
@@ -149,6 +158,9 @@ export class BotModule implements OnModuleInit {
     @InjectRepository(Project) private readonly projectRepo: Repository<Project>,
     @InjectRepository(BorrowRecord) private readonly borrowRecordRepo: Repository<BorrowRecord>,
     @InjectRepository(Equipment) private readonly equipmentRepo: Repository<Equipment>,
+    // T48b（代理式多方沟通）依赖面——追加构造参数，不改动上方参数。
+    private readonly delegationOrchestrator: DelegationOrchestratorService,
+    private readonly delegationNotifyOutcomeAction: DelegationNotifyOutcomeAction,
   ) {}
 
   /**
@@ -168,7 +180,10 @@ export class BotModule implements OnModuleInit {
       if (event.eventType === "message_receive") {
         await this.orchestrator.handleMessageReceive(event, this.feishuAdapter);
       } else if (event.eventType === "card_action") {
-        await this.orchestrator.handleCardAction(event);
+        // T48b：新增可选 adapter 参数（向后兼容），委托卡片路由
+        // （delegationId 分支）需要 adapter 才能回卡片给发起人/目标双方，
+        // 见 orchestrator.service.ts handleCardAction() 头部注释。
+        await this.orchestrator.handleCardAction(event, this.feishuAdapter);
       }
     });
 
@@ -190,6 +205,22 @@ export class BotModule implements OnModuleInit {
         card,
       );
     });
+
+    // T48b docs/09 §3.4 会话路由钩子接线（同上方 setCardSink() 一致的 setter
+    // 装配约定，见 orchestrator.service.ts DelegationHooks 头部注释：避免
+    // BotModule⇄DelegationModule 循环依赖）。
+    this.orchestrator.setDelegationHooks({
+      tryRouteAsDelegationTarget: (event, member, adapter) =>
+        this.delegationOrchestrator.tryRouteAsDelegationTarget(event, member, adapter),
+      handleInitiatorMessage: (event, member, session, adapter) =>
+        this.delegationOrchestrator.handleInitiatorMessage(event, member, session, adapter),
+      handleDelegationCardAction: (event, registry, adapter) =>
+        this.delegationOrchestrator.handleInitiatorConfirmCardAction(event, registry, adapter),
+    });
+    // 委托落地动作注册（docs/09 §3.3 步骤④，D2"落地动作走 action registry
+    // commit+风险闸"）——`delegation_notify_outcome` 是 v1 低风险 notify，
+    // 同其余工具域一样经 `registry.register()` 注册，不新开旁路。
+    this.orchestrator.registry.register(this.delegationNotifyOutcomeAction);
 
     // 新工具域在此追加一行 registerXxxTools(...)，不修改已有行：
     registerTaskTools(this.orchestrator.registry, {
