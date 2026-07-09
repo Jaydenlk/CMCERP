@@ -25,7 +25,6 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import { Test } from "@nestjs/testing";
 import { getRepositoryToken } from "@nestjs/typeorm";
-import RedisMock from "ioredis-mock";
 
 import { TaskService } from "../../../task/task.service";
 import { Task } from "../../../task/entities/task.entity";
@@ -171,7 +170,6 @@ interface Harness {
 /** 同 `task.spec.ts` `buildTestHarness()` 的完整 TaskService 依赖装配（fin6 对接：ApprovalService→EscalationService→NotificationService 完整依赖面），供本文件"执行能力"用例复用真实 TaskService。 */
 async function buildHarness(): Promise<Harness> {
   const db = new FakeTaskDb();
-  const redis = new RedisMock();
   const memberSkills: MemberSkill[] = [];
   const sessions: ConversationSession[] = [];
 

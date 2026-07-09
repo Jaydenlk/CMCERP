@@ -145,9 +145,12 @@ export class RecommendAssigneesAction implements BotAction<"low"> {
     }
 
     scored.sort((a, b) => b.score - a.score);
-    const candidates: AssigneeCandidate[] = scored
-      .slice(0, limit)
-      .map(({ score: _score, ...rest }) => rest);
+    const candidates: AssigneeCandidate[] = scored.slice(0, limit).map((entry) => ({
+      memberId: entry.memberId,
+      name: entry.name,
+      reasons: entry.reasons,
+      hasUnconfirmedTimetable: entry.hasUnconfirmedTimetable,
+    }));
 
     if (candidates.length === 0) {
       // PRD §4.2.6 兜底建议：空列表必须带一键采纳选项文案，不是无提示空数组。
