@@ -280,6 +280,61 @@ export class FeishuAdapter implements ImChannelAdapter {
     return envelope;
   }
 
+  /**
+   * 添加消息表情回复（《任务卡》T28 参照用户确认跑通的 PrismV3
+   * `im_feishu.py` `add_reaction`：飞书 `POST /open-apis/im/v1/messages/
+   * :message_id/reactions`，SDK 暴露为 `client.im.messageReaction.create`，
+   * 与 `sendRaw()` 用同一个已鉴权 `Client` 实例，不额外发明 HTTP 封装）。
+   * 用于 `bot/orchestrator/` 收到消息后立即回 👀（EYES）表示"处理中"。
+   * 失败（网络错误/无权限）时静默返回 `undefined`，不抛出——表情反馈是
+   * 增强体验而非核心链路，不应因表情 API 故障阻断主回复流程。
+   */
+  async addReaction(messageId: string, emojiType = "EYES"): Promise<string | undefined> {
+    try {
+      const client = this.getClient();
+      const response = await client.im.messageReaction.create({
+        data: { reaction_type: { emoji_type: emojiType } },
+        path: { message_id: messageId },
+      });
+      if (response.code !== undefined && response.code !== 0) {
+        this.logger.warn(
+          `[feishu] 添加表情失败: messageId=${messageId} code=${response.code} msg=${response.msg}`,
+        );
+        return undefined;
+      }
+      return response.data?.reaction_id;
+    } catch (error) {
+      this.logger.warn(
+        `[feishu] 添加表情异常: messageId=${messageId} ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
+  /**
+   * 撤除消息表情回复（《任务卡》T28，对应 PrismV3 `remove_reaction`：
+   * `DELETE /open-apis/im/v1/messages/:message_id/reactions/:reaction_id`）。
+   * 用于 `bot/orchestrator/` 完成回复后撤掉 👀。同样失败静默吞掉，不抛出。
+   */
+  async removeReaction(messageId: string, reactionId: string): Promise<void> {
+    try {
+      const client = this.getClient();
+      const response = await client.im.messageReaction.delete({
+        path: { message_id: messageId, reaction_id: reactionId },
+      });
+      if (response.code !== undefined && response.code !== 0) {
+        this.logger.warn(
+          `[feishu] 撤除表情失败: messageId=${messageId} reactionId=${reactionId} code=${response.code}`,
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[feishu] 撤除表情异常: messageId=${messageId} reactionId=${reactionId} ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   private getClient(): Client {
     if (!this.client) {
       const appId = process.env.FEISHU_APP_ID;

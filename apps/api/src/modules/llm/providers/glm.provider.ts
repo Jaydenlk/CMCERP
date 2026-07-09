@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Injectable } from "@nestjs/common";
 import { createChatResult } from "../llm.provider.interface";
 import type {
@@ -5,6 +6,8 @@ import type {
   ChatOptions,
   ChatResult,
   LlmProvider,
+  ToolCall,
+  ToolDefinition,
 } from "../llm.provider.interface";
 
 const DEFAULT_BASE_URL = "https://open.bigmodel.cn/api/paas/v4/";
@@ -30,10 +33,21 @@ function resolveEndpointMode(): GlmEndpointMode {
   return raw === "anthropic" ? "anthropic" : "openai";
 }
 
+/** OpenAI 兼容 function-calling 的 tool_call 形状（`chat/completions` 响应）。 */
+interface GlmOpenAiToolCall {
+  id?: string;
+  type?: string;
+  function?: {
+    name?: string;
+    arguments?: string; // OpenAI 形态下 arguments 是 JSON 字符串，需二次 parse
+  };
+}
+
 interface GlmChatCompletionChoice {
   message?: {
     role?: string;
-    content?: string;
+    content?: string | null;
+    tool_calls?: GlmOpenAiToolCall[];
   };
 }
 
@@ -46,9 +60,13 @@ interface GlmChatCompletionResponse {
   };
 }
 
+/** Anthropic Messages 响应 content block：文本块或 tool_use 块（见《Anthropic Messages API》tool use 一节，GLM anthropic 端点实测兼容）。 */
 interface AnthropicContentBlock {
   type?: string;
   text?: string;
+  id?: string;
+  name?: string;
+  input?: Record<string, unknown>;
 }
 
 interface AnthropicMessagesResponse {
@@ -58,6 +76,74 @@ interface AnthropicMessagesResponse {
     input_tokens?: number;
     output_tokens?: number;
   };
+}
+
+/**
+ * `ToolDefinition[]`（`action-registry.ts` 转译出的 OpenAI-style
+ * `{name, description, parameters}`）→ Anthropic Messages `tools` 参数形状
+ * （`{name, description, input_schema}`，字段名不同、语义相同，均为 JSON Schema）。
+ */
+function toAnthropicTools(
+  tools: ToolDefinition[] | undefined,
+): Array<{ name: string; description: string; input_schema: Record<string, unknown> }> | undefined {
+  if (!tools || tools.length === 0) {
+    return undefined;
+  }
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    input_schema: tool.parameters,
+  }));
+}
+
+/** `ToolDefinition[]` → OpenAI `chat/completions` 的 `tools` 参数形状（`{type:"function", function:{name,description,parameters}}`）。 */
+function toOpenAiTools(
+  tools: ToolDefinition[] | undefined,
+): Array<{ type: "function"; function: ToolDefinition }> | undefined {
+  if (!tools || tools.length === 0) {
+    return undefined;
+  }
+  return tools.map((tool) => ({ type: "function" as const, function: tool }));
+}
+
+/** Anthropic `content[]` 中 `type==="tool_use"` 的 block 转译为统一的 `ToolCall[]`。 */
+function extractAnthropicToolCalls(content: AnthropicContentBlock[] | undefined): ToolCall[] {
+  if (!content) {
+    return [];
+  }
+  return content
+    .filter((block) => block.type === "tool_use" && typeof block.name === "string")
+    .map((block) => ({
+      id: block.id ?? randomUUID(),
+      name: block.name as string,
+      arguments: block.input ?? {},
+    }));
+}
+
+/** OpenAI `choices[0].message.tool_calls` 转译为统一的 `ToolCall[]`（`arguments` 是 JSON 字符串，需 parse）。 */
+function extractOpenAiToolCalls(toolCalls: GlmOpenAiToolCall[] | undefined): ToolCall[] {
+  if (!toolCalls) {
+    return [];
+  }
+  const result: ToolCall[] = [];
+  for (const call of toolCalls) {
+    const name = call.function?.name;
+    if (typeof name !== "string") {
+      continue;
+    }
+    let args: Record<string, unknown> = {};
+    if (typeof call.function?.arguments === "string" && call.function.arguments.length > 0) {
+      try {
+        args = JSON.parse(call.function.arguments) as Record<string, unknown>;
+      } catch {
+        throw new Error(
+          `GlmProvider.chat() 收到的 tool_calls[].function.arguments 不是合法 JSON："${call.function.arguments}"`,
+        );
+      }
+    }
+    result.push({ id: call.id ?? randomUUID(), name, arguments: args });
+  }
+  return result;
 }
 
 const DEFAULT_ANTHROPIC_MAX_TOKENS = 1024;
@@ -173,6 +259,8 @@ export class GlmProvider implements LlmProvider {
     const model = options?.model ?? process.env.GLM_MODEL ?? DEFAULT_MODEL;
     const endpoint = new URL("chat/completions", baseUrl).toString();
 
+    const tools = toOpenAiTools(options?.tools);
+
     let response: Response;
     try {
       response = await fetch(endpoint, {
@@ -187,6 +275,7 @@ export class GlmProvider implements LlmProvider {
           ...(options?.temperature !== undefined
             ? { temperature: options.temperature }
             : {}),
+          ...(tools !== undefined ? { tools } : {}),
         }),
         signal: controller.signal,
       });
@@ -202,15 +291,19 @@ export class GlmProvider implements LlmProvider {
     }
 
     const payload = (await response.json()) as GlmChatCompletionResponse;
-    const content = payload.choices?.[0]?.message?.content;
-    if (typeof content !== "string") {
+    const message = payload.choices?.[0]?.message;
+    const toolCalls = extractOpenAiToolCalls(message?.tool_calls);
+    const content = message?.content;
+    // 模型选择调用工具时，OpenAI 兼容形态下 `content` 常为 `null`——只有
+    // "既没有文本也没有 tool_calls" 才是真正的响应格式错误。
+    if (typeof content !== "string" && toolCalls.length === 0) {
       throw new Error(
-        "GlmProvider.chat() 响应格式与《架构》§3.3 OpenAI 兼容结论不符：缺失 choices[0].message.content",
+        "GlmProvider.chat() 响应格式与《架构》§3.3 OpenAI 兼容结论不符：缺失 choices[0].message.content 且无 tool_calls",
       );
     }
 
     return createChatResult({
-      content,
+      content: content ?? "",
       model: payload.model ?? model,
       provider: "glm",
       usage: payload.usage
@@ -219,6 +312,7 @@ export class GlmProvider implements LlmProvider {
             completionTokens: payload.usage.completion_tokens ?? 0,
           }
         : undefined,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
     });
   }
 
@@ -236,12 +330,19 @@ export class GlmProvider implements LlmProvider {
     controller: AbortController,
     timeoutMs: number,
   ): Promise<ChatResult> {
+    // MT-ext1a 修复：anthropic 模式必须用独立的 `GLM_ANTHROPIC_BASE_URL`
+    // （不设置时回退固定的 anthropic 端点常量），绝不沿用 `GLM_BASE_URL`——
+    // 后者是 openai/paas/v4 模式专用配置项（`.env.example` 默认值即为
+    // `https://open.bigmodel.cn/api/paas/v4/`）。此前误共用 `GLM_BASE_URL`
+    // 会导致 anthropic 模式在 `.env` 已配置 paas/v4 地址的常见场景下拼出
+    // `.../paas/v4/v1/messages` 打到错误端点，返回 404（审计 MT-ext1a）。
     const baseUrl = withTrailingSlash(
-      process.env.GLM_BASE_URL ?? ANTHROPIC_DEFAULT_BASE_URL,
+      process.env.GLM_ANTHROPIC_BASE_URL ?? ANTHROPIC_DEFAULT_BASE_URL,
     );
     const model = options?.model ?? process.env.GLM_MODEL ?? DEFAULT_MODEL;
     const endpoint = new URL("v1/messages", baseUrl).toString();
     const { system, turns } = splitSystemAndTurns(messages);
+    const tools = toAnthropicTools(options?.tools);
 
     let response: Response;
     try {
@@ -260,6 +361,7 @@ export class GlmProvider implements LlmProvider {
           ...(options?.temperature !== undefined
             ? { temperature: options.temperature }
             : {}),
+          ...(tools !== undefined ? { tools } : {}),
         }),
         signal: controller.signal,
       });
@@ -279,14 +381,18 @@ export class GlmProvider implements LlmProvider {
       ?.filter((block) => block.type === "text" && typeof block.text === "string")
       .map((block) => block.text)
       .join("");
-    if (typeof content !== "string" || content.length === 0) {
+    const toolCalls = extractAnthropicToolCalls(payload.content);
+    // 模型选择调用工具时（`stop_reason:"tool_use"`），Anthropic 响应的
+    // `content[]` 可能只含 `tool_use` block、不含任何 `text` block——
+    // 只有"既无文本也无 tool_use"才是真正的响应格式错误。
+    if ((typeof content !== "string" || content.length === 0) && toolCalls.length === 0) {
       throw new Error(
-        "GlmProvider.chat() 响应格式与 Anthropic Messages 结论不符：缺失 content[].text",
+        "GlmProvider.chat() 响应格式与 Anthropic Messages 结论不符：缺失 content[].text 且无 tool_use",
       );
     }
 
     return createChatResult({
-      content,
+      content: content ?? "",
       model: payload.model ?? model,
       provider: "glm",
       usage: payload.usage
@@ -295,6 +401,7 @@ export class GlmProvider implements LlmProvider {
             completionTokens: payload.usage.output_tokens ?? 0,
           }
         : undefined,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
     });
   }
 

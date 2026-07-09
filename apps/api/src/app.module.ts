@@ -63,6 +63,7 @@ import { KnowledgeModule } from "./modules/knowledge/knowledge.module";
 import { DashboardModule } from "./modules/dashboard/dashboard.module";
 import { ScheduleDomainModule } from "./modules/schedule/schedule.module";
 import { RecruitmentModule } from "./modules/recruitment/recruitment.module";
+import { BotModule } from "./modules/bot/bot.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -132,6 +133,12 @@ const persistenceImports = isPersistenceConfigured
       // T39（招新与邀请码域）：leader 派工要求本卡自证真实 DI 装配（《任务卡》
       // T39 goal），与 T18/T25/T26 同一提前接线约定。
       RecruitmentModule,
+      // T28（bot/orchestrator 核心框架，危险区）：leader 派工要求本卡自证
+      // 真实 DI 装配（《任务卡》T28 goal"真实 boot 验 DI"），提前接线并
+      // 在 `BotModule.onModuleInit()` 挂载 `FeishuAdapter.onEvent()`，
+      // 实现端到端 loop（收→👀→GLM→回→撤👀）。同 T18/T25/T26/T39 先例，
+      // 最终是否保留在 `AppModule` 由 leader 合并阶段决策。
+      BotModule,
     ]
   : [];
 
