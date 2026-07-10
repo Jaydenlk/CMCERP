@@ -229,14 +229,23 @@ async function seedWorld(ds: DataSource): Promise<SeededWorld> {
   );
 
   // NotificationRecord（otherStaff 收件）
-  const rule = await ruleRepo.save(
-    ruleRepo.create({
-      triggerEvent: "task_dispatched",
-      recipientRoleScope: ["assignee"],
-      channelsInOrder: ["in_app"],
-      aggregationMode: "realtime",
-    }),
-  );
+  // `NotificationRule.triggerEvent` 带 unique 索引
+  // （idx_notification_rules_trigger_event），全库对每个 triggerEvent 只允许
+  // 一条规则；应用启动 seed 或上一轮 sweep 可能已存在 `task_dispatched` 规则，
+  // 故这里 find-or-create：命中已有规则则复用其 id 作 NotificationRecord 的 FK，
+  // 不存在才新建。清理阶段不删除该规则（它可能是全库共享/预置行，删了会破坏
+  // 其他数据；本套件只需其 id 承载 otherStaff 的私有通知记录）。
+  let rule = await ruleRepo.findOneBy({ triggerEvent: "task_dispatched" });
+  if (!rule) {
+    rule = await ruleRepo.save(
+      ruleRepo.create({
+        triggerEvent: "task_dispatched",
+        recipientRoleScope: ["assignee"],
+        channelsInOrder: ["in_app"],
+        aggregationMode: "realtime",
+      }),
+    );
+  }
   const otherNotificationContent = `他人私有通知内容-${UNIQUE}`;
   const otherNotif = await notifRepo.save(
     notifRepo.create({
@@ -385,6 +394,14 @@ async function buildAppHarness(): Promise<AppHarness> {
     .useValue(new RedisMock())
     .overrideProvider(getQueueToken(FEISHU_WRITE_QUEUE_NAME))
     .useValue(buildNoopQueueMock())
+    // 关键：仅 override 队列 token 不足以阻止 BullMQ 建连——`FeishuWriteProcessor`
+    // 是独立的 `WorkerHost`（`@Processor`），`BullExplorer.registerWorkers()` 在
+    // onModuleInit 仍会实例化真实 Worker 并向 Redis 建连，导致 boot 期抛错
+    // （实测栈：BullExplorer.registerWorkers → bull.registrar.onModuleInit）。
+    // 用 `.useValue({})` 顶替：`{}` 的 constructor===Object，BullExplorer 判定
+    // 其非 WorkerHost 子类而跳过注册，Worker 连接不再建立，app.close() 干净。
+    .overrideProvider(FeishuWriteProcessor)
+    .useValue({})
     .compile();
 
   const app = moduleRef.createNestApplication();
