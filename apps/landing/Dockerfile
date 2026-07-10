@@ -18,7 +18,11 @@ RUN corepack enable && corepack prepare pnpm@11.2.2 --activate
 COPY --from=pruner /app/out/json/ .
 RUN pnpm install --frozen-lockfile
 COPY --from=pruner /app/out/full/ .
-RUN pnpm --filter landing build
+# 用 turbo（而非直接 `pnpm --filter landing build`）：landing 虽只显式依赖
+# @mediahub/config（devDependency，配置类包无需构建），但统一用 turbo 调用
+# 与其余两个前端 Dockerfile 保持一致，且对未来新增 workspace 依赖具备前向兼容性
+# （turbo.json build 任务 `"dependsOn": ["^build"]` 会自动先构建任何新增的上游包）。
+RUN pnpm dlx turbo@2.10.4 run build --filter=landing
 
 # ---- Stage 3: runner —— 生产运行时镜像（仅 standalone 产物，体积最小） ----
 FROM node:22-slim AS runner

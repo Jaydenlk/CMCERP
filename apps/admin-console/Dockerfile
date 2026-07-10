@@ -18,7 +18,12 @@ RUN corepack enable && corepack prepare pnpm@11.2.2 --activate
 COPY --from=pruner /app/out/json/ .
 RUN pnpm install --frozen-lockfile
 COPY --from=pruner /app/out/full/ .
-RUN pnpm --filter admin-console build
+# 用 turbo（而非直接 `pnpm --filter admin-console build`）：admin-console 依赖
+# workspace 内 @mediahub/ui-desktop / @mediahub/ui-shared，二者 `main` 指向
+# `dist/index.js`，必须先各自跑一次 `tsc` 编译产出 dist/ 才能被 Next.js 解析到；
+# turbo.json 中 build 任务声明 `"dependsOn": ["^build"]`，`--filter=admin-console`
+# 会按依赖图自动先构建这两个上游包，避免手工按拓扑序调用多条命令。
+RUN pnpm dlx turbo@2.10.4 run build --filter=admin-console
 
 # ---- Stage 3: runner —— 生产运行时镜像（仅 standalone 产物，体积最小） ----
 FROM node:22-slim AS runner
