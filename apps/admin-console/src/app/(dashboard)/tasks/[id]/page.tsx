@@ -5,10 +5,10 @@
 //
 // 边界场景①（任务卡 STOP 点，line 733）核心落点：已完成任务的"编辑交付要求"
 // 按钮在本页**始终可见可点**（不做前端 disabled 掩盖），点击后走真实
-// `PATCH /api/tasks/:id` 请求；后端 mock 层（`mock-task-service.ts`
-// `updateTask()`）忠实复刻 `task.service.ts` 的 409 拦截，点击后应看到
-// 场景化错误提示而非静默失败——这是"前端不得假装后端会拦截"红线的正面实现：
-// 真交互、真请求、真拒绝。
+// `PATCH /api/tasks/:id` 请求，本 route.ts 已改薄代理转发真实 `apps/api`
+// `task.service.ts` `updateTask()`（fanout/task 接线），非 `pending_dispatch`
+// 状态下真实后端会返回 409，前端应看到场景化错误提示而非静默失败——这是
+// "前端不得假装后端会拦截"红线的正面实现：真交互、真请求、真拒绝。
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { Badge, Button } from "@mediahub/ui-desktop";
