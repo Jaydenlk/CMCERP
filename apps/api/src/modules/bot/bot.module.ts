@@ -34,10 +34,16 @@ import { TaskChecklistItem } from "../task/entities/task-checklist-item.entity";
 // `KnowledgeItem` 等表的 `forFeature`（`KnowledgeModule` 内部已声明）。
 import { KnowledgeModule } from "../knowledge/knowledge.module";
 import { KnowledgeService } from "../knowledge/knowledge.service";
+// 红-7 修复（BOT-RISKGATE 卡）——高风险确认卡片目标实体回显需要直读
+// `KnowledgeItem` 表（`Task`/`Member` 上方已声明 forFeature，此处补上
+// `KnowledgeItem` 一张；`BotEntitySummaryResolver` 只读展示，不复用
+// `KnowledgeService` 的权限门方法，见该文件头部注释）。
+import { KnowledgeItem } from "../knowledge/entities/knowledge-item.entity";
 import { ConversationSession } from "./entities/conversation-session.entity";
 import { ConversationMessage } from "./entities/conversation-message.entity";
 import { BotActionLog } from "./entities/bot-action-log.entity";
 import { OrchestratorService } from "./orchestrator/orchestrator.service";
+import { BotEntitySummaryResolver } from "./orchestrator/entity-summary-resolver";
 import {
   registerTaskTools,
   makeTaskTypeCodeResolver,
@@ -107,6 +113,8 @@ import { DelegationNotifyOutcomeAction } from "./delegation/delegation-notify-ou
       Project,
       BorrowRecord,
       Equipment,
+      // 红-7 修复——`BotEntitySummaryResolver` 直读展示用，见上方 import 注释。
+      KnowledgeItem,
     ]),
     LlmModule,
     ImGatewayModule,
@@ -135,7 +143,7 @@ import { DelegationNotifyOutcomeAction } from "./delegation/delegation-notify-ou
     // T48b（代理式多方沟通）——追加一行，不改动上方已有 imports。
     DelegationModule,
   ],
-  providers: [OrchestratorService],
+  providers: [OrchestratorService, BotEntitySummaryResolver],
   exports: [OrchestratorService],
 })
 export class BotModule implements OnModuleInit {
@@ -145,6 +153,8 @@ export class BotModule implements OnModuleInit {
     private readonly taskService: TaskService,
     private readonly knowledgeService: KnowledgeService,
     private readonly mockProvider: MockProvider,
+    // 红-7 修复——高风险确认卡片目标实体回显解析器，见其文件头注释。
+    private readonly entitySummaryResolver: BotEntitySummaryResolver,
     @InjectRepository(TaskType) private readonly taskTypeRepo: Repository<TaskType>,
     @InjectRepository(Task) private readonly taskRepo: Repository<Task>,
     @InjectRepository(Member) private readonly memberRepo: Repository<Member>,
@@ -216,6 +226,10 @@ export class BotModule implements OnModuleInit {
         card,
       );
     });
+
+    // 红-7 修复（BOT-RISKGATE 卡）——高风险确认卡片目标实体回显解析器接线
+    // （同上方 setCardSink() 一致的 setter 装配约定）。
+    this.orchestrator.setEntitySummaryResolver(this.entitySummaryResolver);
 
     // T48b docs/09 §3.4 会话路由钩子接线（同上方 setCardSink() 一致的 setter
     // 装配约定，见 orchestrator.service.ts DelegationHooks 头部注释：避免
