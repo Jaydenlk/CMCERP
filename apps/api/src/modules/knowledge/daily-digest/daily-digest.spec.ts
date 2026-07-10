@@ -115,7 +115,10 @@ class FakeRepo<T extends { id: string }> {
  */
 class FakeKnowledgeItemRepo extends FakeRepo<KnowledgeItem> {
   readonly manager = {
-    getRepository: (_entity: unknown): FakeKnowledgeItemRepo => this,
+    getRepository: (entity: unknown): FakeKnowledgeItemRepo => {
+      void entity; // fake：无论传入哪个实体都返回自身（本服务只 getRepository(KnowledgeItem)）
+      return this;
+    },
     transaction: async <R>(cb: (m: typeof this.manager) => Promise<R>): Promise<R> => {
       const snapshot = [...this.store];
       try {
