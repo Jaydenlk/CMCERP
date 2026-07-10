@@ -66,6 +66,7 @@ import {
   toAssignmentView,
   toChecklistItemView,
   toStateLogView,
+  toTaskListItemView,
   toTaskView,
 } from "./task-view.util";
 import { ApprovalService } from "../approval/approval.service";
@@ -281,7 +282,31 @@ export class TaskService {
     const total = tasks.length;
     const paged = tasks.slice((page - 1) * pageSize, (page - 1) * pageSize + pageSize);
 
-    return { data: paged.map(toTaskView), meta: { page, pageSize, total } };
+    // 返修（AUDIT-WIRE-A.md §4.2）：补 join TaskAssignment，响应体带出真实
+    // `currentHolderMemberId`/`assignment` 字段，供 mobile-portal 的
+    // `real-task-api-client.ts` 消费真实数据而非编造占位（见
+    // `toTaskListItemView()` 注释）。按 taskId 批量查询，避免每条任务各发
+    // 一次查询（N+1）。
+    const pagedTaskIds = paged.map((t) => t.id);
+    const assignmentsByTaskId = new Map<string, TaskAssignment[]>();
+    if (pagedTaskIds.length > 0) {
+      const assignmentRows = await this.taskAssignmentRepo.find({
+        where: pagedTaskIds.map((taskId) => ({ taskId })),
+      });
+      for (const row of assignmentRows) {
+        const bucket = assignmentsByTaskId.get(row.taskId);
+        if (bucket) {
+          bucket.push(row);
+        } else {
+          assignmentsByTaskId.set(row.taskId, [row]);
+        }
+      }
+    }
+
+    return {
+      data: paged.map((t) => toTaskListItemView(t, assignmentsByTaskId.get(t.id) ?? [])),
+      meta: { page, pageSize, total },
+    };
   }
 
   // ---------------------------------------------------------------------

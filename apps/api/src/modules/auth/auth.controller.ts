@@ -30,6 +30,7 @@ import { FeishuCallbackQueryDto } from "./dto/feishu-callback-query.dto";
 import { ValidateInviteCodeDto } from "./dto/validate-invite-code.dto";
 import { RegisterInviteCodeDto } from "./dto/register-invite-code.dto";
 import { LoginDto } from "./dto/login.dto";
+import { DevLoginDto } from "./dto/dev-login.dto";
 import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorator";
 
 /**
@@ -78,6 +79,20 @@ export class AuthController {
   @VisibilityScope("PUBLIC")
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto.identifier, dto.password);
+  }
+
+  // POST /auth/dev-login — 开发/联调专用真 JWT 直通登录（docs/11 §4.3）。
+  //
+  // 仅 AUTH_MODE=jwt-passthrough 模式响应，其余模式（mock/feishu-oauth）返回
+  // 404（由 authService.devLogin 内 isDevLoginEnabled() 断言实现，见其注释的
+  // 三重"绝不进生产"保险）。PUBLIC 可见性：登录前无身份，与其余登录端点一致。
+  // 非《接口设计》契约端点（该文档成文早于本接线卡），VisibilityScope 标注仍
+  // 必须显式声明以过启动期扫描器（privacy VisibilityScopeScannerService）。
+  @Post("dev-login")
+  @HttpCode(HttpStatus.OK)
+  @VisibilityScope("PUBLIC")
+  devLogin(@Body() dto: DevLoginDto) {
+    return this.authService.devLogin(dto);
   }
 
   @UseGuards(JwtAuthGuard)

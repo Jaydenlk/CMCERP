@@ -513,6 +513,130 @@ describe("auth 模块（《接口》§2.1 全部 7 端点）", () => {
   });
 
   // =====================================================================
+  // POST /auth/dev-login — docs/11 §4.3 三态开关新增端点（非《接口》§2.1
+  // 原表 7 端点之一）。仅 AUTH_MODE=jwt-passthrough 模式响应，其余模式
+  // 404。每条用例显式设置/复原 process.env.AUTH_MODE，避免跨用例污染。
+  // =====================================================================
+  describe("POST /auth/dev-login（仅 AUTH_MODE=jwt-passthrough 可用）", () => {
+    const originalAuthMode = process.env.AUTH_MODE;
+    const originalNodeEnv = process.env.NODE_ENV;
+
+    afterEach(() => {
+      if (originalAuthMode === undefined) {
+        delete process.env.AUTH_MODE;
+      } else {
+        process.env.AUTH_MODE = originalAuthMode;
+      }
+      if (originalNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = originalNodeEnv;
+      }
+    });
+
+    it("[正常] jwt-passthrough 模式下未知学号自动确保 seed 成员并签发真 JWT", async () => {
+      process.env.AUTH_MODE = "jwt-passthrough";
+      harness = await buildTestHarness();
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/auth/dev-login")
+        .send({ identifier: "S9001" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.token).toEqual(expect.any(String));
+      expect(res.body.member.studentId).toBe("S9001");
+      expect(JSON.stringify(res.body)).not.toContain("passwordHash");
+
+      // 签发的 token 是真 JWT，能过真实 JwtAuthGuard 链路（/auth/me 可用）
+      const meRes = await request(harness.app.getHttpServer())
+        .get("/auth/me")
+        .set("Authorization", `Bearer ${res.body.token}`);
+      expect(meRes.status).toBe(200);
+      expect(meRes.body.member.studentId).toBe("S9001");
+    });
+
+    it("[正常] 已存在学号且角色匹配时复用既有成员并签发 JWT（不重复建档）", async () => {
+      process.env.AUTH_MODE = "jwt-passthrough";
+      harness = await buildTestHarness();
+      const existing = seedMember(harness.db, {
+        studentId: "S9002",
+        baseRole: "staff",
+      });
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/auth/dev-login")
+        .send({ identifier: "S9002", role: "staff" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.member.id).toBe(existing.id);
+      expect(harness.db.members.filter((m) => m.studentId === "S9002")).toHaveLength(1);
+    });
+
+    it("[异常] 已存在学号但请求角色不符时返回 RESOURCE_CONFLICT（不静默改写既有角色）", async () => {
+      process.env.AUTH_MODE = "jwt-passthrough";
+      harness = await buildTestHarness();
+      seedMember(harness.db, { studentId: "S9003", baseRole: "staff" });
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/auth/dev-login")
+        .send({ identifier: "S9003", role: "chair" });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe("RESOURCE_CONFLICT");
+    });
+
+    it("[红线] AUTH_MODE=mock 时返回 404（dev-login 在 mock 模式不可用）", async () => {
+      process.env.AUTH_MODE = "mock";
+      harness = await buildTestHarness();
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/auth/dev-login")
+        .send({ identifier: "S9004" });
+
+      expect(res.status).toBe(404);
+    });
+
+    it("[红线] AUTH_MODE=feishu-oauth（生产终态）时返回 404（dev-login 绝不进生产）", async () => {
+      process.env.AUTH_MODE = "feishu-oauth";
+      harness = await buildTestHarness();
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/auth/dev-login")
+        .send({ identifier: "S9005" });
+
+      expect(res.status).toBe(404);
+    });
+
+    // AUDIT-WIRE-A.md §2.4 R4 核心返修：此前测试集完全没有一条真正同时设置
+    // NODE_ENV=production 与 AUTH_MODE=jwt-passthrough 的用例——上面那条标题
+    // 写着"绝不进生产"的用例实际只验证了 feishu-oauth 模式下 404，与"生产环境
+    // 下 dev-login 不可达"不是一回事。真实起 api 复现过：该组合此前会 200
+    // 签发任意学号的真实 JWT。本条用例才是名副其实覆盖"生产环境"这个判据。
+    it("[红线] NODE_ENV=production 且 AUTH_MODE=jwt-passthrough 时返回 404（真正意义上的\"dev-login 绝不进生产\"，非 feishu-oauth 模式判据）", async () => {
+      process.env.AUTH_MODE = "jwt-passthrough";
+      process.env.NODE_ENV = "production";
+      harness = await buildTestHarness();
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/auth/dev-login")
+        .send({ identifier: "prodleaktest01" });
+
+      expect(res.status).toBe(404);
+    });
+
+    it("[异常] identifier 缺失时返回校验错误（非 500）", async () => {
+      process.env.AUTH_MODE = "jwt-passthrough";
+      harness = await buildTestHarness();
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/auth/dev-login")
+        .send({});
+
+      expect(res.status).toBe(400);
+    });
+  });
+
+  // =====================================================================
   // POST /auth/logout — 表格行6
   // =====================================================================
   describe("POST /auth/logout", () => {

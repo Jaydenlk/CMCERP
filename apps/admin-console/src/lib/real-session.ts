@@ -1,0 +1,88 @@
+// 真实会话层（docs/11-前端真api接线清单-2026-07-10.md §4.2 第2步 `lib/session.ts` 建议，
+// 本项目内命名为 `real-session.ts` 以与既有 `mock-session.ts` 并存区分，不冲突、不覆盖）。
+//
+// 与 `mock-session.ts` 的关系：这是**新增的第二条鉴权路径**，服务于"试点迁移"任务
+// （docs/11 §5 admin-console 推荐策略"route.ts 保留、改薄成代理层"）——route.ts 内部
+// 判断走真实 JWT 还是 mock Cookie 二选一，两套并存、互不覆盖，全量迁移完成后
+// `mock-session.ts` 整套才可删除（见 runbook）。
+//
+// 真实 JWT 存放位置：httpOnly Cookie `mh_real_jwt`（docs/11 §4.2 第2步推荐，避免浏览器
+// JS 可读、降低 XSS 窃取风险）。route.ts 在服务端用 `cookies()` 读出后拼
+// `Authorization: Bearer` 转发给真实 apps/api，浏览器侧全程不持有可读 JWT 明文。
+//
+// 本文件当前只覆盖"试点 2 路由"（equipment 列表）需要的最小面：读 token + 转发 fetch 封装 +
+// 401 处理。尚未覆盖登录流程写入该 Cookie（登录页整体迁移是"剩余迁移"范围，见 runbook），
+// 试点阶段该 Cookie 由 `scripts/dev-login-cookie` 类手工方式或直接携带
+// `Authorization: Bearer` header 调用验证（见联调 runbook 第 0 步）。
+import { cookies } from "next/headers";
+
+export const REAL_SESSION_COOKIE_NAME = "mh_real_jwt";
+
+/** 服务端读取当前请求携带的真实 JWT（若无则返回 null，调用方按未登录处理）。 */
+export async function readRealJwt(): Promise<string | null> {
+  const store = await cookies();
+  return store.get(REAL_SESSION_COOKIE_NAME)?.value ?? null;
+}
+
+/** 真实 apps/api 的服务端内网 base url（docs/11 §4.2 第4步新增环境变量，见 .env.example）。 */
+export function apiInternalBaseUrl(): string {
+  const url = process.env.API_INTERNAL_BASE_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL;
+  if (!url) {
+    throw new Error(
+      "API_INTERNAL_BASE_URL（或 NEXT_PUBLIC_API_BASE_URL）未配置，无法转发到真实 apps/api，见 .env.example",
+    );
+  }
+  return url;
+}
+
+export class RealApiError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.name = "RealApiError";
+  }
+}
+
+/**
+ * route.ts 薄代理专用 fetch 封装：自动注入 `Authorization: Bearer <真JWT>`，
+ * 转发到真实 apps/api（`API_INTERNAL_BASE_URL` + path），并统一处理鉴权失败。
+ *
+ * - 无 token（未登录）→ 抛 `RealApiError(401, "UNAUTHENTICATED", ...)`，调用方
+ *   route.ts 据此返回《接口》§1.3 包络形状的 401 响应，与既有 mock 路由行为一致。
+ * - 真实后端返回非 2xx → 原样透传其 `{error:{code,message}}` 包络与状态码
+ *   （真实后端已保证该形状，见 `apps/api/src/modules/auth/http-error.util.ts`），
+ *   不在这层加工/吞掉错误信息。
+ */
+export async function fetchRealApi(
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const token = await readRealJwt();
+  if (!token) {
+    throw new RealApiError(401, "UNAUTHENTICATED", "登录状态过期了，重新登录一下");
+  }
+
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  return fetch(`${apiInternalBaseUrl()}${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+}
+
+/**
+ * 转发真实 apps/api 响应给调用方 route.ts：透传状态码与响应体（真实后端已
+ * 是《接口》§1.3 契约形状），不做额外包装，route.ts 只需 `return await
+ * forwardRealApiResponse(await fetchRealApi(...))`。
+ */
+export async function forwardRealApiResponseBody(response: Response): Promise<unknown> {
+  return response.json().catch(() => ({}));
+}

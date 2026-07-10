@@ -53,3 +53,12 @@ export function unauthenticated(
 ): HttpException {
   return appHttpError(HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED", message);
 }
+
+/**
+ * 资源/端点不存在（HTTP 404）。dev-login 端点在非 jwt-passthrough 模式下用此
+ * 对外表现为"端点不存在"，与 docs/11 §4.3"mock/oauth 模式下 404"一致——不泄露
+ * "有这么个端点只是被关了"的信息。
+ */
+export function notFound(message = "找不到你要的东西"): HttpException {
+  return appHttpError(HttpStatus.NOT_FOUND, "NOT_FOUND", message);
+}

@@ -2,9 +2,28 @@ import "./load-env";
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module";
+import { assertAuthMode } from "./config/auth-mode";
+import { resolveCorsOrigins } from "./config/cors-origins";
 
 async function bootstrap(): Promise<void> {
+  // AUTH_MODE 启动期断言（docs/11 §4.3 红线）— 必须最前置，早于 NestFactory：
+  // NODE_ENV=production 且 AUTH_MODE=mock（假登录）→ 抛错拒启，防止把 mock
+  // 假登录误发布到公测/生产环境；AUTH_MODE 拼写错误亦在此兜底抛错。
+  assertAuthMode();
+
   const app = await NestFactory.create(AppModule);
+
+  // CORS（docs/11 §5 mobile-portal 推荐策略"页面组件直调真实 apps/api"的前提
+  // 条件——浏览器跨源请求不经反向代理/服务端转发时必须后端显式放行，此前
+  // apps/api 从未配置过 CORS，本轮试点联调（真实浏览器 fetch 打 3105 端口）
+  // 实测复现 `OPTIONS /api/v1/tasks` 404（无 CORS 中间件时 Nest 对预检请求
+  // 直接 404，而非返回带 Access-Control-* 头的 204），是接线工程必须补的
+  // 基础设施一环，非某个业务模块的缺陷。admin-console 的 route.ts 薄代理
+  // 场景（服务端到服务端转发）不经过浏览器 CORS 检查，不受影响。
+  app.enableCors({
+    origin: resolveCorsOrigins(),
+    credentials: true,
+  });
 
   // 全局路径前缀 —《接口设计》§1.1"全局前缀 `/api/v1` 由 NestJS
   // `setGlobalPrefix` 统一加，业务模块代码不感知前缀"（本任务侦察阶段发现
