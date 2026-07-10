@@ -311,7 +311,7 @@ function ProgressSection({
     setSubmitting(stage);
     setSubmitError(null);
     try {
-      await updateTaskProgress(task.id, stage);
+      await updateTaskProgress(task.id, stage, task.progressStage);
       onDone();
     } catch (err) {
       setSubmitError(err instanceof TaskApiError ? err.message : "提交失败了，请稍后再试");

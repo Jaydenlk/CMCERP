@@ -202,3 +202,138 @@ export async function fetchRealTasks(): Promise<MockTask[]> {
   const data = (body.data ?? []) as RealTaskDto[];
   return data.map((dto) => adaptRealTask(dto));
 }
+
+function authHeader(): Record<string, string> {
+  const session = readSession();
+  if (!session) {
+    throw new RealTaskApiError("UNAUTHENTICATED", "登录状态过期了，重新登录一下");
+  }
+  return { Authorization: `Bearer ${session.token}` };
+}
+
+async function parseRealResponse<T>(response: Response, fallbackMessage: string): Promise<T> {
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const code = body?.error?.code ?? "INTERNAL_ERROR";
+    const message = body?.error?.message ?? fallbackMessage;
+    throw new RealTaskApiError(code, message);
+  }
+  return body as T;
+}
+
+/**
+ * 【fanout/task 接线】已知后端缺口（登记，未擅自改后端）：真实
+ * `GET /tasks/:id` 只返回 `{task}`，不带 assignment 关联数据（`toTaskView()`
+ * 无 join，见 `task-view.util.ts`）——而 mobile 详情页需要
+ * `task.assignment.id`（响应/交接按钮）与 `task.currentHolderMemberId`
+ * （判断"是不是我在跟进"），这两个字段只有 `GET /tasks`（列表，
+ * `toTaskListItemView` 带 join）才提供。本函数用两次真实调用组合出页面
+ * 需要的完整形状：权威任务字段来自 `GET /tasks/:id`，assignment/currentHolder
+ * 来自 `GET /tasks?pageSize=100` 结果里同 id 那一条（自身可见范围内，SELF
+ * 过滤，`MAX_PAGE_SIZE=100` 封顶——真实成员同时在途任务不会超过这个量级，
+ * 超出则该字段退化为"查不到"而非报错，不阻断任务详情主体展示）。这不是
+ * 新增端点/伪造聚合，是复用两个已验证过的真实端点在前端拼出聚合视图
+ * （docs/11 §3.4 对聚合缺口的推荐处理方式）。
+ */
+export async function fetchRealTaskDetail(taskId: string): Promise<MockTask> {
+  const headers = authHeader();
+
+  const detailResponse = await fetch(`${apiBaseUrl()}/tasks/${taskId}`, {
+    headers,
+    cache: "no-store",
+  });
+  const detailBody = await parseRealResponse<{ task: RealTaskDto }>(
+    detailResponse,
+    "任务详情加载失败，请稍后再试",
+  );
+
+  let joinedAssignment: RealTaskAssignmentDto | null = null;
+  let joinedHolderId: string | null = null;
+  try {
+    const listResponse = await fetch(`${apiBaseUrl()}/tasks?pageSize=100`, {
+      headers,
+      cache: "no-store",
+    });
+    if (listResponse.ok) {
+      const listBody = (await listResponse.json().catch(() => ({}))) as {
+        data?: (RealTaskDto & {
+          assignment: RealTaskAssignmentDto | null;
+          currentHolderMemberId: string | null;
+        })[];
+      };
+      const matched = (listBody.data ?? []).find((t) => t.id === taskId);
+      if (matched) {
+        joinedAssignment = matched.assignment;
+        joinedHolderId = matched.currentHolderMemberId;
+      }
+    }
+  } catch {
+    // 列表补充调用失败不阻断详情主体展示，assignment/currentHolder 保持 null。
+  }
+
+  return adaptRealTask({
+    ...detailBody.task,
+    assignment: joinedAssignment,
+    currentHolderMemberId: joinedHolderId,
+  });
+}
+
+/** 真实 `POST /tasks/assignments/:id/respond` 直调。 */
+export async function respondToAssignmentReal(
+  assignmentId: string,
+  decision: "accept" | "decline",
+  declineReason?: string,
+): Promise<MockTask> {
+  const headers = authHeader();
+  const response = await fetch(`${apiBaseUrl()}/tasks/assignments/${assignmentId}/respond`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ decision, declineReason }),
+  });
+  const body = await parseRealResponse<{ task: RealTaskDto; assignment: RealTaskAssignmentDto }>(
+    response,
+    "响应提交失败，请稍后再试",
+  );
+  return adaptRealTask({ ...body.task, assignment: body.assignment, currentHolderMemberId: null });
+}
+
+/**
+ * 真实 `PATCH /tasks/:id/progress` 直调。真实响应只有 `{task}`，没有 mock
+ * 层的 `skippedStage` 布尔标记（真实后端改用写 `TaskStateLog` 留痕，见
+ * `task.service.ts` `updateProgress()` 注释，不在响应体内联返回）——这里用
+ * 调用前已知的 `currentStage` 与目标 `progressStage` 在客户端重新计算是否
+ * "非相邻推进"，语义与后端判据一致（下标差值≠1 即视为跳跃），不是编造，
+ * 是同一判据的前端侧重算。
+ */
+export async function updateTaskProgressReal(
+  taskId: string,
+  currentStage: MockProgressStage,
+  progressStage: MockProgressStage,
+): Promise<{ task: MockTask; skippedStage: boolean }> {
+  const headers = authHeader();
+  const response = await fetch(`${apiBaseUrl()}/tasks/${taskId}/progress`, {
+    method: "PATCH",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ progressStage }),
+  });
+  const body = await parseRealResponse<{ task: RealTaskDto }>(
+    response,
+    "进度更新失败，请稍后再试",
+  );
+
+  const stageOrder: MockProgressStage[] = [
+    "pre_communication",
+    "shooting",
+    "rough_cut",
+    "fine_cut",
+    "delivery",
+  ];
+  const fromIdx = stageOrder.indexOf(currentStage);
+  const toIdx = stageOrder.indexOf(progressStage);
+  const skipped = toIdx !== fromIdx + 1;
+
+  return {
+    task: adaptRealTask({ ...body.task, assignment: null, currentHolderMemberId: null }),
+    skippedStage: skipped,
+  };
+}
