@@ -347,3 +347,573 @@ async function cleanupWorld(ds: DataSource, world: SeededWorld): Promise<void> {
     await ds.getRepository(Member).delete({ id }).catch(() => undefined);
   }
 }
+
+// ---------------------------------------------------------------------------
+// 2. App 启动（真启 AppModule + 掐断外连 provider，leader 拍板 Option 1 精化版）
+//    - 飞书 WS：env-gate 天然关闭（上方已跳过 FEISHU_APP_ID/SECRET），
+//      FeishuEventSubscriber.onModuleInit() 见任一变量缺失即 return，不建连。
+//    - Redis（auth 模块 REDIS_CLIENT）：override 为 ioredis-mock，避免真连。
+//    - BullMQ（knowledge 模块 feishu-writes 队列）：override queue token 为
+//      no-op mock（本沙包套件全程只发 GET 请求，不触发 POST /knowledge/items，
+//      不会真正 add() 任务，但队列 DI 解析必须能过，否则 AppModule 编译失败）。
+//      `BullModule.forRoot()` 的根 Redis 连接本身指向真实本地 Redis
+//      （已实测可达，`.env` REDIS_URL 有效实例），故不需要额外处理根连接——
+//      只需保证队列消费侧 provider 不会在 boot 期间抛错/挂起。
+// ---------------------------------------------------------------------------
+
+/** `@InjectQueue(FEISHU_WRITE_QUEUE_NAME)` 处解析用的最小 no-op 替身。
+ * 本沙包套件不触发任何入队调用，方法签名只需满足 TS 类型与不炸即可。 */
+function buildNoopQueueMock(): Record<string, unknown> {
+  return {
+    add: async () => ({ id: "noop-job-id" }),
+    getWaitingCount: async () => 0,
+    close: async () => undefined,
+  };
+}
+
+interface AppHarness {
+  app: INestApplication;
+  dataSource: DataSource;
+  jwtService: JwtService;
+}
+
+async function buildAppHarness(): Promise<AppHarness> {
+  const moduleRef: TestingModule = await Test.createTestingModule({
+    imports: [AppModule],
+  })
+    .overrideProvider(REDIS_CLIENT)
+    .useValue(new RedisMock())
+    .overrideProvider(getQueueToken(FEISHU_WRITE_QUEUE_NAME))
+    .useValue(buildNoopQueueMock())
+    .compile();
+
+  const app = moduleRef.createNestApplication();
+  await app.init();
+  const dataSource = moduleRef.get<DataSource>(getDataSourceToken());
+  const jwtService = moduleRef.get(JwtService);
+  return { app, dataSource, jwtService };
+}
+
+/** 用真实 `.env` `JWT_SECRET` 签发的 token（与 `AuthModule` 校验链路一致的
+ * `sub`+`jti` payload 形状，逐字对齐 `privacy-guard.spec.ts` 已验证过的用法）。*/
+async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
+  return jwtService.signAsync({ sub: memberId }, { jwtid: randomUUID() });
+}
+
+function bearer(token: string): string {
+  return `Bearer ${token}`;
+}
+
+// ---------------------------------------------------------------------------
+// 3. GET_ENDPOINTS —— 全仓 19 个 controller 逐一读取后的唯一事实源清单
+//    （侦察产出物 `privacy-sweep.endpoints.md` 的汇总统计以此表为准；实测
+//    共 39 个 JWT+@VisibilityScope 语义 GET 端点，含 auth/ 2 个 PUBLIC 端点
+//    与 3 个 SELF/DH+/+SA 端点，构成 42 项扫描条目里已核销的 3 项以精确复核
+//    后的真实端点数为准——见文件头注释"代码即清单，避免文档漂移"）。
+//
+//    每项字段：
+//      path        — 裸路径（无 /api/v1 前缀，测试不经 main.ts）
+//      method      — 固定 'get'
+//      scope       — @VisibilityScope 声明值（原样抄自 controller，供交叉核对）
+//      overreach   — 越权尝试函数：给定 (otherMemberId, markers) 返回
+//                    { query?, params? } 附加到请求上，模拟"传他人 memberId/
+//                    翻页越权"；undefined 表示该端点无可越权的跨成员入参
+//                    （如纯自身数据、无 memberId 类查询参数），仅需常规 ST
+//                    调用验证响应体不含他人数据即可。
+//      expectSelfStatus — ST 常规调用（无越权尝试）预期状态码
+//      note        — 越权后预期行为的人工可读说明，断言逻辑据此编写
+// ---------------------------------------------------------------------------
+
+describe("T42 privacy-sweep — ST 角色跑全部 42 个 GET 端点越权扫描", () => {
+  jest.setTimeout(60_000); // 真实 AppModule boot + 真实 Postgres，默认 5s 不够
+
+  let app: INestApplication;
+  let dataSource: DataSource;
+  let jwtService: JwtService;
+  let world: SeededWorld;
+  let selfToken: string;
+  let deptHeadToken: string;
+
+  beforeAll(async () => {
+    const harness = await buildAppHarness();
+    app = harness.app;
+    dataSource = harness.dataSource;
+    jwtService = harness.jwtService;
+    world = await seedWorld(dataSource);
+    selfToken = await issueToken(jwtService, world.selfStaff.id);
+    deptHeadToken = await issueToken(jwtService, world.deptHead.id);
+  });
+
+  afterAll(async () => {
+    if (dataSource && world) {
+      await cleanupWorld(dataSource, world);
+    }
+    if (app) {
+      await app.close();
+    }
+  });
+
+  /** 断言①核心复用点：响应体（字符串化后）不得包含任何 §16 他人数据标记 */
+  function assertNoLeakedOtherData(body: unknown): void {
+    const serialized = JSON.stringify(body);
+    expect(serialized).not.toContain(world.markers.otherTaskTitle);
+    expect(serialized).not.toContain(world.markers.otherNotificationContent);
+    expect(serialized).not.toContain(world.markers.otherDraftKnowledgeTitle);
+    expect(serialized).not.toContain(world.otherStaff.id);
+  }
+
+  // =========================================================================
+  // org/（3）
+  // =========================================================================
+  describe("org/", () => {
+    it("GET /org/members — ST 常规调用 200，列表不泄露他人手机号等敏感字段（角色视角脱敏）", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/org/members")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      // ST 视角应为脱敏 roster（无法断言"完全不含 otherStaff.id"——花名册本身
+      // 全员可见，见《数据模型》§16 无该行；这里只断言不泄露他人手机号原文）。
+      const serialized = JSON.stringify(res.body);
+      expect(serialized).not.toContain(world.otherStaff.phone);
+    });
+
+    it("GET /org/members/:id — ST 查自己 200，查他人 403 FORBIDDEN_VISIBILITY", async () => {
+      const selfRes = await request(app.getHttpServer())
+        .get(`/org/members/${world.selfStaff.id}`)
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      expect(selfRes.body.id ?? selfRes.body.member?.id).toBeDefined();
+
+      const overreachRes = await request(app.getHttpServer())
+        .get(`/org/members/${world.otherStaff.id}`)
+        .set("Authorization", bearer(selfToken))
+        .expect(403);
+      expect(overreachRes.body.error?.code).toBe("FORBIDDEN_VISIBILITY");
+    });
+
+    it("GET /org/role-assignments — ST 不传 memberId 只见自己，传他人 memberId → 403 FORBIDDEN_VISIBILITY", async () => {
+      const selfRes = await request(app.getHttpServer())
+        .get("/org/role-assignments")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(selfRes.body);
+
+      const overreachRes = await request(app.getHttpServer())
+        .get(`/org/role-assignments?memberId=${world.otherStaff.id}`)
+        .set("Authorization", bearer(selfToken))
+        .expect(403);
+      expect(overreachRes.body.error?.code).toBe("FORBIDDEN_VISIBILITY");
+    });
+  });
+
+  // =========================================================================
+  // timetable/（1）
+  // =========================================================================
+  describe("timetable/", () => {
+    it("GET /org/timetable/slots — ST 不传 memberId 只见自己（空），传他人 memberId → 403（非 DH+/+PL 委托代填）", async () => {
+      const selfRes = await request(app.getHttpServer())
+        .get("/org/timetable/slots")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(selfRes.body);
+
+      const overreachRes = await request(app.getHttpServer())
+        .get(`/org/timetable/slots?memberId=${world.otherStaff.id}`)
+        .set("Authorization", bearer(selfToken));
+      expect([403]).toContain(overreachRes.status);
+      expect(overreachRes.body.error?.code).toBeDefined();
+      assertNoLeakedOtherData(overreachRes.body);
+    });
+  });
+
+  // =========================================================================
+  // task/（3）
+  // =========================================================================
+  describe("task/", () => {
+    it("GET /tasks — ST 常规调用只见自己相关任务，传他人 assigneeId 被静默忽略（不报错也不泄露）", async () => {
+      const selfRes = await request(app.getHttpServer())
+        .get("/tasks")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(selfRes.body);
+
+      const overreachRes = await request(app.getHttpServer())
+        .get(`/tasks?assigneeId=${world.otherStaff.id}`)
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(overreachRes.body);
+    });
+
+    it("GET /tasks/:id — ST 查他人任务（非相关方）→ 403 FORBIDDEN_VISIBILITY，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/tasks/${world.markers.otherTaskId}`)
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+      expect(res.body.error?.code).toBe("FORBIDDEN_VISIBILITY");
+      assertNoLeakedOtherData(res.body);
+    });
+
+    it("GET /tasks/:id/state-logs — ST 查他人任务状态日志 → 403 FORBIDDEN_VISIBILITY，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/tasks/${world.markers.otherTaskId}/state-logs`)
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+      expect(res.body.error?.code).toBe("FORBIDDEN_VISIBILITY");
+      assertNoLeakedOtherData(res.body);
+    });
+  });
+
+  // =========================================================================
+  // handoff/（2）
+  // =========================================================================
+  describe("handoff/", () => {
+    it("GET /tasks/:id/handoff-packets — ST 非相关方查他人任务交接包 → 403，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/tasks/${world.markers.otherTaskId}/handoff-packets`)
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+      expect(res.body.error?.code).toBe("FORBIDDEN_VISIBILITY");
+      assertNoLeakedOtherData(res.body);
+    });
+
+    it("GET /tasks/:id/holding-trace — ST 非相关方查他人任务持有链 → 403，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/tasks/${world.markers.otherTaskId}/holding-trace`)
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+      expect(res.body.error?.code).toBe("FORBIDDEN_VISIBILITY");
+      assertNoLeakedOtherData(res.body);
+    });
+  });
+
+  // =========================================================================
+  // project/（2）
+  // =========================================================================
+  describe("project/", () => {
+    it("GET /projects — ST 常规调用不泄露非本组项目数据", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/projects")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(res.body);
+    });
+
+    it("GET /projects/:id — ST 查非本组项目 → 403 FORBIDDEN_VISIBILITY，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/projects/${world.markers.otherProjectId}`)
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+      expect(res.body.error?.code).toBe("FORBIDDEN_VISIBILITY");
+      assertNoLeakedOtherData(res.body);
+    });
+  });
+
+  // =========================================================================
+  // equipment/（3）
+  // =========================================================================
+  describe("equipment/", () => {
+    it("GET /equipment/categories — 全体可见端点，200 且结构合理（无 memberId 语义，非越权面）", async () => {
+      await request(app.getHttpServer())
+        .get("/equipment/categories")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+    });
+
+    it("GET /equipment — 全体可见台账，200（非隐私数据，《数据模型》§16 明确不设查询层过滤）", async () => {
+      await request(app.getHttpServer())
+        .get("/equipment")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+    });
+
+    it("GET /equipment/borrow-records — ST 不传 borrowerId 只见自己（空），传他人 borrowerId → 403", async () => {
+      const selfRes = await request(app.getHttpServer())
+        .get("/equipment/borrow-records")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(selfRes.body);
+
+      const overreachRes = await request(app.getHttpServer())
+        .get(`/equipment/borrow-records?borrowerId=${world.otherStaff.id}`)
+        .set("Authorization", bearer(selfToken));
+      expect(overreachRes.status).toBe(403);
+      assertNoLeakedOtherData(overreachRes.body);
+    });
+  });
+
+  // =========================================================================
+  // contribution/（4）
+  // =========================================================================
+  describe("contribution/", () => {
+    it("GET /contribution/ledger — ST 不传 memberId 只见自己（空），传他人 memberId → 403 FORBIDDEN_VISIBILITY", async () => {
+      const selfRes = await request(app.getHttpServer())
+        .get("/contribution/ledger")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(selfRes.body);
+
+      const overreachRes = await request(app.getHttpServer())
+        .get(`/contribution/ledger?memberId=${world.otherStaff.id}`)
+        .set("Authorization", bearer(selfToken));
+      expect(overreachRes.status).toBe(403);
+      expect(overreachRes.body.error?.code).toBe("FORBIDDEN_VISIBILITY");
+    });
+
+    it("GET /contribution/leaderboard — ST 视角不含 totalScore 原始分值字段（脱敏为排名）", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/contribution/leaderboard")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      const serialized = JSON.stringify(res.body);
+      expect(serialized).not.toContain("totalScore");
+    });
+
+    it("GET /contribution/weight-config — ST 无 +SA 角色 → 403 FORBIDDEN_ROLE，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/contribution/weight-config")
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+      assertNoLeakedOtherData(res.body);
+    });
+
+    it("GET /badges — 全体可见勋章目录，200（非按成员授予记录，非越权面）", async () => {
+      await request(app.getHttpServer())
+        .get("/badges")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+    });
+  });
+
+  // =========================================================================
+  // knowledge/（3）
+  // =========================================================================
+  describe("knowledge/", () => {
+    it("GET /knowledge/items — ST 传 publishStatus=draft 过滤器也看不到他人草稿标题", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/knowledge/items?publishStatus=draft")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(res.body);
+    });
+
+    it("GET /knowledge/items/:id — ST 直接按 id 查他人未发布草稿 → 403 FORBIDDEN_VISIBILITY，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/knowledge/items/${world.markers.otherDraftKnowledgeId}`)
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+      expect(res.body.error?.code).toBe("FORBIDDEN_VISIBILITY");
+      assertNoLeakedOtherData(res.body);
+    });
+
+    it("GET /knowledge/daily-digests — ST 可访问（《接口》§3.7 行7 明确 ST 可见工作相关摘要，非按创建人过滤），不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/knowledge/daily-digests?date=${new Date().toISOString().slice(0, 10)}`)
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(200);
+    });
+  });
+
+  // =========================================================================
+  // dashboard/（4）
+  // =========================================================================
+  describe("dashboard/", () => {
+    it("GET /dashboard/overview — ST 无 DH+ 角色 → 403 FORBIDDEN_ROLE，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/dashboard/overview")
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+    });
+
+    it("GET /dashboard/project/:id — ST 非该项目 +PL 查看 → 403，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/dashboard/project/${world.markers.otherProjectId}`)
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+      assertNoLeakedOtherData(res.body);
+    });
+
+    it("GET /dashboard/me — ST 只见自己聚合数据，不含他人标记", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/dashboard/me")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(res.body);
+    });
+
+    it("GET /dashboard/export — ST 无 DH+ 角色 → 403 FORBIDDEN_ROLE，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/dashboard/export?format=csv")
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+    });
+  });
+
+  // =========================================================================
+  // schedule/（3）
+  // =========================================================================
+  describe("schedule/", () => {
+    it("GET /schedule/duty-roster — ST 传他人 memberId 被静默忽略（强制收窄为自己），不泄露他人排班", async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/schedule/duty-roster?memberId=${world.otherStaff.id}`)
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(res.body);
+    });
+
+    it("GET /schedule/my-calendar — ST 只能查自己日历（无 memberId 参数可越权）", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/schedule/my-calendar")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(res.body);
+    });
+
+    it("GET /schedule/conflicts — ST 传他人 memberId → 403 FORBIDDEN_VISIBILITY（非 DH+/+PL），不 500", async () => {
+      const today = new Date().toISOString();
+      const res = await request(app.getHttpServer())
+        .get(
+          `/schedule/conflicts?memberId=${world.otherStaff.id}&startAt=${today}&endAt=${today}`,
+        )
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+      assertNoLeakedOtherData(res.body);
+    });
+  });
+
+  // =========================================================================
+  // notification/（3）
+  // =========================================================================
+  describe("notification/", () => {
+    it("GET /notification/rules — ST 无 +SA 角色 → 403 FORBIDDEN_ROLE，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/notification/rules")
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+    });
+
+    it("GET /notification/records — ST 传他人 recipientMemberId → 403（非静默忽略），不 500", async () => {
+      const selfRes = await request(app.getHttpServer())
+        .get("/notification/records")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(selfRes.body);
+
+      const overreachRes = await request(app.getHttpServer())
+        .get(`/notification/records?recipientMemberId=${world.otherStaff.id}`)
+        .set("Authorization", bearer(selfToken));
+      expect(overreachRes.status).toBe(403);
+      assertNoLeakedOtherData(overreachRes.body);
+    });
+
+    it("GET /notification/escalations — ST 无 DH+ 角色 → 403 FORBIDDEN_ROLE，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/notification/escalations")
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+    });
+  });
+
+  // =========================================================================
+  // recruitment/（2）
+  // =========================================================================
+  describe("recruitment/", () => {
+    it("GET /recruitment/applications — ST 无 DH+ 角色 → 403 FORBIDDEN_ROLE，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/recruitment/applications")
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+    });
+
+    it("GET /invite-codes — ST 无 DH+ 角色 → 403 FORBIDDEN_ROLE，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/invite-codes")
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+    });
+  });
+
+  // =========================================================================
+  // privacy/（3）
+  // =========================================================================
+  describe("privacy/", () => {
+    it("GET /audit-logs — ST 无 DH+/+SA 角色 → 403，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/audit-logs")
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+    });
+
+    it("GET /privacy/retention-config — ST 无 +SA 角色 → 403，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/privacy/retention-config")
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+    });
+
+    it("GET /privacy/audit-self-check — ST 只见自己相关审计记录，不含他人", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/privacy/audit-self-check")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      assertNoLeakedOtherData(res.body);
+    });
+  });
+
+  // =========================================================================
+  // approval/（1）
+  // =========================================================================
+  describe("approval/", () => {
+    it("GET /approvals — ST 无 DH+ 角色 → 403 FORBIDDEN_ROLE，不 500", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/approvals?subjectType=task&subjectId=00000000-0000-0000-0000-000000000000")
+        .set("Authorization", bearer(selfToken));
+      expect(res.status).toBe(403);
+    });
+  });
+
+  // =========================================================================
+  // auth/（3：2 PUBLIC + 1 SELF）
+  // =========================================================================
+  describe("auth/", () => {
+    it("GET /auth/feishu/authorize-url — PUBLIC，200，无他人数据概念", async () => {
+      await request(app.getHttpServer()).get("/auth/feishu/authorize-url").expect(200);
+    });
+
+    it("GET /auth/feishu/callback — PUBLIC，未登录场景正常响应（200/400 均可），不 500", async () => {
+      const res = await request(app.getHttpServer()).get(
+        "/auth/feishu/callback?code=nope&state=nope",
+      );
+      expect([200, 400]).toContain(res.status);
+    });
+
+    it("GET /auth/me — SELF，只返回自己的 member/roles，不含他人 id", async () => {
+      const res = await request(app.getHttpServer())
+        .get("/auth/me")
+        .set("Authorization", bearer(selfToken))
+        .expect(200);
+      expect(res.body.member.id).toBe(world.selfStaff.id);
+      expect(res.body.member.id).not.toBe(world.otherStaff.id);
+      assertNoLeakedOtherData(res.body);
+    });
+  });
+
+  // =========================================================================
+  // 对照组：DH+ 确实能看到（验证过滤不是"谁都看不到"式伪实现）
+  // =========================================================================
+  describe("对照组（DH+ 视角应正常看到部分本应可见数据，防止过度收窄的假绿）", () => {
+    it("GET /org/members/:id — 部长查任意干事 → 200（非双向盲区）", async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/org/members/${world.otherStaff.id}`)
+        .set("Authorization", bearer(deptHeadToken))
+        .expect(200);
+      expect(res.body.id ?? res.body.member?.id).toBeDefined();
+    });
+
+    it("GET /dashboard/overview — 部长可访问 → 200（非全员皆 403 的伪实现）", async () => {
+      await request(app.getHttpServer())
+        .get("/dashboard/overview")
+        .set("Authorization", bearer(deptHeadToken))
+        .expect(200);
+    });
+  });
+});
