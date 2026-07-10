@@ -1,0 +1,58 @@
+# Caddyfile — 生产反向代理（Caddy 2）
+# 对应《技术架构》§6.2 域名路由建议（子域名方案，最终以用户复核后的域名策略
+# 为准，PRD §10 待确认问题 5）：
+#   www.{domain} 或 {domain} → landing
+#   console.{domain}         → admin-console
+#   m.{domain}                → mobile-portal（飞书内嵌 H5 使用此域名）
+#   api.{domain}              → api（仅供前端与飞书事件订阅回调使用）
+#
+# 真实域名/证书由用户在 T44 STOP 点约定的 EXT7（真实生产切换）阶段提供并替换
+# 下方 `{$ADMIN_CONSOLE_DOMAIN}` 等变量；本地/测试环境验证时通过 .env 里的
+# ADMIN_CONSOLE_DOMAIN / MOBILE_PORTAL_DOMAIN / LANDING_DOMAIN 三个变量注入，
+# 若未设置真实域名，可将其指向本机可解析的名字（如 localhost 的不同端口，
+# 见 docker-compose.local-verify.yml 的等效端口直连验证方式）。
+#
+# TLS：Caddy 默认对非 localhost 域名自动向 Let's Encrypt 申请证书并自动续期
+# （前提：80/443 端口对公网可达、域名已解析到本机）——对应 §6.3 检查清单
+# "反向代理证书已配置"一项。本地验证环境（无公网域名）额外提供
+# `:80` 兜底 site block，避免 Caddy 因找不到可验证域名而拒绝启动。
+
+{
+	# 生产环境按需开启邮箱用于 ACME 到期提醒；本地验证阶段留空不影响启动。
+	email admin@{$LANDING_DOMAIN:example.com}
+}
+
+# --- landing（www.{domain} 或裸域名）---
+{$LANDING_DOMAIN:localhost}, www.{$LANDING_DOMAIN:localhost} {
+	reverse_proxy landing:3000
+}
+
+# --- admin-console（console.{domain}）---
+{$ADMIN_CONSOLE_DOMAIN:console.localhost} {
+	reverse_proxy admin-console:3000
+}
+
+# --- mobile-portal（m.{domain}，飞书内嵌 H5）---
+{$MOBILE_PORTAL_DOMAIN:m.localhost} {
+	reverse_proxy mobile-portal:3000
+}
+
+# --- api（api.{domain}，仅供前端与飞书事件订阅回调使用）---
+api.{$LANDING_DOMAIN:localhost} {
+	reverse_proxy api:3000
+}
+
+# --- 本地验证兜底：无真实域名时，直接用 :80 按路径前缀区分 ---
+# 仅在容器内 :80 未被上方具名 site block 占满时生效，方便本地
+# `curl -f http://localhost/health` 等无域名场景验证反代本身是否工作。
+:80 {
+	handle /health {
+		reverse_proxy api:3000
+	}
+	handle /api/* {
+		reverse_proxy api:3000
+	}
+	handle {
+		reverse_proxy landing:3000
+	}
+}
