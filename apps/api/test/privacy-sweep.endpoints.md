@@ -9,13 +9,18 @@
 > `health` 端点与 dingtalk/wecom/resend webhook 走签名校验、非 JWT+可见性
 > 语义，**不属本 ST 越权扫描范围**（见下"排除项"）。
 
-## 覆盖统计
-- 纳入扫描的 JWT+VisibilityScope GET 端点：**42**（分模块明细见下）
-- 分模块：org 3、timetable 1、task 4、handoff 3、project 2、equipment 3、
+## 覆盖统计（复核定稿）
+- 纳入扫描的 JWT+VisibilityScope GET 端点：**N=40**（分模块明细见下）
+  - 全仓 controller `@Get` 合计 42，减 `/health`（运维探针）+
+    `GET /webhooks/wecom/events`（企微 echostr 签名入站、非 JWT）= 40。
+  - ≥《接口》§3 全 GET 行 floor=39，无遗漏。
+- 分模块：org 3、timetable 1、task 3、handoff 2、project 2、equipment 3、
   contribution 4、knowledge 3、dashboard 4、schedule 3、notification 3、
-  recruitment 2、privacy 3、approval（GET 数见侦察）、auth（GET `/auth/me` 属 SELF）
-- 精确清单以本套件 `privacy-sweep.spec.ts` 内 `GET_ENDPOINTS` 表为唯一事实源
-  （代码即清单，避免文档漂移）。
+  recruitment 2、privacy 3、approval 1、auth 3（2 PUBLIC 冒烟 + 1 SELF `/auth/me`）。
+  （早期估算曾写 42：把 task 记成 4、handoff 记成 3；实测 task 3 / handoff 2。）
+- 精确清单以本套件 `privacy-sweep.spec.ts` 各模块 `describe`/`it` 为唯一事实源
+  （代码即清单，避免文档漂移）；42 条 `it` = 40 端点（越权面大者拆常规+越权）
+  + 2 条 DH+ 对照组。
 
 ## 排除项（非 ST 越权扫描范围，逐条给理由）
 - `GET /health`：运维存活探针，非业务 API 契约（`main.ts` 亦 exclude 前缀）。
