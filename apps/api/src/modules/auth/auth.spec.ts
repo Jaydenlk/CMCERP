@@ -519,12 +519,18 @@ describe("auth 模块（《接口》§2.1 全部 7 端点）", () => {
   // =====================================================================
   describe("POST /auth/dev-login（仅 AUTH_MODE=jwt-passthrough 可用）", () => {
     const originalAuthMode = process.env.AUTH_MODE;
+    const originalNodeEnv = process.env.NODE_ENV;
 
     afterEach(() => {
       if (originalAuthMode === undefined) {
         delete process.env.AUTH_MODE;
       } else {
         process.env.AUTH_MODE = originalAuthMode;
+      }
+      if (originalNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = originalNodeEnv;
       }
     });
 
@@ -597,6 +603,23 @@ describe("auth 模块（《接口》§2.1 全部 7 端点）", () => {
       const res = await request(harness.app.getHttpServer())
         .post("/auth/dev-login")
         .send({ identifier: "S9005" });
+
+      expect(res.status).toBe(404);
+    });
+
+    // AUDIT-WIRE-A.md §2.4 R4 核心返修：此前测试集完全没有一条真正同时设置
+    // NODE_ENV=production 与 AUTH_MODE=jwt-passthrough 的用例——上面那条标题
+    // 写着"绝不进生产"的用例实际只验证了 feishu-oauth 模式下 404，与"生产环境
+    // 下 dev-login 不可达"不是一回事。真实起 api 复现过：该组合此前会 200
+    // 签发任意学号的真实 JWT。本条用例才是名副其实覆盖"生产环境"这个判据。
+    it("[红线] NODE_ENV=production 且 AUTH_MODE=jwt-passthrough 时返回 404（真正意义上的\"dev-login 绝不进生产\"，非 feishu-oauth 模式判据）", async () => {
+      process.env.AUTH_MODE = "jwt-passthrough";
+      process.env.NODE_ENV = "production";
+      harness = await buildTestHarness();
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/auth/dev-login")
+        .send({ identifier: "prodleaktest01" });
 
       expect(res.status).toBe(404);
     });

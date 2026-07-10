@@ -48,19 +48,19 @@ describe("assertAuthMode（生产环境 fail-fast 红线）", () => {
   it("[红线] NODE_ENV=production 且 AUTH_MODE=mock 时抛错拒绝启动", () => {
     expect(() =>
       assertAuthMode({ NODE_ENV: "production", AUTH_MODE: "mock" }),
-    ).toThrow(/生产\/公测环境禁止使用 mock/);
+    ).toThrow(/生产\/公测环境只允许 AUTH_MODE=feishu-oauth/);
   });
 
   it("[红线] NODE_ENV=production 且未设置 AUTH_MODE（默认落到 mock）同样抛错", () => {
     expect(() => assertAuthMode({ NODE_ENV: "production" })).toThrow(
-      /生产\/公测环境禁止使用 mock/,
+      /生产\/公测环境只允许 AUTH_MODE=feishu-oauth/,
     );
   });
 
-  it("[正常] NODE_ENV=production 且 AUTH_MODE=jwt-passthrough 放行", () => {
-    expect(
+  it("[红线] NODE_ENV=production 且 AUTH_MODE=jwt-passthrough 时抛错拒绝启动（AUDIT-WIRE-A.md §2.4 R4 返修：此前误判为放行，是假绿灯——jwt-passthrough 的 dev-login 是零密码校验假登录机制，绝不能进生产）", () => {
+    expect(() =>
       assertAuthMode({ NODE_ENV: "production", AUTH_MODE: "jwt-passthrough" }),
-    ).toBe("jwt-passthrough");
+    ).toThrow(/生产\/公测环境只允许 AUTH_MODE=feishu-oauth/);
   });
 
   it("[正常] NODE_ENV=production 且 AUTH_MODE=feishu-oauth 放行", () => {
@@ -83,9 +83,12 @@ describe("assertAuthMode（生产环境 fail-fast 红线）", () => {
   });
 });
 
-describe("isDevLoginEnabled（dev-login 端点仅 jwt-passthrough 可用）", () => {
-  it("[正常] AUTH_MODE=jwt-passthrough 时返回 true", () => {
+describe("isDevLoginEnabled（dev-login 端点双保险：NODE_ENV!==production 且 AUTH_MODE=jwt-passthrough）", () => {
+  it("[正常] 非 production 环境 + AUTH_MODE=jwt-passthrough 时返回 true", () => {
     expect(isDevLoginEnabled({ AUTH_MODE: "jwt-passthrough" })).toBe(true);
+    expect(
+      isDevLoginEnabled({ NODE_ENV: "development", AUTH_MODE: "jwt-passthrough" }),
+    ).toBe(true);
   });
 
   it("[红线] AUTH_MODE=mock 时返回 false（dev-login 不得在 mock 模式响应）", () => {
@@ -98,5 +101,20 @@ describe("isDevLoginEnabled（dev-login 端点仅 jwt-passthrough 可用）", ()
 
   it("[正常] 未设置 AUTH_MODE（默认 mock）时返回 false", () => {
     expect(isDevLoginEnabled({})).toBe(false);
+  });
+
+  it("[红线] NODE_ENV=production 且 AUTH_MODE=jwt-passthrough 时返回 false（AUDIT-WIRE-A.md §2.4 R4 核心返修：此前测试集完全空白覆盖此组合，实测曾真实允许 dev-login 在生产签发任意身份 JWT）", () => {
+    expect(
+      isDevLoginEnabled({ NODE_ENV: "production", AUTH_MODE: "jwt-passthrough" }),
+    ).toBe(false);
+  });
+
+  it("[红线] NODE_ENV=production 时无论 AUTH_MODE 取何值均返回 false（双保险第二层不依赖 AUTH_MODE 单独判定）", () => {
+    expect(isDevLoginEnabled({ NODE_ENV: "production", AUTH_MODE: "mock" })).toBe(
+      false,
+    );
+    expect(
+      isDevLoginEnabled({ NODE_ENV: "production", AUTH_MODE: "feishu-oauth" }),
+    ).toBe(false);
   });
 });

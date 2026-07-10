@@ -15,15 +15,24 @@
 // 字段契约缺口说明（诚实标注，非本次试点范围，已列入 runbook）：
 // 真实 `toTaskView()`（`apps/api/src/modules/task/task-view.util.ts`）返回的
 // `Task` 原始字段（`shootStartAt`/`deliverableDeadline` 为 ISO 时间戳，无
-// 场景化文案；`taskTypeId` 只是 uuid，无 `taskTypeLabel` 文本；不含
-// `assignment`/`progressLog`，那是独立资源 `TaskAssignment`/`TaskStateLog`）
-// 与 `MockTask`（`mock-task-data.ts`）历史契约不完全一致。本适配器做"尽力而为
-// 的诚实映射"：能从真实字段推导的（时间/地点/交付信息）正确转换；`assignment`
-// 字段真实数据无法在这一次调用内拿到（需要额外一次 `GET /tasks/:id` 或
-// assignment 专用查询），试点阶段填充"未接单占位态"并在 UI 上会显示为待接收，
-// 不编造虚假的"已接单"数据，后续迁移应改为并行拉取或后端补聚合字段（见 runbook）。
+// 场景化文案；`taskTypeId` 只是 uuid，无 `taskTypeLabel` 文本）与 `MockTask`
+// （`mock-task-data.ts`）历史契约不完全一致。本适配器做"尽力而为的诚实映射"：
+// 能从真实字段推导的（时间/地点/交付信息）正确转换。
+//
+// 返修记录（AUDIT-WIRE-A.md §4.2，已修复）：`GET /tasks` 此前不 join
+// `TaskAssignment`，本文件曾编造固定占位 `assignment`/`currentHolderMemberId`
+// （`real-assignment-placeholder-*` + 硬编码 `awaiting_confirmation`）。现在
+// `listTasks()`（见 `task.service.ts`/`toTaskListItemView()`）响应体已带出
+// 真实 `assignment`（该任务最新一条 TaskAssignment）与 `currentHolderMemberId`
+// （confirmStatus=confirmed 的受邀人/抢单人，无人接单时为 `null`），本适配器
+// 据此做真实映射，不再编造。
 import { readSession } from "./session";
-import type { MockProgressStage, MockTask, MockTaskStatus } from "./mock-task-data";
+import type {
+  MockProgressStage,
+  MockTask,
+  MockTaskAssignment,
+  MockTaskStatus,
+} from "./mock-task-data";
 
 export class RealTaskApiError extends Error {
   code: string;
@@ -63,6 +72,21 @@ function toMockTaskStatus(realStatus: string): MockTaskStatus {
   }
 }
 
+interface RealTaskAssignmentDto {
+  id: string;
+  taskId: string;
+  method: "direct_assign" | "square_claim" | "assign_confirm";
+  assignedByMemberId: string | null;
+  inviteeMemberId: string | null;
+  claimedByMemberId: string | null;
+  role: string;
+  recommendationReason: string | null;
+  confirmStatus: MockTaskAssignment["confirmStatus"];
+  declineReason: string | null;
+  isReasonableDecline: boolean | null;
+  confirmDeadline: string | null;
+}
+
 interface RealTaskDto {
   id: string;
   taskNo: string;
@@ -77,6 +101,10 @@ interface RealTaskDto {
   status: string;
   progressStage: MockProgressStage;
   createdByMemberId: string;
+  // 返修新增（AUDIT-WIRE-A.md §4.2）：`listTasks()` join TaskAssignment 后
+  // 响应体新带出的两个字段，见 `toTaskListItemView()`。
+  currentHolderMemberId: string | null;
+  assignment: RealTaskAssignmentDto | null;
 }
 
 function formatSceneText(iso: string): string {
@@ -91,8 +119,26 @@ function formatSceneText(iso: string): string {
   }).format(d);
 }
 
+/**
+ * 真实 `TaskAssignment` DTO → `MockTaskAssignment`（UI 既有消费形状）映射。
+ * `MockTaskAssignment.inviteeMemberId` 是必填非空字段（历史 mock 契约假设
+ * 一定有邀请对象），真实 `square_claim`（抢单）派发方式下 `inviteeMemberId`
+ * 为 `null`——用 `claimedByMemberId` 兜底，两者语义都是"这条 assignment 记录
+ * 关联到的成员"，非编造。
+ */
+function adaptRealAssignment(dto: RealTaskAssignmentDto): MockTaskAssignment {
+  return {
+    id: dto.id,
+    method: dto.method,
+    inviteeMemberId: dto.inviteeMemberId ?? dto.claimedByMemberId ?? "",
+    assignedByMemberId: dto.assignedByMemberId ?? "",
+    confirmStatus: dto.confirmStatus,
+    declineReason: dto.declineReason ?? undefined,
+  };
+}
+
 /** 真实 `Task` DTO → `MockTask`（UI 既有消费形状）尽力而为映射，见文件头注释缺口说明。 */
-function adaptRealTask(dto: RealTaskDto, callerId: string): MockTask {
+function adaptRealTask(dto: RealTaskDto): MockTask {
   return {
     id: dto.id,
     taskNo: dto.taskNo,
@@ -109,15 +155,24 @@ function adaptRealTask(dto: RealTaskDto, callerId: string): MockTask {
     deliverableDeadlineIso: dto.deliverableDeadline,
     deliverableUsage: dto.deliverableUsage ?? undefined,
     priority: dto.priority,
-    currentHolderMemberId: null, // 缺口：需要 TaskAssignment 联查，见文件头注释
+    // 返修（AUDIT-WIRE-A.md §4.2）：真实 `currentHolderMemberId`，不再固定 null。
+    currentHolderMemberId: dto.currentHolderMemberId,
     createdByMemberId: dto.createdByMemberId,
-    assignment: {
-      id: `real-assignment-placeholder-${dto.id}`,
-      method: "direct_assign",
-      inviteeMemberId: callerId,
-      assignedByMemberId: dto.createdByMemberId,
-      confirmStatus: "awaiting_confirmation",
-    },
+    // 返修（AUDIT-WIRE-A.md §4.2）：真实 assignment，不再编造占位。任务尚未
+    // 派发（`dto.assignment === null`）时用一个明确标注"尚无派发记录"的
+    // 空态占位，`confirmStatus` 复用 `awaiting_confirmation`（UI 现有展示态
+    // 里最接近"还没人接"的语义），id 前缀 `no-assignment-yet-` 与此前返修前
+    // 的 `real-assignment-placeholder-` 区分——前者代表"真实查询结果就是没有"，
+    // 后者曾经代表"没查就编"，两者性质不同。
+    assignment: dto.assignment
+      ? adaptRealAssignment(dto.assignment)
+      : {
+          id: `no-assignment-yet-${dto.id}`,
+          method: "direct_assign",
+          inviteeMemberId: "",
+          assignedByMemberId: dto.createdByMemberId,
+          confirmStatus: "awaiting_confirmation",
+        },
     progressLog: [],
   };
 }
@@ -145,5 +200,5 @@ export async function fetchRealTasks(): Promise<MockTask[]> {
   }
 
   const data = (body.data ?? []) as RealTaskDto[];
-  return data.map((dto) => adaptRealTask(dto, session.member.id));
+  return data.map((dto) => adaptRealTask(dto));
 }
