@@ -2,8 +2,14 @@ import "./load-env";
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module";
+import { assertAuthMode } from "./config/auth-mode";
 
 async function bootstrap(): Promise<void> {
+  // AUTH_MODE 启动期断言（docs/11 §4.3 红线）— 必须最前置，早于 NestFactory：
+  // NODE_ENV=production 且 AUTH_MODE=mock（假登录）→ 抛错拒启，防止把 mock
+  // 假登录误发布到公测/生产环境；AUTH_MODE 拼写错误亦在此兜底抛错。
+  assertAuthMode();
+
   const app = await NestFactory.create(AppModule);
 
   // 全局路径前缀 —《接口设计》§1.1"全局前缀 `/api/v1` 由 NestJS
