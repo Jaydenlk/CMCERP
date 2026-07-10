@@ -207,6 +207,7 @@ interface Harness {
   confirmTimetableAction: ConfirmTimetableAction;
   generateHandoffPacketAction: GenerateHandoffPacketAction;
   timetableService: TimetableService;
+  handoffService: HandoffService;
   sessions: ConversationSession[];
 }
 
@@ -339,6 +340,7 @@ async function buildHarness(ocrParser: TimetableOcrParser): Promise<Harness> {
     confirmTimetableAction,
     generateHandoffPacketAction,
     timetableService,
+    handoffService,
     sessions,
   };
 }
@@ -709,5 +711,124 @@ describe("T30 timetable-handoff-tools 执行能力测试（真实 TimetableServi
     );
     expect(newSegment).toBeDefined();
     expect(newSegment?.relatedHandoffPacketId).toBe(packet.id);
+  });
+
+  // ---------------------------------------------------------------------
+  // [6b]（AUDIT-BOT-RISKGATE 返修：变异 B 补测）generate_handoff_packet
+  // 真实 rollback()：断言 `GenerateHandoffPacketAction.rollback()` 真的
+  // 调用 `HandoffService.revertHandoff()`（用 `jest.spyOn` 包裹 harness
+  // 装配出的真实 `HandoffService` 实例，而非手写 jest.fn() stub action），
+  // 并核对撤销产生的真实持有轨迹效果：新开的持有段（receiver）被删除、
+  // 上一段（holder）的 `endAt` 复位为 null 重新成为当前持有段、
+  // `HandoffPacket` 本身被删除——不是仅仅"某函数被调用过"的空转断言。
+  // ---------------------------------------------------------------------
+  it("[6b] generate_handoff_packet 真实 rollback()：真的调用 HandoffService.revertHandoff() 并复位持有轨迹", async () => {
+    const harness = await buildHarness(
+      new FakeOcrParser({ ocrRawResult: null, structuredSlotsPreview: [], ambiguousNotes: [] }),
+    );
+    const holder = makeMember({ name: "当前持有人" });
+    const receiver = makeMember({ name: "王五" });
+    harness.db.members.push(holder, receiver);
+    const taskType = makeTaskType();
+    harness.db.taskTypes.push(taskType);
+    const task = makeTask({
+      taskTypeId: taskType.id,
+      createdByMemberId: holder.id,
+      progressStage: "shooting",
+      cloudDriveLink: "https://drive.example.test/folder/handoff-6b",
+    });
+    harness.db.tasks.push(task);
+    harness.db.taskAssignments.push({
+      id: randomUUID(),
+      taskId: task.id,
+      method: "direct_assign",
+      assignedByMemberId: holder.id,
+      inviteeMemberId: holder.id,
+      claimedByMemberId: null,
+      role: "both",
+      recommendationReason: null,
+      confirmStatus: "confirmed",
+      declineReason: null,
+      isReasonableDecline: null,
+      confirmDeadline: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as TaskAssignment);
+    harness.db.taskChecklistItems.push({
+      id: randomUUID(),
+      taskId: task.id,
+      title: "已完成：脚本确认",
+      sourceKnowledgeItemId: null,
+      isDone: true,
+      sortOrder: 1,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as TaskChecklistItem);
+    // holder 的持有段——createHandoff() 会把它 endAt 结束掉，rollback 后
+    // 必须复位回 null（重新成为当前持有段）。
+    const holderSegment = {
+      id: randomUUID(),
+      taskId: task.id,
+      holderMemberId: holder.id,
+      source: "direct_assign",
+      startAt: new Date(Date.now() - 60 * 60 * 1000),
+      endAt: null,
+      relatedHandoffPacketId: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as HoldingTraceRecord;
+    harness.holdingTraceRecords.push(holderSegment);
+
+    // ① 真实执行交接（同 [6]），同一事务内结束 holder 段 + 新开 receiver 段。
+    const result = (await harness.generateHandoffPacketAction.execute({
+      sessionId: "s1",
+      memberId: holder.id,
+      args: {
+        taskId: task.id,
+        toMemberName: "王五",
+        notesAndPitfalls: "三脚架在器材间第二格",
+      },
+    })) as { handoffPacketId: string };
+    expect(harness.handoffPackets).toHaveLength(1);
+    const packet = harness.handoffPackets[0]!;
+    expect(packet.id).toBe(result.handoffPacketId);
+
+    const afterHandoffHolderSegment = harness.holdingTraceRecords.find(
+      (h) => h.id === holderSegment.id,
+    );
+    expect(afterHandoffHolderSegment?.endAt).not.toBeNull(); // holder 段已被结束
+    const receiverSegment = harness.holdingTraceRecords.find(
+      (h) => h.holderMemberId === receiver.id && h.endAt === null,
+    );
+    expect(receiverSegment).toBeDefined();
+    expect(receiverSegment?.relatedHandoffPacketId).toBe(packet.id);
+
+    // ② spy 包裹 harness 装配出的真实 HandoffService 实例（非手写 jest.fn()
+    // 替身 action）——验证 rollback() 内部真的转发到 revertHandoff()，
+    // 参数正确（taskId=本次交接的任务）。
+    const revertHandoffSpy = jest.spyOn(harness.handoffService, "revertHandoff");
+
+    await harness.generateHandoffPacketAction.rollback({
+      botActionLogId: "log-6b",
+      targetEntityType: "Task",
+      targetEntityId: task.id,
+      operatorMemberId: "operator-dh",
+    });
+
+    expect(revertHandoffSpy).toHaveBeenCalledWith(task.id);
+
+    // ③ 真实撤销效果：receiver 新开段被删除、holder 段 endAt 复位为
+    // null（重新成为当前持有段）、HandoffPacket 本身被删除——不是仅仅
+    // "某函数被调用过"这种空转断言。
+    expect(harness.handoffPackets.find((p) => p.id === packet.id)).toBeUndefined();
+    expect(
+      harness.holdingTraceRecords.find((h) => h.holderMemberId === receiver.id),
+    ).toBeUndefined();
+    const restoredHolderSegment = harness.holdingTraceRecords.find(
+      (h) => h.id === holderSegment.id,
+    );
+    expect(restoredHolderSegment?.endAt).toBeNull();
+
+    revertHandoffSpy.mockRestore();
   });
 });

@@ -653,6 +653,80 @@ describe("T29 task-tools 执行能力测试（真实 TaskService + fake repo，�
   });
 
   // ---------------------------------------------------------------------
+  // [8c]（AUDIT-BOT-RISKGATE 返修：变异 B 补测）dispatch_task_invitation
+  // 真实 rollback()：断言 `DispatchTaskInvitationAction.rollback()` 真的
+  // 调用 `TaskService.cancelTask()`（用 `jest.spyOn` 包裹 harness 装配出的
+  // 真实 `TaskService` 实例，而非手写 jest.fn() stub action——见
+  // `action-registry.ts ActionRollbackContext` 头注释：`operatorMemberId`
+  // 是回滚触发者的可信身份，此处用 DH+ 管理员，因为派发后 Task.status 已
+  // 迁到 `dispatched_pending_accept`，`cancelTask()` 的业务权限门此时只放行
+  // DH+，不再放行"自己未派发草稿创建人"这条子路径，见 `task.service.ts`
+  // 855-861行），并核对撤销产生的真实状态迁移
+  // （`dispatched_pending_accept -> cancelled`），不是空转断言。
+  // ---------------------------------------------------------------------
+  it("[8c] dispatch_task_invitation 真实 rollback()：真的调用 TaskService.cancelTask() 并产生撤销效果(dispatched_pending_accept->cancelled)", async () => {
+    const harness = await buildHarness();
+    const dh = makeMember({ baseRole: "department_head" });
+    harness.db.members.push(dh);
+    const invitee = makeMember();
+    harness.db.members.push(invitee);
+    const taskType = makeTaskType();
+    harness.db.taskTypes.push(taskType);
+    const task = makeTask({ taskTypeId: taskType.id, createdByMemberId: dh.id });
+    harness.db.tasks.push(task);
+    harness.db.roleAssignments.push({
+      id: randomUUID(),
+      memberId: dh.id,
+      roleType: "department_head",
+      scopeProjectId: null,
+      assignedByMemberId: randomUUID(),
+      startedAt: new Date(),
+      endedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as RoleAssignment);
+
+    // ① 真实派发（同 [8]），Task 状态迁移到 dispatched_pending_accept。
+    const dispatchResult = (await harness.dispatchTaskInvitationAction.execute({
+      sessionId: "s1",
+      memberId: dh.id,
+      args: {
+        taskId: task.id,
+        method: "assign_confirm",
+        targetMemberIds: [invitee.id],
+      },
+    })) as { dispatched: boolean; assignmentIds: string[] };
+    expect(dispatchResult.dispatched).toBe(true);
+    const dispatchedTask = harness.db.tasks.find((t) => t.id === task.id);
+    expect(dispatchedTask?.status).toBe("dispatched_pending_accept");
+
+    // ② spy 包裹 harness 装配出的真实 TaskService 实例（非手写 jest.fn()
+    // 替身 action）——验证 rollback() 内部真的转发到 cancelTask()，且
+    // 参数正确（taskId=派发的任务、callerId=回滚操作者 DH 的 memberId）。
+    const cancelTaskSpy = jest.spyOn(harness.taskService, "cancelTask");
+
+    await harness.dispatchTaskInvitationAction.rollback({
+      botActionLogId: "log-8c",
+      targetEntityType: "Task",
+      targetEntityId: task.id,
+      operatorMemberId: dh.id,
+    });
+
+    expect(cancelTaskSpy).toHaveBeenCalledWith(
+      dh.id,
+      task.id,
+      expect.objectContaining({ reason: expect.any(String) }),
+    );
+
+    // ③ 真实撤销效果：Task 状态从 dispatched_pending_accept 迁回
+    // cancelled（非仅仅"某函数被调用过"这种空转断言）。
+    const afterRollback = harness.db.tasks.find((t) => t.id === task.id);
+    expect(afterRollback?.status).toBe("cancelled");
+
+    cancelTaskSpy.mockRestore();
+  });
+
+  // ---------------------------------------------------------------------
   // [10] update_task_progress 执行：非当前持有人（已被交接走的人）尝试
   // 通过 Bot 更新进度，断言服务层按 §3.2 权限规则拒绝（FORBIDDEN_ROLE），
   // Bot 侧应把该拒绝转译为人话回复而非原样透传错误码（§4.5 执行测试场景原文）。
