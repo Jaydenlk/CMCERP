@@ -57,7 +57,7 @@ const FEISHU_LONGCONN_GATE_KEYS = new Set(["FEISHU_APP_ID", "FEISHU_APP_SECRET"]
 })();
 
 import "reflect-metadata";
-import { HttpStatus, INestApplication } from "@nestjs/common";
+import { INestApplication } from "@nestjs/common";
 import { Test, TestingModule } from "@nestjs/testing";
 import { JwtService } from "@nestjs/jwt";
 import { getQueueToken } from "@nestjs/bullmq";
