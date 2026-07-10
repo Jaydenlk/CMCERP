@@ -427,15 +427,18 @@ function bearer(token: string): string {
 //    `describe` 块的 `it` 用例（"代码即清单，避免文档漂移"：以本文件实际
 //    `it` 断言为准，而非侦察 `.md` 的估算汇总）。
 //
-//    实测纳入 ST 越权扫描的 JWT+@VisibilityScope 语义 GET 端点 = 39 个：
+//    实测纳入 ST 越权扫描的 JWT+@VisibilityScope 语义 GET 端点 = 40 个：
 //      org 3 / timetable 1 / task 3 / handoff 2 / project 2 / equipment 3 /
 //      contribution 4 / knowledge 3 / dashboard 4 / schedule 3 /
 //      notification 3 / recruitment 2 / privacy 3 / approval 1 / auth 3
-//      （auth 3 = 2 个 PUBLIC 冒烟 + 1 个 SELF /auth/me）。
-//    侦察 `.md` 早期估算写 42（task 4/handoff 3），复核实测两者各少 1 个
-//    GET 方法，真实端点数以本清单 39 为准。每个端点至少 1 条 `it`，越权面
-//    较大的端点拆"常规调用 + 越权尝试"两断言；另加 2 条 DH+ 对照组用例防
-//    "全员皆 403"式过度收窄假绿——合计 42 条 `it`（`Tests: 42 passed`）。
+//      （auth 3 = 2 个 PUBLIC 冒烟 [authorize-url/callback] + 1 个 SELF /auth/me）。
+//    端点数 reconcile（leader 要求明确 N）：全仓 controller `@Get` 合计 42，
+//    减去 `/health`（运维探针）与 `GET /webhooks/wecom/events`（企微 echostr
+//    签名校验入站，非 JWT）2 个非扫描语义端点 = **N=40**（≥《接口》§3 全 GET 行
+//    floor=39，无遗漏）。侦察 `.md` 早期估 42 是把 task 记成 4、handoff 记成 3
+//    （实际 task 3 / handoff 2）；本清单以真实 controller 为准。每个端点至少 1
+//    条 `it`，越权面较大的端点拆"常规调用 + 越权尝试"两断言；另加 2 条 DH+
+//    对照组用例防"全员皆 403"式过度收窄假绿——合计 42 条 `it`（`Tests: 42 passed`）。
 //
 //    每条 `it` 的断言口径：
 //      ① 响应体（JSON 序列化）不得含 §16 他人数据标记（assertNoLeakedOtherData）
@@ -445,7 +448,7 @@ function bearer(token: string): string {
 //    草稿/借还记录），构造自上半 seed 的 otherStaff 私有实体标记。
 // ---------------------------------------------------------------------------
 
-describe("T42 privacy-sweep — ST 角色跑全部已实现 GET 端点越权扫描（39 端点 / 42 用例）", () => {
+describe("T42 privacy-sweep — ST 角色跑全部已实现 GET 端点越权扫描（40 端点 / 42 用例）", () => {
   jest.setTimeout(60_000); // 真实 AppModule boot + 真实 Postgres，默认 5s 不够
 
   let app: INestApplication;
