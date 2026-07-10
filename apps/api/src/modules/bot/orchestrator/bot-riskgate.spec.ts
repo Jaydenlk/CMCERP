@@ -42,7 +42,6 @@ import { ConversationSession } from "../entities/conversation-session.entity";
 import { ConversationMessage } from "../entities/conversation-message.entity";
 import { BotActionLog, type BotActionLogStatus } from "../entities/bot-action-log.entity";
 import { Task, type TaskStatus } from "../../task/entities/task.entity";
-import { KnowledgeItem } from "../../knowledge/entities/knowledge-item.entity";
 
 import { FakeBotDb, makeFakeRepo } from "../test-support/fake-bot-db";
 import type { ImChannelAdapter, NormalizedImEvent } from "../../im-gateway/im-channel-adapter.interface";

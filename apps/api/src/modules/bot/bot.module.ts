@@ -20,6 +20,14 @@ import type { NormalizedImEvent } from "../im-gateway/im-channel-adapter.interfa
 import { Member } from "../org/entities/member.entity";
 import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
 import { MemberSkill } from "../org/entities/member-skill.entity";
+// 红-3 修复——`RoleAssignment`：`BotActionLogController` 挂的 `VisibilityGuard`
+// 需要 `@InjectRepository(RoleAssignment)`（见其源码），`PrivacyModule` 内部
+// 虽已 forFeature 该表，但同 `TaskModule` 既有先例（`../task/task.module.ts`
+// forFeature 数组同样重复声明 Member/RoleAssignment），本模块自己也需显式
+// forFeature 一份，否则真实 boot 会报 "RoleAssignmentRepository ... available
+// in the BotModule module" DI 缺失（T13 事故同类坑，见 verify-backend-card
+// 技能 §2.6）。
+import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { TimetableSlot } from "../org/timetable/entities/timetable-slot.entity";
 import { TimetableSubmission } from "../org/timetable/entities/timetable-submission.entity";
 import { TaskModule } from "../task/task.module";
@@ -96,6 +104,8 @@ import { BotActionRollbackService } from "./orchestrator/bot-action-rollback.ser
       ConversationMessage,
       BotActionLog,
       Member,
+      // 红-3 修复——见上方 import 注释。
+      RoleAssignment,
       ImAccountBinding,
       // T29 工具集 A（任务与派发）依赖面——`recommend_assignees` 只读聚合，
       // `create_task`/`dispatch_task_invitation`/`update_task_progress`
