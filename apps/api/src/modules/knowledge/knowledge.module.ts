@@ -15,16 +15,33 @@ import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { KnowledgeItem } from "./entities/knowledge-item.entity";
 import { PrivacyModule } from "../privacy/privacy.module";
+import { LlmModule } from "../llm/llm.module";
+import { TaskStateLog } from "../task/entities/task-state-log.entity";
+import { ConversationSession } from "../bot/entities/conversation-session.entity";
+import { ConversationMessage } from "../bot/entities/conversation-message.entity";
 import { KnowledgeController } from "./knowledge.controller";
 import { KnowledgeService } from "./knowledge.service";
+import { DailyDigestService } from "./daily-digest/daily-digest.service";
+import { DailyDigestCron } from "./daily-digest/daily-digest.cron";
 import { FEISHU_WRITE_QUEUE_NAME, FEISHU_WRITE_QUEUE_SERVICE } from "./queue/feishu-write-queue.constants";
 import { BullMqFeishuWriteQueueService } from "./queue/feishu-write-queue.service";
 import { FeishuWriteProcessor } from "./queue/feishu-write.processor";
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Member, RoleAssignment, KnowledgeItem]),
+    // T45 daily-digest 采集源实体（`TaskStateLog`/`ConversationSession`/
+    // `ConversationMessage`）追加登记；`LlmModule` 提供 `LlmService`（生成摘要
+    // 唯一入口），复用其内建 mock/replay/glm 三态 Provider（GLM_API_KEY 空→mock）。
+    TypeOrmModule.forFeature([
+      Member,
+      RoleAssignment,
+      KnowledgeItem,
+      TaskStateLog,
+      ConversationSession,
+      ConversationMessage,
+    ]),
     PrivacyModule,
+    LlmModule,
     BullModule.forRoot({
       connection: { url: process.env.REDIS_URL ?? "redis://localhost:6379" },
     }),
@@ -33,9 +50,13 @@ import { FeishuWriteProcessor } from "./queue/feishu-write.processor";
   controllers: [KnowledgeController],
   providers: [
     KnowledgeService,
+    // T45：daily-digest 生成服务 + 定时触发 cron（`@Cron` 仅在真实 AppModule
+    // 装配 `ScheduleModule.forRoot()` 时被调度，见 app.module.ts）。
+    DailyDigestService,
+    DailyDigestCron,
     FeishuWriteProcessor,
     { provide: FEISHU_WRITE_QUEUE_SERVICE, useClass: BullMqFeishuWriteQueueService },
   ],
-  exports: [KnowledgeService],
+  exports: [KnowledgeService, DailyDigestService],
 })
 export class KnowledgeModule {}
