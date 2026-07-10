@@ -20,6 +20,14 @@ import type { NormalizedImEvent } from "../im-gateway/im-channel-adapter.interfa
 import { Member } from "../org/entities/member.entity";
 import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
 import { MemberSkill } from "../org/entities/member-skill.entity";
+// 红-3 修复——`RoleAssignment`：`BotActionLogController` 挂的 `VisibilityGuard`
+// 需要 `@InjectRepository(RoleAssignment)`（见其源码），`PrivacyModule` 内部
+// 虽已 forFeature 该表，但同 `TaskModule` 既有先例（`../task/task.module.ts`
+// forFeature 数组同样重复声明 Member/RoleAssignment），本模块自己也需显式
+// forFeature 一份，否则真实 boot 会报 "RoleAssignmentRepository ... available
+// in the BotModule module" DI 缺失（T13 事故同类坑，见 verify-backend-card
+// 技能 §2.6）。
+import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { TimetableSlot } from "../org/timetable/entities/timetable-slot.entity";
 import { TimetableSubmission } from "../org/timetable/entities/timetable-submission.entity";
 import { TaskModule } from "../task/task.module";
@@ -34,10 +42,16 @@ import { TaskChecklistItem } from "../task/entities/task-checklist-item.entity";
 // `KnowledgeItem` 等表的 `forFeature`（`KnowledgeModule` 内部已声明）。
 import { KnowledgeModule } from "../knowledge/knowledge.module";
 import { KnowledgeService } from "../knowledge/knowledge.service";
+// 红-7 修复（BOT-RISKGATE 卡）——高风险确认卡片目标实体回显需要直读
+// `KnowledgeItem` 表（`Task`/`Member` 上方已声明 forFeature，此处补上
+// `KnowledgeItem` 一张；`BotEntitySummaryResolver` 只读展示，不复用
+// `KnowledgeService` 的权限门方法，见该文件头部注释）。
+import { KnowledgeItem } from "../knowledge/entities/knowledge-item.entity";
 import { ConversationSession } from "./entities/conversation-session.entity";
 import { ConversationMessage } from "./entities/conversation-message.entity";
 import { BotActionLog } from "./entities/bot-action-log.entity";
 import { OrchestratorService } from "./orchestrator/orchestrator.service";
+import { BotEntitySummaryResolver } from "./orchestrator/entity-summary-resolver";
 import {
   registerTaskTools,
   makeTaskTypeCodeResolver,
@@ -73,6 +87,15 @@ import { DOCUMENT_TOOLS_MOCK_RULES } from "./orchestrator/actions/document-tools
 import { DelegationModule } from "./delegation/delegation.module";
 import { DelegationOrchestratorService } from "./delegation/delegation-orchestrator.service";
 import { DelegationNotifyOutcomeAction } from "./delegation/delegation-notify-outcome.action";
+// 红-3 修复（BOT-RISKGATE 卡）——`POST /bot/action-logs/:id/rollback` 管理端
+// 点需要 `JwtAuthGuard`+`VisibilityGuard`；`PrivacyModule` 已 export
+// `VisibilityGuard`（`../privacy/privacy.module.ts` 58行，同 `TaskModule`
+// 既有接线方式，见 `../task/task.module.ts`），不重复 forFeature
+// `RoleAssignment`（`VisibilityGuard` 自身的 `@InjectRepository` 需求已由
+// `PrivacyModule` 内部 `forFeature` 覆盖，import 整个模块即随其一起装配）。
+import { PrivacyModule } from "../privacy/privacy.module";
+import { BotActionLogController } from "./bot-action-log.controller";
+import { BotActionRollbackService } from "./orchestrator/bot-action-rollback.service";
 
 @Module({
   imports: [
@@ -81,6 +104,8 @@ import { DelegationNotifyOutcomeAction } from "./delegation/delegation-notify-ou
       ConversationMessage,
       BotActionLog,
       Member,
+      // 红-3 修复——见上方 import 注释。
+      RoleAssignment,
       ImAccountBinding,
       // T29 工具集 A（任务与派发）依赖面——`recommend_assignees` 只读聚合，
       // `create_task`/`dispatch_task_invitation`/`update_task_progress`
@@ -107,6 +132,8 @@ import { DelegationNotifyOutcomeAction } from "./delegation/delegation-notify-ou
       Project,
       BorrowRecord,
       Equipment,
+      // 红-7 修复——`BotEntitySummaryResolver` 直读展示用，见上方 import 注释。
+      KnowledgeItem,
     ]),
     LlmModule,
     ImGatewayModule,
@@ -134,8 +161,12 @@ import { DelegationNotifyOutcomeAction } from "./delegation/delegation-notify-ou
     KnowledgeModule,
     // T48b（代理式多方沟通）——追加一行，不改动上方已有 imports。
     DelegationModule,
+    // 红-3 修复——`BotActionLogController` 的 `VisibilityGuard` 依赖，见
+    // 上方 import 注释。
+    PrivacyModule,
   ],
-  providers: [OrchestratorService],
+  controllers: [BotActionLogController],
+  providers: [OrchestratorService, BotEntitySummaryResolver, BotActionRollbackService],
   exports: [OrchestratorService],
 })
 export class BotModule implements OnModuleInit {
@@ -145,6 +176,8 @@ export class BotModule implements OnModuleInit {
     private readonly taskService: TaskService,
     private readonly knowledgeService: KnowledgeService,
     private readonly mockProvider: MockProvider,
+    // 红-7 修复——高风险确认卡片目标实体回显解析器，见其文件头注释。
+    private readonly entitySummaryResolver: BotEntitySummaryResolver,
     @InjectRepository(TaskType) private readonly taskTypeRepo: Repository<TaskType>,
     @InjectRepository(Task) private readonly taskRepo: Repository<Task>,
     @InjectRepository(Member) private readonly memberRepo: Repository<Member>,
@@ -216,6 +249,10 @@ export class BotModule implements OnModuleInit {
         card,
       );
     });
+
+    // 红-7 修复（BOT-RISKGATE 卡）——高风险确认卡片目标实体回显解析器接线
+    // （同上方 setCardSink() 一致的 setter 装配约定）。
+    this.orchestrator.setEntitySummaryResolver(this.entitySummaryResolver);
 
     // T48b docs/09 §3.4 会话路由钩子接线（同上方 setCardSink() 一致的 setter
     // 装配约定，见 orchestrator.service.ts DelegationHooks 头部注释：避免

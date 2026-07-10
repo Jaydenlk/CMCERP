@@ -202,6 +202,64 @@ export class HandoffService {
   }
 
   // ---------------------------------------------------------------------
+  // 交接回滚（BOT-RISKGATE 卡，红-3 修复；append-only 新增，不改既有方法）
+  //
+  // 背景：`generate_handoff_packet` Bot 工具经本卡改判为 high 风险（同事务
+  // 即时把持有责任转移给他人，命中"影响他人/创建义务"rubric），类型层因此
+  // 强制其实现 `rollback()`。交接的正向写（`createHandoff()`）在单事务内
+  // "结束旧持有段 + 新开一段 + 建 HandoffPacket"，回滚必须在单事务内对称
+  // 撤销：删掉该 packet 新开的持有段、把它结束掉的上一段 `endAt` 复位为
+  // null（重新成为当前持有段）、删除 packet 本身。放在本 Service 而非 Bot
+  // action 里，是因为持有段事务逻辑本就属本模块职责（与 `createHandoff()`
+  // 同源），不把 `HoldingTraceRecord` 仓储访问漏进 Bot 层（单一职责）。
+  //
+  // 权限：本方法不做 caller 角色门——回滚仅由本卡管理端 REST 端点
+  // （`POST /bot/action-logs/:id/rollback`，`VisibilityGuard` 限定 DH+/+SA）
+  // 触发，权限在端点层已把关；本方法是纯数据一致性撤销，同 `KnowledgeService
+  // .unpublishItem()`（publish 回滚）一样不重复设二道角色门。
+  // ---------------------------------------------------------------------
+
+  async revertHandoff(taskId: string): Promise<void> {
+    // 高风险确认卡片/BotActionLog 记录的目标实体是 `taskId`（packet 在
+    // execute 时才产生、无法在确认阶段预知），故回滚按 taskId 定位"该任务
+    // 最近一次交接"撤销——正向 execute 只产生一条 packet，随后立即回滚是
+    // 唯一预期路径；取该任务 `pushedAt` 最新的 packet 作为撤销目标。
+    const packets = await this.handoffPacketRepo.find({ where: { taskId } });
+    if (packets.length === 0) {
+      throw notFound("这次交接记录找不到了，可能已经被回滚过");
+    }
+    const packet = packets
+      .slice()
+      .sort((a, b) => b.pushedAt.getTime() - a.pushedAt.getTime())[0]!;
+
+    await this.taskRepo.manager.transaction(async (manager) => {
+      const handoffPacketRepo = manager.getRepository(HandoffPacket);
+      const holdingTraceRepo = manager.getRepository(HoldingTraceRecord);
+
+      // 该 packet 新开的持有段（`relatedHandoffPacketId=packet.id` 且仍未
+      // 结束）——正是要撤销的"新持有人段"。
+      const openedSegment = await holdingTraceRepo.findOne({
+        where: { relatedHandoffPacketId: packet.id, endAt: IsNull() },
+      });
+
+      // 被该 packet 结束掉的上一段（`endAt` 恰为 packet.pushedAt，且不是
+      // 本次新开那段）——把它的 `endAt` 复位为 null，重新成为当前持有段。
+      if (openedSegment) {
+        const previousSegment = await holdingTraceRepo.findOne({
+          where: { taskId: packet.taskId, endAt: packet.pushedAt },
+        });
+        if (previousSegment) {
+          previousSegment.endAt = null;
+          await holdingTraceRepo.save(previousSegment);
+        }
+        await holdingTraceRepo.delete({ id: openedSegment.id });
+      }
+
+      await handoffPacketRepo.delete({ id: packet.id });
+    });
+  }
+
+  // ---------------------------------------------------------------------
   // 内部工具
   // ---------------------------------------------------------------------
 

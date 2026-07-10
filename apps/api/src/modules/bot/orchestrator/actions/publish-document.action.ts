@@ -61,6 +61,11 @@ export class PublishDocumentAction implements BotAction<"high"> {
 
   constructor(private readonly knowledgeService: KnowledgeService) {}
 
+  /** 目标实体 ID = `knowledgeItemId`（供确认卡片回显与 rollback 定位，见 `action-registry.ts`）。 */
+  resolveTargetEntityId(args: Record<string, unknown>): string {
+    return typeof args.knowledgeItemId === "string" ? args.knowledgeItemId : "";
+  }
+
   async execute(context: ActionExecutionContext): Promise<ActionExecutionResult> {
     const args = asArgs(context.args);
     // `KnowledgeService.publishItem()` 出参形状是 `{ data: KnowledgeItem }`

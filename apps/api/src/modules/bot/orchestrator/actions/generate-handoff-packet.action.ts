@@ -24,12 +24,20 @@
 //     的自由文本字段，PRD 原文归为"注意点/坑点"这一要素本体，非派生字段）。
 // 任一"当前记录确实无该信息"的要素（素材位置为空/无清单项可归纳）在
 // `execute()` 中收集进 `missingElements`，非空时抛错要求先追问，不留空生成。
+//
+// 风险分级改判为 high（BOT-RISKGATE 卡，红-2 修复，见 `action-registry.ts`
+// 14 工具分类表）：本工具在同一事务内"结束旧持有段 + 新开持有段给
+// `toMemberId`"，即时把任务的持有责任转移给接手人本人——命中 rubric(a)
+// "影响他人"，不再属于 rubric(c)"自我范围写"。改判为 high 后必须走确认
+// 卡片二次交互 + 实现 `rollback()`（`HandoffService.revertHandoff()`，
+// `handoff.service.ts` 已实现，见其"交接回滚"一节头部注释）。
 import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import type {
   ActionExecutionContext,
   ActionExecutionResult,
+  ActionRollbackContext,
   BotAction,
 } from "../action-registry";
 import { HandoffService } from "../../../handoff/handoff.service";
@@ -66,10 +74,14 @@ function asArgs(args: Record<string, unknown>): GenerateHandoffPacketArgs {
 export class HumanReadableActionError extends Error {}
 
 @Injectable()
-export class GenerateHandoffPacketAction implements BotAction<"low"> {
+export class GenerateHandoffPacketAction implements BotAction<"high"> {
   readonly name = "generate_handoff_packet";
-  readonly riskLevel = "low" as const;
-  readonly targetEntityType = "HandoffPacket";
+  readonly riskLevel = "high" as const;
+  // 回滚定位实体是任务本身（撤销交接 = 复位任务的持有段，见文件头"风险
+  // 分级改判"注释），`targetEntityType` 用 `Task`、`resolveTargetEntityId()`
+  // 返回 `taskId`——`BotActionLog.targetEntityId` 因此存 taskId，
+  // rollback() 拿它调 `HandoffService.revertHandoff(taskId)`。
+  readonly targetEntityType = "Task";
   readonly description = "把当前任务的进度/素材位置/已完成/待办/坑点打包生成交接包并推送给接手人";
   readonly parameters = GENERATE_HANDOFF_PACKET_PARAMETERS;
 
@@ -80,6 +92,16 @@ export class GenerateHandoffPacketAction implements BotAction<"low"> {
     @InjectRepository(TaskChecklistItem)
     private readonly checklistRepo: Repository<TaskChecklistItem>,
   ) {}
+
+  /**
+   * 高风险确认卡片/回滚定位所需的目标实体 ID = 本工具入参里的 `taskId`
+   * （`routeToolCalls()` 默认取 `args.targetEntityId`，本工具入参 schema
+   * 用的是 `taskId`，故显式提供本解析器，见 `action-registry.ts`
+   * `BotAction.resolveTargetEntityId` 注释）。
+   */
+  resolveTargetEntityId(args: Record<string, unknown>): string {
+    return typeof args.taskId === "string" ? args.taskId : "";
+  }
 
   async execute(context: ActionExecutionContext): Promise<ActionExecutionResult> {
     const args = asArgs(context.args);
@@ -119,6 +141,20 @@ export class GenerateHandoffPacketAction implements BotAction<"low"> {
       handoffPacketId: handoffPacket.id,
       pushedAt: handoffPacket.pushedAt,
     };
+  }
+
+  /**
+   * rollback()：撤销交接 = 复位任务的持有段（结束该 packet 新开的持有段、
+   * 把上一段的 `endAt` 复位为 null、删除 packet 本身，见 `HandoffService
+   * .revertHandoff()` 头部注释）。`context.targetEntityId` 是 execute() 前
+   * `resolveTargetEntityId()` 写入 `BotActionLog.targetEntityId` 的
+   * `taskId`；本方法按 taskId 定位"该任务最近一次交接"撤销，不需要
+   * `context.operatorMemberId`（`revertHandoff()` 是纯数据一致性撤销，
+   * 权限已在管理端 REST 端点的 `VisibilityGuard` 把关，见 `handoff.service
+   * .ts` "交接回滚"一节"权限"说明）。
+   */
+  async rollback(context: ActionRollbackContext): Promise<void> {
+    await this.handoffService.revertHandoff(context.targetEntityId);
   }
 
   /** 姓名 → memberId 解析；0 或 ≥2 命中都触发消歧追问（§4.6 决策测试场景原文）。 */

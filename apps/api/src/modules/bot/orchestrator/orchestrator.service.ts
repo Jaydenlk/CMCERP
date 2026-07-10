@@ -182,6 +182,26 @@ export interface DelegationHooks {
   ): Promise<{ handled: boolean }>;
 }
 
+/**
+ * 高风险确认卡片目标实体回显解析器（红-7 修复，BOT-RISKGATE 卡）——把
+ * `targetEntityType`/`targetEntityId` 解析成一段人话摘要（标题/负责人/
+ * 状态），充实确认卡片文案，供用户核实"到底要对哪个实体做什么"。同
+ * `setCardSink()`/`setDelegationHooks()` 一致的 setter 注入约定：
+ * `OrchestratorService` 本身不持有 Task/KnowledgeItem 等业务实体的
+ * Repository（避免把具体业务模块的数据访问耦合进编排层），真实实现由
+ * `bot.module.ts` 装配注入；未接线时（如既有单元测试）该解析器为
+ * `undefined`，`routeToolCalls()` 判空跳过，确认卡片退化为原有纯工具名
+ * 文案——不阻断主链路，向后兼容既有测试。
+ */
+export interface EntitySummaryResolver {
+  /**
+   * 返回值为 `undefined` 表示"这个 targetEntityType 我不认识/查不到对应
+   * 记录"（如实体已被删除、id 是 GLM 幻觉出的假值），调用方据此回退到
+   * 纯工具名文案，不抛错阻断确认卡片流程本身。
+   */
+  resolve(targetEntityType: string, targetEntityId: string): Promise<string | undefined>;
+}
+
 /** 单个 `ToolCall` 经风险闸路由后的结果——测试/日志用，不影响端到端回复文案之外的行为。 */
 export interface ToolCallOutcome {
   toolName: string;
@@ -203,6 +223,14 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
   /** 供 `bot.module.ts`/测试注入委托编排钩子（同 `setCardSink()` 一致的装配约定）。 */
   setDelegationHooks(hooks: DelegationHooks): void {
     this.delegationHooks = hooks;
+  }
+
+  /** 红-7 修复：高风险确认卡片目标实体回显解析器，见 `EntitySummaryResolver` 头部注释。 */
+  private entitySummaryResolver: EntitySummaryResolver | undefined;
+
+  /** 供 `bot.module.ts`/测试注入目标实体摘要解析器（同 `setCardSink()` 一致的装配约定）。 */
+  setEntitySummaryResolver(resolver: EntitySummaryResolver): void {
+    this.entitySummaryResolver = resolver;
   }
 
   constructor(
@@ -491,14 +519,30 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
       if (action.riskLevel === "high") {
         // high 风险：物理上不给 dispatchToolCall()/execute() 任何机会，
         // 直接走确认卡片流程。
+        //
+        // 红-7 修复：目标实体 ID 优先用 action 自己声明的
+        // `resolveTargetEntityId()`（把领域字段如 taskId/knowledgeItemId
+        // 映射为统一 targetEntityId，见 `action-registry.ts` 该方法头部
+        // 注释）；未提供时兜底取 `args.targetEntityId`（历史约定字段名，
+        // 向后兼容）。拿到 id 后经 `entitySummaryResolver` 查询实体当前
+        // 标题/负责人/状态充实确认文案，未接线解析器或查不到实体时优雅
+        // 降级为原有纯工具名文案，不阻断确认卡片流程本身。
+        const targetEntityId =
+          action.resolveTargetEntityId?.(call.arguments) ??
+          (typeof call.arguments.targetEntityId === "string"
+            ? call.arguments.targetEntityId
+            : "");
+        const entitySummary = this.entitySummaryResolver
+          ? await this.entitySummaryResolver.resolve(action.targetEntityType, targetEntityId)
+          : undefined;
+        const summary = entitySummary
+          ? `是否确认执行「${call.name}」？\n${entitySummary}`
+          : `是否确认执行「${call.name}」？`;
         const log = await this.submitHighRiskAction({
           sessionId: context.sessionId,
           actionName: call.name,
-          targetEntityId:
-            typeof call.arguments.targetEntityId === "string"
-              ? call.arguments.targetEntityId
-              : "",
-          summary: `是否确认执行「${call.name}」？`,
+          targetEntityId,
+          summary,
           chatId: context.chatId,
           imUserId: context.imUserId,
         });
