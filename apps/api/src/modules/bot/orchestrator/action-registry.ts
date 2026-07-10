@@ -14,6 +14,45 @@
 // 各 action 内部具体调哪个服务，只约束"声明齐全"这一层，具体工具实现留
 // T29-T32（`bot/orchestrator/actions/*.ts`，目录已建、本卡不填内容，仅留
 // 扩展位）。
+//
+// ====================================================================
+// 风险分级 rubric 与 14 工具分类表（BOT-RISKGATE 卡，红-2 修复）
+// ====================================================================
+// rubric（判据来源：`docs/10-上线前全面审计报告` 红-2 + 本卡任务书）：
+//   (a) 写操作且【影响他人 / 创建义务 / 发布 / 删除 / 派发】= **high**
+//       （必须走确认卡片二次交互 + 实现 rollback()，类型层强制）。
+//   (b) 纯读查询 = **low**。
+//   (c) 自我范围的轻量写（只改发起人自己名下的数据、不对他人生效）
+//       = 可保留 **low**，但逐个在各 action 文件头注明理由。
+//
+// 分类结论（14 个已注册工具，逐一过 actions/*.action.ts）：
+//   high（2→4，本卡新增 2 个）：
+//     - delete_knowledge_item  软删除文档，全员不可见（原本即 high）
+//     - publish_document       正式发布，全员可见（原本即 high）
+//     - dispatch_task_invitation  【本卡改判】direct_assign 即时对他人
+//                              生效、创建义务，命中 rubric(a)"派发/影响他人"
+//     - generate_handoff_packet   【本卡改判】同事务即时把持有责任转移给
+//                              他人（结束旧持有段+新开段），命中(a)"影响他人"
+//   low（10 个）：
+//     - query_data / recommend_assignees      纯读聚合（rubric b）
+//     - request_missing_info                  无数据写入，纯对话控制（b）
+//     - create_task                           建自己发起的草稿，未派发前
+//                                             不对他人生效（rubric c）
+//     - generate_document                     产出 pending_review 草稿，
+//                                             未对外发布（c；真正高危是随后
+//                                             的 publish_document）
+//     - submit_timetable_ocr                  提交自己的课表识别草稿，仍需
+//                                             confirm_timetable 才生效（c）
+//     - confirm_timetable                     确认自己的课表；编排层已强制
+//                                             memberId==submission.memberId
+//                                             越权拦截（c）
+//     - update_task_progress                  汇报自己在跟进任务的进度，
+//                                             rubric(c) 原文举例的自我范围写
+//     - request_equipment_borrow              创建自己名下借用申请（c）
+//     - return_equipment                      归还自己名下在借记录（c）
+// 变异防御：`orchestrator.spec.ts` 对每个 high 工具锚定"执行前必出确认卡、
+//   未确认不执行"；若某写工具被改回 low 绕闸，对应测试即 FAIL（见该 spec
+//   "红-2 风险闸真实化"describe）。
 import type { BotActionRiskLevel } from "../entities/bot-action-log.entity";
 import type { ToolDefinition } from "../../llm/llm.provider.interface";
 
@@ -44,6 +83,18 @@ export interface ActionRollbackContext {
   botActionLogId: string;
   targetEntityType: string;
   targetEntityId: string;
+  /**
+   * 执行本次回滚操作的管理员 `memberId`（红-3 修复，BOT-RISKGATE 卡新增）。
+   * 回滚经管理端 REST 端点 `POST /bot/action-logs/:id/rollback` 触发，
+   * `VisibilityGuard` 已限定调用者为 `DH+|+SA`；某些 action 的 rollback()
+   * 需要一个可信 `callerId` 去复用既有 §3 REST 服务层的写方法（如
+   * `dispatch_task_invitation.rollback()` 调 `TaskService.cancelTask()`），
+   * 此字段即该可信身份来源——绝不取自 GLM 产出/客户端请求体，只由服务端
+   * 从已鉴权 JWT 解析（防伪造，同《数据模型》§16 "角色计算不得由客户端
+   * 自报"红线）。不需要 callerId 的 action（如软删除类走
+   * `KnowledgeService` 无 caller 权限门的方法）可忽略本字段。
+   */
+  operatorMemberId: string;
 }
 
 /**
@@ -70,6 +121,17 @@ export type BotAction<TRisk extends BotActionRiskLevel = BotActionRiskLevel> = {
    * `{type:"object",properties:{}}`（允许任意参数，不强约束）。
    */
   readonly parameters?: Record<string, unknown>;
+  /**
+   * 从 GLM 产出的入参里解析"本次操作的目标实体 ID"，写入
+   * `BotActionLog.targetEntityId`，供高风险确认卡片回显（红-7）与
+   * rollback() 定位实体（红-3）使用。缺省时 `orchestrator.service.ts
+   * routeToolCalls()` 兜底取 `args.targetEntityId`（历史约定字段名）；
+   * 但多数工具入参 schema 用的是各自领域字段名（如
+   * `dispatch_task_invitation` 用 `taskId`、`delete_knowledge_item` 用
+   * `knowledgeItemId`），这些工具必须显式提供本方法把领域字段映射为
+   * 统一的 targetEntityId，否则确认卡片/回滚会拿到空串定位不到实体。
+   */
+  resolveTargetEntityId?(args: Record<string, unknown>): string;
   execute(context: ActionExecutionContext): Promise<ActionExecutionResult>;
 } & (TRisk extends "high"
   ? { rollback(context: ActionRollbackContext): Promise<void> }

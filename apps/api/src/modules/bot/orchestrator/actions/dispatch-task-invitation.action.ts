@@ -78,15 +78,30 @@ function generateOneTimeToken(): string {
 }
 
 @Injectable()
-export class DispatchTaskInvitationAction implements BotAction<"low"> {
+export class DispatchTaskInvitationAction implements BotAction<"high"> {
   readonly name = "dispatch_task_invitation";
-  readonly riskLevel = "low" as const;
-  readonly targetEntityType = "TaskAssignment";
+  readonly riskLevel = "high" as const;
+  // 回滚目标是"任务"（撤销派发 = 取消任务，见文件头"回滚方式"），故
+  // `targetEntityType` 为 `Task`、`resolveTargetEntityId()` 返回 `taskId`
+  // ——`BotActionLog.targetEntityId` 因此存的是 taskId，rollback() 拿它调
+  // `cancelTask()`。（原为 `TaskAssignment` 是低风险时的登记口径，改判为
+  // high 后回滚需定位到可撤销的实体本身，即 Task。）
+  readonly targetEntityType = "Task";
   readonly description =
     "把任务派发/邀请给一个或多个候选人；目标人数达到批量阈值时改为返回网页操作深链";
   readonly parameters = DISPATCH_TASK_INVITATION_PARAMETERS;
 
   constructor(private readonly taskService: TaskService) {}
+
+  /**
+   * 高风险确认卡片/回滚定位所需的目标实体 ID = 本工具入参里的 `taskId`
+   * （`routeToolCalls()` 默认取 `args.targetEntityId`，但本工具入参 schema
+   * 用的是 `taskId`，故显式提供本解析器，见 `action-registry.ts`
+   * `BotAction.resolveTargetEntityId` 注释）。
+   */
+  resolveTargetEntityId(args: Record<string, unknown>): string {
+    return typeof args.taskId === "string" ? args.taskId : "";
+  }
 
   async execute(context: ActionExecutionContext): Promise<ActionExecutionResult> {
     const args = asArgs(context.args);
@@ -117,5 +132,21 @@ export class DispatchTaskInvitationAction implements BotAction<"low"> {
     }
 
     return { dispatched: true, assignmentIds };
+  }
+
+  /**
+   * rollback()：撤销派发 = 取消任务（`dispatched_pending_accept ->
+   * cancelled`，合法迁移，见文件头"回滚方式"）。`context.targetEntityId`
+   * 是派发时的 `taskId`（由 `resolveTargetEntityId()` 在 execute 前写入
+   * `BotActionLog.targetEntityId`）；`context.operatorMemberId` 是执行本次
+   * 回滚的管理员（REST 端点 `VisibilityGuard` 已限定 DH+/+SA），作为
+   * `cancelTask()` 的 `callerId`——`cancelTask()` 自身的 `isDHPlus` 业务
+   * 权限校验负责最终把关，纯 `+SA` 无 DH 基础角色者会被其拒绝
+   * （`ForbiddenException`），REST 层转译为 4xx，见文件头说明。
+   */
+  async rollback(context: ActionRollbackContext): Promise<void> {
+    await this.taskService.cancelTask(context.operatorMemberId, context.targetEntityId, {
+      reason: "Bot 派发操作回滚（撤销此前的任务派发）",
+    });
   }
 }
