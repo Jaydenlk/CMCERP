@@ -30,12 +30,16 @@ import { computeRoleCodes, RoleCode } from "./role-code.util";
 import { PublicMemberView, toPublicMember } from "./member-view.util";
 import {
   loginRateLimited,
+  notFound,
   resourceConflict,
   unauthenticated,
   unifiedLoginError,
   validationFailed,
 } from "./http-error.util";
 import { RegisterInviteCodeDto } from "./dto/register-invite-code.dto";
+import { DevLoginDto } from "./dto/dev-login.dto";
+import { isDevLoginEnabled } from "../../config/auth-mode";
+import { MemberBaseRole, MemberDepartment } from "../org/entities/member.entity";
 
 const BCRYPT_SALT_ROUNDS = 10;
 
@@ -284,6 +288,84 @@ export class AuthService {
     await this.rateLimiter.reset(identifier);
     const token = await this.issueToken(member);
     return { token, member: toPublicMember(member) };
+  }
+
+  // ---------------------------------------------------------------------
+  // POST /auth/dev-login （仅 AUTH_MODE=jwt-passthrough 模式可用，docs/11 §4.3）
+  // ---------------------------------------------------------------------
+  //
+  // 与 POST /auth/login 的本质区别：login 需 identifier+password 校验
+  // passwordHash；dev-login 不校验密码，输入学号(+角色/部门)直接定位/确保对应
+  // seed 成员并签发真实 JWT，用于飞书 OAuth 真实凭证到位前打通真 JWT 主链路。
+  //
+  // 绝不进生产（双保险）：
+  //   1) 端点在 controller 层仅 jwt-passthrough 模式挂载响应（其余模式 404）；
+  //   2) 本方法运行期再次经 isDevLoginEnabled() 断言，非 jwt-passthrough 直接
+  //      404，即使被误路由到也不会签发 token；
+  //   3) main.ts assertAuthMode() 已禁止生产使用 mock，而 jwt-passthrough 是
+  //      公测前过渡态、非生产终态（生产终态为 feishu-oauth）。
+
+  async devLogin(
+    dto: DevLoginDto,
+  ): Promise<{ token: string; member: PublicMemberView }> {
+    // 运行期兜底断言（纵深防御，即使 controller 守卫被绕过也拒绝）
+    if (!isDevLoginEnabled()) {
+      throw notFound("找不到你要的东西");
+    }
+
+    const role: MemberBaseRole = dto.role ?? "staff";
+    const department: MemberDepartment = dto.department ?? "photo";
+
+    const existing = await this.memberRepo.findOne({
+      where: { studentId: dto.identifier },
+    });
+
+    if (existing) {
+      // 已存在但角色不符：不静默改写既有成员角色（避免污染真实/其他 seed 数据）
+      if (existing.baseRole !== role) {
+        throw resourceConflict(
+          `学号 ${dto.identifier} 已存在且角色为 ${existing.baseRole}，与请求的 ${role} 不符；` +
+            "换一个学号或用匹配的角色。",
+        );
+      }
+      const token = await this.issueToken(existing);
+      return { token, member: toPublicMember(existing) };
+    }
+
+    // 不存在则确保一条确定性 seed 成员（仅 jwt-passthrough 开发态创建）。
+    // 用学号派生占位手机号，保证 phone 唯一约束不冲突且可重复推导。
+    const seedMember = this.memberRepo.create({
+      name: `联调成员-${dto.identifier}`,
+      studentId: dto.identifier,
+      grade: "待完善",
+      major: null,
+      phone: `dev-${dto.identifier}`,
+      email: null,
+      department,
+      baseRole: role,
+      status: "active",
+      authProvider: "invite_code",
+      passwordHash: null,
+      departedAt: null,
+      retentionArchivedAt: null,
+    });
+
+    let saved: Member;
+    try {
+      saved = await this.memberRepo.save(seedMember);
+    } catch {
+      // 并发抢建同一学号的极端场景：回查一次已存在的那条
+      const raced = await this.memberRepo.findOne({
+        where: { studentId: dto.identifier },
+      });
+      if (!raced) {
+        throw resourceConflict("这个学号建档时出了点问题，换一个再试");
+      }
+      saved = raced;
+    }
+
+    const token = await this.issueToken(saved);
+    return { token, member: toPublicMember(saved) };
   }
 
   // ---------------------------------------------------------------------
