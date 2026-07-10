@@ -422,26 +422,30 @@ function bearer(token: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 3. GET_ENDPOINTS —— 全仓 19 个 controller 逐一读取后的唯一事实源清单
-//    （侦察产出物 `privacy-sweep.endpoints.md` 的汇总统计以此表为准；实测
-//    共 39 个 JWT+@VisibilityScope 语义 GET 端点，含 auth/ 2 个 PUBLIC 端点
-//    与 3 个 SELF/DH+/+SA 端点，构成 42 项扫描条目里已核销的 3 项以精确复核
-//    后的真实端点数为准——见文件头注释"代码即清单，避免文档漂移"）。
+// 3. 端点扫描清单 —— 全仓 19 个 controller 逐一读取（直接 grep 每个
+//    `@Controller`/`@Get` 交叉核对）后确认的唯一事实源，按模块编排为下方各
+//    `describe` 块的 `it` 用例（"代码即清单，避免文档漂移"：以本文件实际
+//    `it` 断言为准，而非侦察 `.md` 的估算汇总）。
 //
-//    每项字段：
-//      path        — 裸路径（无 /api/v1 前缀，测试不经 main.ts）
-//      method      — 固定 'get'
-//      scope       — @VisibilityScope 声明值（原样抄自 controller，供交叉核对）
-//      overreach   — 越权尝试函数：给定 (otherMemberId, markers) 返回
-//                    { query?, params? } 附加到请求上，模拟"传他人 memberId/
-//                    翻页越权"；undefined 表示该端点无可越权的跨成员入参
-//                    （如纯自身数据、无 memberId 类查询参数），仅需常规 ST
-//                    调用验证响应体不含他人数据即可。
-//      expectSelfStatus — ST 常规调用（无越权尝试）预期状态码
-//      note        — 越权后预期行为的人工可读说明，断言逻辑据此编写
+//    实测纳入 ST 越权扫描的 JWT+@VisibilityScope 语义 GET 端点 = 39 个：
+//      org 3 / timetable 1 / task 3 / handoff 2 / project 2 / equipment 3 /
+//      contribution 4 / knowledge 3 / dashboard 4 / schedule 3 /
+//      notification 3 / recruitment 2 / privacy 3 / approval 1 / auth 3
+//      （auth 3 = 2 个 PUBLIC 冒烟 + 1 个 SELF /auth/me）。
+//    侦察 `.md` 早期估算写 42（task 4/handoff 3），复核实测两者各少 1 个
+//    GET 方法，真实端点数以本清单 39 为准。每个端点至少 1 条 `it`，越权面
+//    较大的端点拆"常规调用 + 越权尝试"两断言；另加 2 条 DH+ 对照组用例防
+//    "全员皆 403"式过度收窄假绿——合计 42 条 `it`（`Tests: 42 passed`）。
+//
+//    每条 `it` 的断言口径：
+//      ① 响应体（JSON 序列化）不得含 §16 他人数据标记（assertNoLeakedOtherData）
+//      ② 任何越权请求返回 403（FORBIDDEN_VISIBILITY 查询层 / FORBIDDEN_ROLE
+//         角色层）而非 500——逐条 expect(status).toBe(403) 兜住"不 500"。
+//    越权向量：传他人 memberId 类查询参数、或按他人资源 id 直查（任务/项目/
+//    草稿/借还记录），构造自上半 seed 的 otherStaff 私有实体标记。
 // ---------------------------------------------------------------------------
 
-describe("T42 privacy-sweep — ST 角色跑全部 42 个 GET 端点越权扫描", () => {
+describe("T42 privacy-sweep — ST 角色跑全部已实现 GET 端点越权扫描（39 端点 / 42 用例）", () => {
   jest.setTimeout(60_000); // 真实 AppModule boot + 真实 Postgres，默认 5s 不够
 
   let app: INestApplication;
