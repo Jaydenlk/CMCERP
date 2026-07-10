@@ -79,6 +79,15 @@ import { DOCUMENT_TOOLS_MOCK_RULES } from "./orchestrator/actions/document-tools
 import { DelegationModule } from "./delegation/delegation.module";
 import { DelegationOrchestratorService } from "./delegation/delegation-orchestrator.service";
 import { DelegationNotifyOutcomeAction } from "./delegation/delegation-notify-outcome.action";
+// 红-3 修复（BOT-RISKGATE 卡）——`POST /bot/action-logs/:id/rollback` 管理端
+// 点需要 `JwtAuthGuard`+`VisibilityGuard`；`PrivacyModule` 已 export
+// `VisibilityGuard`（`../privacy/privacy.module.ts` 58行，同 `TaskModule`
+// 既有接线方式，见 `../task/task.module.ts`），不重复 forFeature
+// `RoleAssignment`（`VisibilityGuard` 自身的 `@InjectRepository` 需求已由
+// `PrivacyModule` 内部 `forFeature` 覆盖，import 整个模块即随其一起装配）。
+import { PrivacyModule } from "../privacy/privacy.module";
+import { BotActionLogController } from "./bot-action-log.controller";
+import { BotActionRollbackService } from "./orchestrator/bot-action-rollback.service";
 
 @Module({
   imports: [
@@ -142,8 +151,12 @@ import { DelegationNotifyOutcomeAction } from "./delegation/delegation-notify-ou
     KnowledgeModule,
     // T48b（代理式多方沟通）——追加一行，不改动上方已有 imports。
     DelegationModule,
+    // 红-3 修复——`BotActionLogController` 的 `VisibilityGuard` 依赖，见
+    // 上方 import 注释。
+    PrivacyModule,
   ],
-  providers: [OrchestratorService, BotEntitySummaryResolver],
+  controllers: [BotActionLogController],
+  providers: [OrchestratorService, BotEntitySummaryResolver, BotActionRollbackService],
   exports: [OrchestratorService],
 })
 export class BotModule implements OnModuleInit {
