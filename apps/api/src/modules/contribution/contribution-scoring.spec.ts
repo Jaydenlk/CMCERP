@@ -10,6 +10,7 @@ import {
   buildTaskCompletionEntry,
   computeWeightedScore,
   isDeclineEventNegative,
+  isScoringEligible,
   pickEffectiveWeightSnapshot,
   ContributionWeightConfigSnapshot,
 } from "./scoring";
@@ -208,6 +209,27 @@ describe("contribution/scoring.ts 计分引擎（《架构》§5 危险区）", 
 
     it("[异常] 原始分为负数 → 抛错（贡献度原始分不应为负，负面事件走 isNegative 标记而非负分）", () => {
       expect(() => computeWeightedScore(-1, { difficulty: 1, quality: 1, timeliness: 1, role: 1 })).toThrow();
+    });
+  });
+
+  // =====================================================================
+  // 5. G3①计分资格判据（用户拍板："部长无 KPI：不计分、不上榜、不参与排名"）
+  // =====================================================================
+  describe("isScoringEligible（G3①部长/指导老师/主席 DH+ 及以上跳过计分资格判据）", () => {
+    it("[正常] staff（干事）有资格计分", () => {
+      expect(isScoringEligible("staff")).toBe(true);
+    });
+
+    it("[异常] department_head（部长）无资格计分（不计分/不上榜/不参与排名）", () => {
+      expect(isScoringEligible("department_head")).toBe(false);
+    });
+
+    it("[异常] instructor（指导老师）无资格计分", () => {
+      expect(isScoringEligible("instructor")).toBe(false);
+    });
+
+    it("[异常] chair（主席）无资格计分", () => {
+      expect(isScoringEligible("chair")).toBe(false);
     });
   });
 
