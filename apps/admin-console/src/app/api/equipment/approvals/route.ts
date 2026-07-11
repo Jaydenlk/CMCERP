@@ -3,13 +3,25 @@
 // 由前端对 `GET /equipment/borrow-records?status=pending_approval` 结果聚合）。
 //
 // 【接线】fanout/equipment：docs/11 §2.1 明确标注"聚合视图，真实需前端自行拼
-// `GET borrow-records?status=pending_approval`，非契约端点"。本层在 route.ts
-// 内做三次真实调用后 join（不发明后端没有的持久化聚合端点，不编造数据）：
-// 1. `GET /equipment/borrow-records?status=pending_approval`（VisibilityScope
-//    `SELF|DH+|+EM`，真实服务层已按调用者角色做可见性收窄——R9：非 DH/器材
-//    管理员调用会被下推的 `getCallerContext`/`isDHOrEquipmentManager` 逻辑
-//    自然限制在"仅自己的记录"里，不会看到别人的待审批项，但页面本身只对
-//    DH/EM 开放入口，此处不重复造一层前端权限判断）。
+// `GET borrow-records?status=pending_approval`，非契约端点"。
+//
+// R9 边界核对（实测发现，返修记录）：真实 `listBorrowRecords()` 对非 DH/器材
+// 管理员调用者会把 `status=pending_approval` 查询自动收窄到"仅自己的记录"
+// （非报错，是静默过滤），单独调这一个端点不会 403——用干事身份实测
+// `?status=pending_approval` 返回 200 + 该干事自己的待审批记录，不是空
+// 数组也不是拒绝。但本页面（`borrow-records/page.tsx`，队列看板）产品语义上
+// 只对 DH/器材管理员开放入口，原 mock 版本在此显式 403。若不在本层加一道
+// 入口判断，干事直接命中这个 route 会看到"自己那一条"待审批记录被当成
+// "审批队列"展示，语义错误（虽不构成越权查看他人数据，但页面身份判断会
+// 失真）。修复：先调真实 `GET /auth/me`（`auth.service.ts` `me()`，真实
+// `computeRoleCodes()` 算出的角色码，非本层自行推断/伪造）确认调用者角色码
+// 含 `DH`/`IC`/`+EM`（与 `equipment.service.ts` `isDHOrEquipmentManager()`
+// 判据字面一致）才继续聚合，否则 403——用真实端点的真实计算结果做入口判断，
+// 不是重新发明一套权限逻辑，下游三个聚合调用本身的 R9 仍由各自真实服务层
+// 独立把关（双重保险，非单点依赖本层判断）。
+//
+// 聚合三次真实调用（不发明后端没有的持久化聚合端点，不编造数据）：
+// 1. `GET /equipment/borrow-records?status=pending_approval`。
 // 2. `GET /equipment?pageSize=100`（真实端点分页，MAX_PAGE_SIZE=100，见
 //    `equipment.service.ts`；诚实限制：设备总数超过 100 时本聚合会漏掉超出
 //    部分对应的 equipment 详情，已知缺口，非本次接线范围能解决，见 runbook）。
@@ -19,6 +31,15 @@
 // 返回形状一致，页面组件零改动。
 import { NextResponse } from "next/server";
 import { RealApiError, fetchRealApi, forwardRealApiResponseBody } from "../../../../lib/real-session";
+
+const MANAGER_ROLE_CODES = new Set(["DH", "IC", "+EM"]);
+
+async function callerIsDHOrEquipmentManager(): Promise<boolean> {
+  const meRes = await fetchRealApi("/auth/me");
+  if (!meRes.ok) return false;
+  const meBody = (await forwardRealApiResponseBody(meRes)) as { roles?: string[] };
+  return (meBody.roles ?? []).some((code) => MANAGER_ROLE_CODES.has(code));
+}
 
 interface RealBorrowRecord {
   id: string;
@@ -44,6 +65,13 @@ interface RealEquipmentCategory {
 
 export async function GET(): Promise<NextResponse> {
   try {
+    if (!(await callerIsDHOrEquipmentManager())) {
+      return NextResponse.json(
+        { error: { code: "FORBIDDEN", message: "只有部长或器材管理员可以查看借还审批队列" } },
+        { status: 403 },
+      );
+    }
+
     const [recordsRes, equipmentRes, categoriesRes] = await Promise.all([
       fetchRealApi("/equipment/borrow-records?status=pending_approval"),
       fetchRealApi("/equipment?pageSize=100"),
