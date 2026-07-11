@@ -683,13 +683,25 @@ describe("T42 privacy-sweep — ST 角色跑全部已实现 GET 端点越权扫�
       expect(overreachRes.body.error?.code).toBe("FORBIDDEN_VISIBILITY");
     });
 
-    it("GET /contribution/leaderboard — ST 视角不含 totalScore 原始分值字段（脱敏为排名）", async () => {
+    it("GET /contribution/leaderboard — ST 视角只见自己一行（含真实 totalScore），不含他人数据（G3 三档可见性，2026-07-11 用户拍板取代旧'仅排名脱敏'口径）", async () => {
+      // 旧断言"ST 视角不含 totalScore"对应的口径已被 C-1 卡（docs/17 §2 波C）
+      // 逐字执行的三档可见性规则取代：干事只返回自己一行 + 自己的真实分数
+      // （不脱敏），但绝不含他人（`world.otherStaff`）的行/id/分值——R9 判据
+      // 从"字段脱敏"改为"行集合裁剪"，本用例断言新判据。
       const res = await request(app.getHttpServer())
         .get("/contribution/leaderboard")
         .set("Authorization", bearer(selfToken))
         .expect(200);
-      const serialized = JSON.stringify(res.body);
-      expect(serialized).not.toContain("totalScore");
+
+      for (const row of res.body.data) {
+        expect(row.memberId).toBe(world.selfStaff.id);
+      }
+      assertNoLeakedOtherData(res.body);
+      // otherStaff 持有一条 weightedScore=42 的流水（本文件头部 seed）——若三档
+      // 过滤失效，会多出一行 memberId=otherStaff.id 的行（已被上面的行集合
+      // 断言覆盖）；额外用 totalScore=42 精确匹配防止"行集合断言写错但分值
+      // 仍泄露"的漏网场景（数值精确匹配而非子串匹配，避免 UUID 误命中）。
+      expect(res.body.data.some((row: { totalScore: number }) => row.totalScore === 42)).toBe(false);
     });
 
     it("GET /contribution/weight-config — ST 无 +SA 角色 → 403 FORBIDDEN_ROLE，不 500", async () => {
