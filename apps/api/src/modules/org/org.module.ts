@@ -25,6 +25,7 @@ import { MemberSkill } from "./entities/member-skill.entity";
 import { RoleAssignment } from "./entities/role-assignment.entity";
 import { Task } from "../task/entities/task.entity";
 import { TaskAssignment } from "../task/entities/task-assignment.entity";
+import { BorrowRecord } from "../equipment/entities/borrow-record.entity";
 import { PrivacyModule } from "../privacy/privacy.module";
 import { OrgController } from "./org.controller";
 import { OrgService } from "./org.service";
@@ -32,7 +33,11 @@ import { OrgService } from "./org.service";
 @Module({
   imports: [
     DiscoveryModule,
-    TypeOrmModule.forFeature([Member, MemberSkill, RoleAssignment, Task, TaskAssignment]),
+    // G17（docs/14 §4 缺口台账）：`computeDepartureClearance()` 回填真实
+    // `BorrowRecord` 查询，新用的 Repository 须 forFeature 登记（docs/15 §4
+    // 红线——T13/BOT-RISKGATE 两次栽在漏登记，单测用 fake repo 测不出，须真
+    // boot 验证 DI）。
+    TypeOrmModule.forFeature([Member, MemberSkill, RoleAssignment, Task, TaskAssignment, BorrowRecord]),
     PrivacyModule,
   ],
   controllers: [OrgController],

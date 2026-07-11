@@ -28,7 +28,9 @@ import { MemberSkill } from "./entities/member-skill.entity";
 import { RoleAssignment } from "./entities/role-assignment.entity";
 import { Task } from "../task/entities/task.entity";
 import { TaskAssignment } from "../task/entities/task-assignment.entity";
+import { BorrowRecord } from "../equipment/entities/borrow-record.entity";
 import {
+  FakeBorrowRecordRepo,
   FakeMemberRepo,
   FakeMemberSkillRepo,
   FakeOrgDb,
@@ -89,6 +91,7 @@ async function buildTestHarness(): Promise<TestHarness> {
       { provide: getRepositoryToken(MemberSkill), useValue: new FakeMemberSkillRepo(db) },
       { provide: getRepositoryToken(Task), useValue: new FakeTaskRepo(db) },
       { provide: getRepositoryToken(TaskAssignment), useValue: new FakeTaskAssignmentRepo(db) },
+      { provide: getRepositoryToken(BorrowRecord), useValue: new FakeBorrowRecordRepo(db) },
       { provide: getRepositoryToken(AuditLog), useValue: new FakeAuditLogRepo(privacyDb) },
       {
         provide: getRepositoryToken(DataRetentionConfig),
@@ -181,6 +184,28 @@ function makeTask(overrides: Partial<Task> = {}): Task {
     updatedAt: new Date(),
     ...overrides,
   } as Task;
+}
+
+/** G17（docs/14 §4 缺口台账）：`computeDepartureClearance()` 回填测试用构造器。 */
+function makeBorrowRecord(overrides: Partial<BorrowRecord> = {}): BorrowRecord {
+  return {
+    id: randomUUID(),
+    equipmentId: overrides.equipmentId ?? randomUUID(),
+    borrowerMemberId: overrides.borrowerMemberId ?? randomUUID(),
+    relatedTaskId: null,
+    requestedStartAt: new Date("2026-08-01T09:00:00.000Z"),
+    requestedEndAt: new Date("2026-08-01T11:00:00.000Z"),
+    approvedByMemberId: null,
+    conditionPhotoAttachment: null,
+    signatureAttachment: null,
+    status: "picked_up",
+    pickedUpAt: new Date(),
+    returnedAt: null,
+    overdueReminderSentAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as BorrowRecord;
 }
 
 describe("org 模块（《接口》§3.1 全部 9 端点）", () => {
@@ -389,6 +414,93 @@ describe("org 模块（《接口》§3.1 全部 9 端点）", () => {
 
       const stored = harness.db.members.find((m) => m.id === target.id);
       expect(stored?.status).toBe("active"); // 拒绝后状态不得被改动
+    });
+
+    it("[异常][G17] 存在未归还设备（BorrowRecord.status=picked_up）时尝试迁 departed 被真实拦截 → BUSINESS_RULE_REJECTED，返回体列出该设备 id", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const target = makeMember({ baseRole: "staff", status: "active" });
+      harness.db.members.push(deptHead, target);
+      const outstandingRecord = makeBorrowRecord({
+        borrowerMemberId: target.id,
+        status: "picked_up",
+      });
+      harness.db.borrowRecords.push(outstandingRecord);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/org/members/${target.id}/status`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ status: "departed" });
+
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe("BUSINESS_RULE_REJECTED");
+      expect(res.body.outstandingEquipmentIds).toContain(outstandingRecord.equipmentId);
+
+      const stored = harness.db.members.find((m) => m.id === target.id);
+      expect(stored?.status).toBe("active"); // 拒绝后状态不得被改动
+    });
+
+    it("[异常][G17] 未归还设备横跨全部非终态（pending_approval/approved/picked_up/overdue）均被真实列为未结清", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const target = makeMember({ baseRole: "staff", status: "active" });
+      harness.db.members.push(deptHead, target);
+      const pending = makeBorrowRecord({ borrowerMemberId: target.id, status: "pending_approval" });
+      const approved = makeBorrowRecord({ borrowerMemberId: target.id, status: "approved" });
+      const overdue = makeBorrowRecord({ borrowerMemberId: target.id, status: "overdue" });
+      harness.db.borrowRecords.push(pending, approved, overdue);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/org/members/${target.id}/status`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ status: "departed" });
+
+      expect(res.status).toBe(422);
+      expect(res.body.outstandingEquipmentIds).toEqual(
+        expect.arrayContaining([pending.equipmentId, approved.equipmentId, overdue.equipmentId]),
+      );
+      expect(res.body.outstandingEquipmentIds).toHaveLength(3);
+    });
+
+    it("[正常][G17] 设备记录均为终态（returned/rejected）时不阻塞离队，且离队成功", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const target = makeMember({ baseRole: "staff", status: "active" });
+      harness.db.members.push(deptHead, target);
+      harness.db.borrowRecords.push(
+        makeBorrowRecord({ borrowerMemberId: target.id, status: "returned" }),
+        makeBorrowRecord({ borrowerMemberId: target.id, status: "rejected" }),
+      );
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/org/members/${target.id}/status`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ status: "departed" })
+        .expect(200);
+
+      expect(res.body.member.status).toBe("departed");
+    });
+
+    it("[异常][G17] 其他成员的未归还设备不得计入本人 outstandingEquipmentIds（R9 边界）", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const target = makeMember({ baseRole: "staff", status: "active" });
+      const other = makeMember({ baseRole: "staff", status: "active" });
+      harness.db.members.push(deptHead, target, other);
+      const otherRecord = makeBorrowRecord({ borrowerMemberId: other.id, status: "picked_up" });
+      harness.db.borrowRecords.push(otherRecord);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/org/members/${target.id}/status`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ status: "departed" })
+        .expect(200);
+
+      expect(res.body.member.status).toBe("departed"); // target 自己无未归还设备，不受 other 记录影响
     });
   });
 

@@ -27,6 +27,7 @@ import { MemberSkill, SkillTag } from "./entities/member-skill.entity";
 import { RoleAssignment } from "./entities/role-assignment.entity";
 import { Task, TaskStatus } from "../task/entities/task.entity";
 import { TaskAssignment } from "../task/entities/task-assignment.entity";
+import { BorrowRecord, BorrowRecordStatus } from "../equipment/entities/borrow-record.entity";
 import { computeRoleCodes, RoleCode } from "../auth/role-code.util";
 import { unauthenticated, validationFailed, resourceConflict } from "../auth/http-error.util";
 import { PrivacyService } from "../privacy/privacy.service";
@@ -80,6 +81,19 @@ const BLOCKING_TASK_STATUSES: readonly TaskStatus[] = [
   "reworking",
 ];
 
+/**
+ * G17（docs/14 §4 缺口台账 MT-T18a）：`BorrowRecord.status` 的终态集合——
+ * trap-6 红线：本常量只描述 `BorrowRecord.status`（借还记录状态机，见
+ * `../equipment/borrow-record-state-machine.ts` `LEGAL_TRANSITIONS`
+ * 原文 `returned: []`/`rejected: []` 无出弧，是仅有的两个终态），与
+ * `Equipment.status`（`../equipment/equipment-status.util.ts` 另一条独立
+ * 状态机）无关，本文件不导入也不引用后者。"未归还/未结清"＝当前状态不属于
+ * 终态集合（`pending_approval`/`approved`/`picked_up`/`overdue` 均视为
+ * 未结清，`rejected` 视为该次申请已作废、不构成"占用中的设备"，故与
+ * `returned` 一并计入终态）。
+ */
+const BORROW_RECORD_TERMINAL_STATUSES: readonly BorrowRecordStatus[] = ["returned", "rejected"];
+
 export interface RoleAssignmentView {
   id: string;
   memberId: string;
@@ -115,6 +129,8 @@ export class OrgService {
     private readonly taskRepo: Repository<Task>,
     @InjectRepository(TaskAssignment)
     private readonly taskAssignmentRepo: Repository<TaskAssignment>,
+    @InjectRepository(BorrowRecord)
+    private readonly borrowRecordRepo: Repository<BorrowRecord>,
     private readonly privacyService: PrivacyService,
   ) {}
 
@@ -248,7 +264,8 @@ export class OrgService {
       throw notFound("没找到这条记录，可能已经被删掉了");
     }
 
-    const { clearance, outstandingTaskIds } = await this.computeDepartureClearance(targetId);
+    const { clearance, outstandingTaskIds, outstandingEquipmentIds } =
+      await this.computeDepartureClearance(targetId);
 
     try {
       assertMemberStatusTransition(target.status, dto.status, clearance);
@@ -261,9 +278,9 @@ export class OrgService {
           "这个人还有设备没还/任务没交接完，先处理完再离队",
           {
             outstandingTaskIds,
-            // T18（equipment/BorrowRecord 域）截至本任务尚未落地，见交付报告
-            // "关键决定"一节：该半边校验暂为恒 false 占位，待 T18 落地后补接。
-            outstandingEquipmentIds: [] as string[],
+            // G17（docs/14 §4 缺口台账 MT-T18a）回填：不再是恒空占位，见
+            // `computeDepartureClearance()` 头部注释。
+            outstandingEquipmentIds,
           },
         );
       }
@@ -483,15 +500,20 @@ export class OrgService {
    * 创建人仍处于活跃状态的 `Task`，以及作为受邀人/抢单人且确认接受
    * （`confirmStatus='confirmed'`）后关联 `Task` 仍处于活跃状态的记录。
    *
-   * "设备未结清"半边（`hasOutstandingEquipment`）恒为 `false`：`Equipment`/
-   * `BorrowRecord`（T18 范围）截至本任务实现时尚未落地于本仓库，无真实表可
-   * 查询；不伪造数据判断，按《方法论》"文档置信度原则"显式留空，待 T18
-   * 落地后由该任务（或后续集成任务）在此处补接真实查询，已在交付报告
-   * "关键决定"一节登记供人工复核。
+   * "设备未结清"半边（G17，docs/14 §4 缺口台账 MT-T18a 回填）：查该成员作为
+   * `borrowerMemberId` 的全部 `BorrowRecord`，`status` 不属于终态集合
+   * （`BORROW_RECORD_TERMINAL_STATUSES`，见该常量头部注释 trap-6 说明）即视为
+   * "未归还/未结清"。此前（T05 实现时）本半边恒为 `false` 占位——当时
+   * `Equipment`/`BorrowRecord`（T18 范围）尚未落地于本仓库；T18 已落地，本次
+   * 回填为真实查询，不再是占位。
    */
   private async computeDepartureClearance(
     memberId: string,
-  ): Promise<{ clearance: MemberDepartureClearance; outstandingTaskIds: string[] }> {
+  ): Promise<{
+    clearance: MemberDepartureClearance;
+    outstandingTaskIds: string[];
+    outstandingEquipmentIds: string[];
+  }> {
     const createdTasks = await this.taskRepo.find({ where: { createdByMemberId: memberId } });
     const outstandingIds = new Set(
       createdTasks
@@ -517,12 +539,21 @@ export class OrgService {
     }
 
     const outstandingTaskIds = [...outstandingIds];
+
+    const borrowRecords = await this.borrowRecordRepo.find({
+      where: { borrowerMemberId: memberId },
+    });
+    const outstandingEquipmentIds = borrowRecords
+      .filter((record) => !BORROW_RECORD_TERMINAL_STATUSES.includes(record.status))
+      .map((record) => record.equipmentId);
+
     return {
       clearance: {
-        hasOutstandingEquipment: false,
+        hasOutstandingEquipment: outstandingEquipmentIds.length > 0,
         hasOutstandingTasks: outstandingTaskIds.length > 0,
       },
       outstandingTaskIds,
+      outstandingEquipmentIds,
     };
   }
 }
