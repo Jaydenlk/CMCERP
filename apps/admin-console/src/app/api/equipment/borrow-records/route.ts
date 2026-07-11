@@ -1,59 +1,53 @@
-// `GET /equipment/borrow-records` + `POST /equipment/borrow-records` mock ——
-// 《接口》§3.5 行5/10。GET：`SELF`（自己）|`DH+`|`+EM`（全部，仅限设备模块内，
-// 骨架阶段暂不含叠加角色数据，本 mock 简化为 `department_head` 视为可查全部，
-// 与 `mock-role.ts` 现有"骨架阶段暂不含叠加角色"注释一致，见 TASKLOG 偏离记录）。
+// `GET /equipment/borrow-records` + `POST /equipment/borrow-records` ——
+// 《接口》§3.5 行10/行6。
+//
+// 【接线】fanout/equipment：薄代理转发真实 apps/api。
+// - GET：真实端点已按 caller 角色做 `SELF`/`DH+`/`+EM` 可见性收窄
+//   （`equipment.service.ts` `listBorrowRecords()`），响应已是
+//   `{ data: BorrowRecord[] }` 形状，原样透传，权限判断完全交给真实
+//   VisibilityGuard + 服务层（R9：不在这层重复/伪造权限判断）。
+// - POST：真实端点返回 `{ borrowRecord: BorrowRecord }`（`equipment.service.ts`
+//   `createBorrowRecord()`），字段名与既有页面消费的 `{ data: MockBorrowRecord }`
+//   包络不一致——本层做最小 key 改写（`borrowRecord` → `data`），不改真实
+//   apps/api（不擅动后端契约）。
 import { NextRequest, NextResponse } from "next/server";
-import { readMockSession } from "../../../../lib/mock-session";
-import { MockEquipmentError, createBorrowRecord, listBorrowRecords } from "../../../../lib/mock-equipment-service";
-import type { BorrowRecordStatus } from "../../../../lib/mock-equipment-types";
+import { RealApiError, fetchRealApi, forwardRealApiResponseBody } from "../../../../lib/real-session";
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
-  const session = await readMockSession();
-  if (!session) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHENTICATED", message: "登录状态过期了，重新登录一下" } },
-      { status: 401 },
-    );
-  }
-
-  const { searchParams } = new URL(request.url);
-  const status = searchParams.get("status") as BorrowRecordStatus | null;
-  const equipmentId = searchParams.get("equipmentId");
-  const queriedBorrowerId = searchParams.get("borrowerId");
-
-  // 权限判据（《接口》§3.5 行10）：`department_head` 可查全部借还记录（mock 简化
-  // 承担 `DH+`/`+EM`），其余角色只能查自己的（`SELF`）——干事查他人借还记录 → 403。
-  const isPrivileged = session.baseRole === "department_head" || session.baseRole === "chair";
-  let borrowerId = queriedBorrowerId ?? undefined;
-  if (!isPrivileged) {
-    if (queriedBorrowerId && queriedBorrowerId !== session.memberId) {
+  const { search } = new URL(request.url);
+  try {
+    const response = await fetchRealApi(`/equipment/borrow-records${search}`);
+    const body = await forwardRealApiResponseBody(response);
+    return NextResponse.json(body, { status: response.status });
+  } catch (err) {
+    if (err instanceof RealApiError) {
       return NextResponse.json(
-        { error: { code: "FORBIDDEN", message: "只能查看自己的借还记录" } },
-        { status: 403 },
+        { error: { code: err.code, message: err.message } },
+        { status: err.status },
       );
     }
-    borrowerId = session.memberId;
+    throw err;
   }
-
-  const data = listBorrowRecords({ borrowerId, status: status ?? undefined, equipmentId: equipmentId ?? undefined });
-  return NextResponse.json({ data });
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const session = await readMockSession();
-  if (!session) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHENTICATED", message: "登录状态过期了，重新登录一下" } },
-      { status: 401 },
-    );
-  }
-  const body = await request.json().catch(() => ({}));
+  const payload = await request.json().catch(() => ({}));
   try {
-    const record = createBorrowRecord(body, session.memberId);
-    return NextResponse.json({ data: record }, { status: 201 });
+    const response = await fetchRealApi("/equipment/borrow-records", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const body = (await forwardRealApiResponseBody(response)) as { borrowRecord?: unknown };
+    if (!response.ok) {
+      return NextResponse.json(body, { status: response.status });
+    }
+    return NextResponse.json({ data: body.borrowRecord }, { status: response.status });
   } catch (err) {
-    if (err instanceof MockEquipmentError) {
-      return NextResponse.json(err.toBody(), { status: err.status });
+    if (err instanceof RealApiError) {
+      return NextResponse.json(
+        { error: { code: err.code, message: err.message } },
+        { status: err.status },
+      );
     }
     throw err;
   }
