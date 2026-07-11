@@ -11,7 +11,14 @@ async function bootstrap(): Promise<void> {
   // 假登录误发布到公测/生产环境；AUTH_MODE 拼写错误亦在此兜底抛错。
   assertAuthMode();
 
-  const app = await NestFactory.create(AppModule);
+  // `rawBody: true`（Resend webhook 签名校验修复新增）：Express body parser
+  // 默认只把请求体解析成 JS 对象、丢弃原始字节；`POST /webhooks/resend/events`
+  // 的 Svix HMAC 校验必须对**原始请求体字节**做 HMAC，而非重新
+  // `JSON.stringify()` 解析后对象（键序/空格/转义差异会导致签名不匹配）。
+  // 该选项底层走 Express body-parser 的 `verify` 回调把原始 Buffer 挂到
+  // `req.rawBody`，不改变任何路由既有的"解析后 body"行为——全仓其余 100+
+  // 路由的 `@Body()` 用法不受影响（NestJS 官方支持的标准做法，非本仓臆造）。
+  const app = await NestFactory.create(AppModule, { rawBody: true });
 
   // CORS（docs/11 §5 mobile-portal 推荐策略"页面组件直调真实 apps/api"的前提
   // 条件——浏览器跨源请求不经反向代理/服务端转发时必须后端显式放行，此前
