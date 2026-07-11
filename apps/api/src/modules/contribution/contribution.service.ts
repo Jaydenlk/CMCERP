@@ -97,23 +97,39 @@ export class ContributionService {
   //   ①干事无 KPI 的部长/指导老师/主席（DH+ 及以上）不计分、不上榜、不参与
   //     排名——`isScoringEligible()`（唯一判据入口，同 `scoring.ts` 头部
   //     "跳过 DH+"一节）把行集合过滤到仅 `staff`（ST）成员，此为查询层强制
-  //     过滤，DH+ 及以上成员即使有历史流水也绝不出现在行集合里。
+  //     过滤，DH+ 及以上成员即使有历史流水也绝不出现在行集合里。系统管理员
+  //     （`+SA` 叠加角色，见《总纲》断点区 2026-07-12 拍板"SA 按部长+同等或
+  //     全见处理"）与部长同档处理——同样不计分/不上榜/不参与排名，即使其
+  //     `baseRole='staff'`：`eligibleMembers` 额外排除当前持有生效
+  //     `system_admin` 角色任命的成员（`isScoringEligible(m.baseRole)` 本身
+  //     不变，纯函数仍只按 `baseRole` 判断，SA 排除是本方法这一层叠加的
+  //     独立过滤，不污染 `scoring.ts` 的判据签名）。
   //   ②干事（ST）只返回自己一行——在全体 ST 排行中的真实名次 + 自己的真实
   //     分数（不脱敏；旧实现"仅排名不含分值"的脱敏口径已被本次用户拍板取代，
   //     REST 层 `contribution.spec.ts` 对应旧断言需同步更新，见交付报告）。
-  //   ③部长（DH）及以上/`+SA` 返回全部干事行 + 真实分数。
+  //   ③部长（DH）及以上/`+SA` 返回全部干事行 + 真实分数——`isDHPlus()` 同时
+  //     检查 `roleCodes` 内的 `"+SA"`（见该方法定义处说明）。
   async getLeaderboard(callerId: string, query: LeaderboardQueryDto) {
     const caller = await this.getCallerContext(callerId);
 
     const memberWhere: Record<string, unknown> = {};
     if (query.department) memberWhere.department = query.department;
     const members = await this.memberRepo.find({ where: memberWhere });
-    // 唯一判据入口：`isScoringEligible()` 是行集合是否含某成员的**唯一**过滤
-    // 点（不额外叠加 DB 层 `baseRole` 查询条件），确保"部长无 KPI 不上榜"
-    // 这条业务判据只有一处实现，不会出现查询条件和判据函数各说各话、
-    // 未来改一处忘改另一处的分裂风险（同 `isDeclineEventNegative()` 设计
-    // 原则）。
-    const eligibleMembers = members.filter((m) => isScoringEligible(m.baseRole));
+    // 唯一判据入口：`isScoringEligible()` 是行集合是否含某成员的**唯一**
+    // baseRole 侧过滤点（不额外叠加 DB 层 `baseRole` 查询条件），确保"部长
+    // 无 KPI 不上榜"这条业务判据只有一处实现，不会出现查询条件和判据函数
+    // 各说各话、未来改一处忘改另一处的分裂风险（同 `isDeclineEventNegative()`
+    // 设计原则）。SA 排除是叠加角色侧的独立判据（见上方注释），与
+    // `isScoringEligible()` 各自负责一个维度，用 `&&` 合并。
+    const activeSystemAdminAssignments = await this.roleAssignmentRepo.find({
+      where: { roleType: "system_admin", endedAt: IsNull() },
+    });
+    const systemAdminMemberIds = new Set(
+      activeSystemAdminAssignments.map((a) => a.memberId),
+    );
+    const eligibleMembers = members.filter(
+      (m) => isScoringEligible(m.baseRole) && !systemAdminMemberIds.has(m.id),
+    );
     const memberById = new Map(eligibleMembers.map((m) => [m.id, m]));
 
     const allEntries = await this.ledgerRepo.find();
@@ -310,7 +326,13 @@ export class ContributionService {
     return { member, roleCodes };
   }
 
+  // 《总纲》断点区 2026-07-12 拍板原文："SA 按部长+同等或全见处理"——`+SA`
+  // 是叠加角色码（源于 `RoleAssignment.roleType='system_admin'`，与
+  // `baseRole` 无关，见 `role-code.util.ts` `computeRoleCodes()`），系统
+  // 管理员即使 `baseRole='staff'`（如 `roleCodes=["ST","+SA"]`）也必须与
+  // DH+ 同档：可见全部干事真实分数，而非落入 ST-only-self 档。本判据是
+  // `getLeaderboard()`/`getMemberBadges()` 两处调用的唯一可见性分流入口。
   private isDHPlus(roleCodes: RoleCode[]): boolean {
-    return roleCodes.includes("DH") || roleCodes.includes("IC");
+    return roleCodes.includes("DH") || roleCodes.includes("IC") || roleCodes.includes("+SA");
   }
 }

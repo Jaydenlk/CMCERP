@@ -255,11 +255,12 @@ describe("contribution 模块（《接口》§3.6 全部 7 端点）", () => {
       expect(res.body.data[1].totalScore).toBe(10);
     });
 
-    it("[正常] +SA（非 DH+ 基础角色但叠加系统管理员）查询排行榜可见全部干事真实分数", async () => {
+    it("[正常] +SA（非 DH+ 基础角色但叠加系统管理员）查询排行榜可见全部干事真实分数——SA 按部长同档处理（《总纲》断点区 2026-07-12 拍板：SA 按部长+同等或全见），不计分不上榜不参与排名，但可见其余全部干事真实分数", async () => {
       harness = await buildTestHarness();
       const admin = makeMember({ baseRole: "staff" });
       const staffA = makeMember({ baseRole: "staff", name: "张三" });
-      harness.db.members.push(admin, staffA);
+      const staffB = makeMember({ baseRole: "staff", name: "李四" });
+      harness.db.members.push(admin, staffA, staffB);
       harness.db.roleAssignments.push({
         id: randomUUID(),
         memberId: admin.id,
@@ -271,20 +272,36 @@ describe("contribution 模块（《接口》§3.6 全部 7 端点）", () => {
         createdAt: new Date(),
         updatedAt: new Date(),
       } as RoleAssignment);
-      harness.db.ledgerEntries.push(makeLedgerEntry({ memberId: staffA.id, weightedScore: 20 }));
+      harness.db.ledgerEntries.push(
+        makeLedgerEntry({ memberId: staffA.id, weightedScore: 20 }),
+        makeLedgerEntry({ memberId: staffB.id, weightedScore: 10 }),
+        // 数据异常场景防御性验证（同 G3①部长自身不上榜用例的取舍）：即使
+        // SA 自己名下存在流水记录，查询层也必须把 SA 从行集合里剔除。
+        makeLedgerEntry({ memberId: admin.id, weightedScore: 999 }),
+      );
 
       const token = await issueToken(harness.jwtService, admin.id);
       const res = await request(harness.app.getHttpServer())
         .get("/contribution/leaderboard")
         .set("Authorization", `Bearer ${token}`);
 
-      // +SA 不在 isDHPlus() 判据集合内（DH|IC），admin 自身 baseRole=staff
-      // 属 ST 分档——本用例断言的是"ST 分档只见自己"这一现状（+SA 是否应
-      // 额外获得 DH+ 级可见性，卡文本未提及，不在本卡范围内臆造），故此处
-      // 断言行为与下方"干事只见自己"一致，防止未来误改产生假设外行为。
+      // +SA 现已被 isDHPlus() 判据集合覆盖（DH|IC|+SA，见
+      // contribution.service.ts isDHPlus() 定义），SA 与 DH+ 同档：可见
+      // 全部干事真实分数，且 SA 自己（即使有历史流水）不计分/不上榜/不
+      // 参与排名，故行集合只含 staffA/staffB 两个真实 ST 成员，不含 admin
+      // 自己。
       expect(res.status).toBe(200);
-      expect(res.body.data).toHaveLength(1);
-      expect(res.body.data[0].memberId).toBe(admin.id);
+      expect(res.body.data).toHaveLength(2);
+      const ids = res.body.data.map((row: { memberId: string }) => row.memberId);
+      expect(ids).not.toContain(admin.id);
+      expect(ids).toContain(staffA.id);
+      expect(ids).toContain(staffB.id);
+      expect(res.body.data[0].memberId).toBe(staffA.id);
+      expect(res.body.data[0].memberName).toBe("张三");
+      expect(res.body.data[0].totalScore).toBe(20);
+      expect(res.body.data[1].memberId).toBe(staffB.id);
+      expect(res.body.data[1].memberName).toBe("李四");
+      expect(res.body.data[1].totalScore).toBe(10);
     });
 
     it("[正常] 干事只见自己一行——真实分数 + 在全 ST 排行中的真实名次", async () => {
