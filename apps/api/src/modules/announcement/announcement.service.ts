@@ -23,7 +23,7 @@ import { Member, MemberBaseRole, MemberDepartment } from "../org/entities/member
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { computeRoleCodes, RoleCode } from "../auth/role-code.util";
 import { unauthenticated } from "../auth/http-error.util";
-import { Announcement, AnnouncementStatus } from "./entities/announcement.entity";
+import { Announcement } from "./entities/announcement.entity";
 import {
   AnnouncementRevision,
   AnnouncementAudienceKind,

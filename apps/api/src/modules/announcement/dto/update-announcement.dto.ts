@@ -14,7 +14,7 @@ import {
   MaxLength,
   Min,
 } from "class-validator";
-import { AnnouncementAudienceKind } from "../entities/announcement-revision.entity";
+import type { AnnouncementAudienceKind } from "../entities/announcement-revision.entity";
 import { ANNOUNCEMENT_TITLE_MAX_LENGTH, ANNOUNCEMENT_BODY_MAX_LENGTH } from "../announcement-content.util";
 
 const AUDIENCE_KINDS: AnnouncementAudienceKind[] = [
