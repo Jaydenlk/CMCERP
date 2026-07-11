@@ -399,6 +399,34 @@ describe("dashboard 模块（《接口》§3.8 全部 4 端点，只读聚合）
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe("FORBIDDEN_VISIBILITY");
     });
+
+    it("[异常][G12] 非 UUID 的 :id → 400 VALIDATION_FAILED，不再触发 Postgres 22P02 500", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/dashboard/project/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[异常][G12] 合法格式 UUID 但记录不存在 → 仍是 404 NOT_FOUND（非 400）", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .get(`/dashboard/project/${randomUUID()}`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe("NOT_FOUND");
+    });
   });
 
   // =====================================================================
