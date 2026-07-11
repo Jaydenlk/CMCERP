@@ -484,6 +484,47 @@ describe("contribution 模块（《接口》§3.6 全部 7 端点）", () => {
       // 断言，仅验证 REST 层"写入新记录"这一存储行为（已见上一条用例）。
       expect(true).toBe(true);
     });
+
+    it("[G2] seed 落库后四维度权重齐全——getEffectiveWeightSnapshot() 不再抛错（上线即炸场景已修复）", async () => {
+      harness = await buildTestHarness();
+      // 模拟迁移 seed 落库后的运行时状态：四维度权重齐全（对应
+      // `1783230000000-seed-contribution-weights.ts` up() 的产出，真实迁移
+      // 落库验证见 `verify-migration.mjs --reverts 1` 输出 + 交付报告"迁移
+      // 真验"一节，本用例验证的是"权重齐全时 service 侧不抛错"这一行为，
+      // 不重复迁移 SQL 本身的真库验证）。
+      harness.db.weightConfigs.push(
+        makeWeightConfig({ dimension: "difficulty", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+        makeWeightConfig({ dimension: "quality", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+        makeWeightConfig({ dimension: "timeliness", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+        makeWeightConfig({ dimension: "role", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+      );
+
+      const service = harness.app.get(ContributionService);
+      await expect(service.getEffectiveWeightSnapshot(new Date("2026-07-11T00:00:00.000Z"))).resolves.toEqual({
+        difficulty: 1,
+        quality: 1,
+        timeliness: 1,
+        role: 1,
+      });
+    });
+
+    it("[对照，无 seed] 缺维度权重配置时 getEffectiveWeightSnapshot() 仍应显式抛错（防止本任务把该判据误改成静默兜底）", async () => {
+      harness = await buildTestHarness();
+      // 有意只放 3 个维度，缺 `role`——验证"缺维度报错"这一既有红线本身未被
+      // 本卡的 seed 修复破坏（seed 只是解决"缺 seed 数据"，不改变"配置不全
+      // 就该报错"这条既有判据，`pickEffectiveWeightSnapshot()` 本体行为不变，
+      // 见 `contribution-scoring.spec.ts` 同名判据）。
+      harness.db.weightConfigs.push(
+        makeWeightConfig({ dimension: "difficulty", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+        makeWeightConfig({ dimension: "quality", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+        makeWeightConfig({ dimension: "timeliness", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+      );
+
+      const service = harness.app.get(ContributionService);
+      await expect(
+        service.getEffectiveWeightSnapshot(new Date("2026-07-11T00:00:00.000Z")),
+      ).rejects.toThrow();
+    });
   });
 
   // =====================================================================
