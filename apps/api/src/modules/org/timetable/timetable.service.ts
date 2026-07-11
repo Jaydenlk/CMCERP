@@ -19,6 +19,7 @@
 //    `false` 的安全默认桩，见该工具函数文件头注释）。
 import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
+import { isUUID } from "class-validator";
 import { FindOptionsWhere, IsNull, Repository } from "typeorm";
 import { Member } from "../entities/member.entity";
 import { RoleAssignment } from "../entities/role-assignment.entity";
@@ -121,10 +122,21 @@ export class TimetableService {
     if (dto.submitChannel === "bot_ocr" && !dto.rawImageAttachment?.length) {
       throw validationFailed("发张课表截图给 Bot 才能识别");
     }
-    // C-4（docs/17 §2 波C）"四附件接线"：`rawImageAttachment` 数组元素如今是
-    // `POST /files` 返回的 fileId（本地上传引用），逐个校验存在性。
+    // C-4（docs/17 §2 波C）"四附件接线"：`rawImageAttachment` 数组元素可以是
+    // `POST /files` 返回的 fileId（本地上传引用）。仅对"看起来像 fileId"的
+    // UUID 形态值做存在性校验——本字段还有一条并存的既有入口（T30
+    // `submit_timetable_ocr` Bot 工具，见
+    // `../../bot/orchestrator/actions/submit-timetable-ocr.action.ts`），其
+    // `rawImageAttachment` 是飞书 IM 附件引用字符串（如
+    // `"attachment://xxx"`），并非本地上传 fileId，本卡范围不含"打通 Bot
+    // 收图路径接入 C-4 本地存储"（未在《任务卡》范围内），故非 UUID 形态的
+    // 历史/IM 附件引用值原样放行，不因新校验破坏既有能力（同
+    // `../../dashboard/dashboard.service.ts` `isUUID()` 先判形态再决定处理
+    // 方式的既有写法）。
     for (const fileId of dto.rawImageAttachment ?? []) {
-      await this.filesService.assertFileExists(fileId);
+      if (isUUID(fileId)) {
+        await this.filesService.assertFileExists(fileId);
+      }
     }
     for (const slot of dto.slots ?? []) {
       if (slot.endHour <= slot.startHour) {

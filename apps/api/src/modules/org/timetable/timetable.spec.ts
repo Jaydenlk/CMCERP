@@ -260,6 +260,29 @@ describe("org/timetable 模块（《接口》§3.1.1 全部 4 端点）", () => 
       expect(res.body.error.code).toBe("NOT_FOUND");
     });
 
+    it("[回归防护] 非 UUID 形态的 rawImageAttachment（如 Bot IM 附件引用 attachment://xxx）不触发 fileId 存在性校验，原样放行", async () => {
+      // 与 `submit_timetable_ocr` Bot 工具（T30，见
+      // `../../bot/orchestrator/actions/submit-timetable-ocr.action.ts`）共用
+      // 同一 `createSubmission()`；该工具的 `rawImageAttachment` 是飞书 IM
+      // 附件引用字符串，非本地上传 fileId，C-4 新增的存在性校验不得破坏这条
+      // 既有能力（见 `timetable.service.ts` `createSubmission()` 头部注释）。
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          memberId: self.id,
+          submitChannel: "bot_ocr",
+          rawImageAttachment: ["attachment://fake-1"],
+        });
+
+      expect(res.status).toBe(201);
+    });
+
     it("[正常] 部长（DH+）为任意成员代填课表成功", async () => {
       harness = await buildTestHarness();
       const deptHead = makeMember({ baseRole: "department_head" });

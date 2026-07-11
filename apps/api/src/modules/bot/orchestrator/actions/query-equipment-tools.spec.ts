@@ -49,6 +49,12 @@ import { QuietHoursService } from "../../../notification/quiet-hours/quiet-hours
 import { DailyDigestBufferService } from "../../../notification/quiet-hours/daily-digest-buffer.service";
 import { IM_CHANNEL_REGISTRY } from "../../../notification/channels/im-channel.registry";
 import { makeFakeRepo } from "../../../task/test-support/fake-task-db";
+// C-4（docs/17 §2 波C）补充：`TimetableService`/`EquipmentService` 现均注入
+// 真实 `FilesService`（fileId 存在性校验），需装配其完整依赖面（`UploadedFile`
+// 仓储；`BorrowRecord`/`TimetableSubmission` 本 harness 已有 fake repo 可
+// 直接复用）。
+import { FilesService } from "../../../files/files.service";
+import { UploadedFile } from "../../../files/entities/uploaded-file.entity";
 
 import { LlmService } from "../../../llm/llm.service";
 import { MockProvider } from "../../../llm/providers/mock.provider";
@@ -198,6 +204,7 @@ async function buildHarness(): Promise<Harness> {
   const notificationRules: NotificationRule[] = [];
   const notificationRecords: NotificationRecord[] = [];
   const escalationRecords: EscalationRecord[] = [];
+  const uploadedFiles: UploadedFile[] = [];
 
   const moduleRef = await Test.createTestingModule({
     providers: [
@@ -210,6 +217,8 @@ async function buildHarness(): Promise<Harness> {
       RulesEngineService,
       QuietHoursService,
       DailyDigestBufferService,
+      // C-4 补充：真实 `FilesService`（不 mock）。
+      FilesService,
       { provide: IM_CHANNEL_REGISTRY, useValue: { feishu: undefined } },
       { provide: getRepositoryToken(Member), useValue: makeFakeRepo(members) },
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(roleAssignments) },
@@ -244,6 +253,8 @@ async function buildHarness(): Promise<Harness> {
         provide: getRepositoryToken(EscalationRecord),
         useValue: makeFakeRepo(escalationRecords),
       },
+      // C-4 补充：`FilesService` 完整依赖面。
+      { provide: getRepositoryToken(UploadedFile), useValue: makeFakeRepo(uploadedFiles) },
     ],
   }).compile();
 

@@ -60,6 +60,13 @@ import { MockProvider } from "../../../llm/providers/mock.provider";
 import { ReplayProvider } from "../../../llm/providers/replay.provider";
 import { GlmProvider } from "../../../llm/providers/glm.provider";
 import { TIMETABLE_HANDOFF_TOOLS_MOCK_RULES } from "./timetable-handoff-tools.mock-rules";
+// C-4（docs/17 §2 波C）补充：`TimetableService` 现注入真实 `FilesService`
+// （`rawImageAttachment` fileId 存在性校验），需装配其完整依赖面
+// （`UploadedFile`/`BorrowRecord`，见 `../../../task/test-support/fake-task-db.ts`
+// C-4 补充字段）。
+import { FilesService } from "../../../files/files.service";
+import { UploadedFile } from "../../../files/entities/uploaded-file.entity";
+import { BorrowRecord } from "../../../equipment/entities/borrow-record.entity";
 
 import { TimetableService } from "../../../org/timetable/timetable.service";
 import { HandoffService } from "../../../handoff/handoff.service";
@@ -251,6 +258,8 @@ async function buildHarness(ocrParser: TimetableOcrParser): Promise<Harness> {
       MockProvider,
       ReplayProvider,
       GlmProvider,
+      // C-4 补充：真实 `FilesService`（不 mock）。
+      FilesService,
       { provide: IM_CHANNEL_REGISTRY, useValue: { feishu: undefined } },
       { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
@@ -304,6 +313,9 @@ async function buildHarness(ocrParser: TimetableOcrParser): Promise<Harness> {
       { provide: getRepositoryToken(ConversationSession), useValue: makeFakeBotRepo(sessions) },
       { provide: getRepositoryToken(ConversationMessage), useValue: makeFakeBotRepo(messages) },
       { provide: getRepositoryToken(BotActionLog), useValue: makeFakeBotRepo(actionLogs) },
+      // C-4 补充：`FilesService` 完整依赖面。
+      { provide: getRepositoryToken(BorrowRecord), useValue: makeFakeRepo(db.borrowRecords) },
+      { provide: getRepositoryToken(UploadedFile), useValue: makeFakeRepo(db.uploadedFiles) },
     ],
   }).compile();
 
