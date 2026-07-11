@@ -89,6 +89,16 @@ export class ContributionController {
     return this.contributionService.listBadges();
   }
 
+  // G7 新增：`GET /badges/members`（徽章获得者聚合，badge→获得成员列表）。
+  // 本任务范围内最小设计，《接口设计》§3.6 原表未登记（交付报告披露）；
+  // 可见性 P-6 未拍板，保守默认 ST 只见自己/DH+ 见全部，过滤在 service
+  // 查询层（R9），本处 `@VisibilityScope` 只做粗粒度"已登录成员可调用"判断。
+  @Get("badges/members")
+  @VisibilityScope("SELF|DH+|ST")
+  getMemberBadges(@Req() req: AuthenticatedRequest) {
+    return this.contributionService.getMemberBadges(req.user.memberId);
+  }
+
   // 《接口》§3.6 行6：`POST /badges`，权限 `DH+`。
   @Post("badges")
   @VisibilityScope("DH+")
