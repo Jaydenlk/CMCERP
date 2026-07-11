@@ -528,7 +528,7 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
   // [3.2-5] POST /tasks/:id/dispatch
   // =====================================================================
   describe("POST /tasks/:id/dispatch", () => {
-    it("[正常] 三种派发方式（direct_assign/square_claim/assign_confirm）均成功流转到 dispatched_pending_accept", async () => {
+    it("[正常] 三种派发方式：direct_assign 直达 accepted_in_progress（G4 修复，PRD §4.2.4“负责人点名派发无需对方确认”），square_claim/assign_confirm 仍停在 dispatched_pending_accept 等待接受", async () => {
       harness = await buildTestHarness();
       const deptHead = makeMember({ baseRole: "department_head" });
       const targetA = makeMember({ baseRole: "staff" });
@@ -544,14 +544,20 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
 
       const token = await issueToken(harness.jwtService, deptHead.id);
 
+      // G4：direct_assign 派发即自动进入 accepted_in_progress（无需二次
+      // respondAssignment()），assignment 落地即 confirmed。
       const directRes = await request(harness.app.getHttpServer())
         .post(`/tasks/${taskDirect.id}/dispatch`)
         .set("Authorization", `Bearer ${token}`)
         .send({ method: "direct_assign", inviteeMemberId: targetA.id })
         .expect(201);
-      expect(directRes.body.task.status).toBe("dispatched_pending_accept");
+      expect(directRes.body.task.status).toBe("accepted_in_progress");
       expect(directRes.body.assignment.confirmStatus).toBe("confirmed");
 
+      // 硬约束：square_claim/assign_confirm 两类"邀请"路径的接受逻辑一字不改
+      // ——派发后仍停在 dispatched_pending_accept，等待 respondAssignment()/
+      // claimSquareAssignment() 才能推进（下方两条断言即"邀请路径回归不变
+      // 证明"的一部分，交付报告逐条列出）。
       const squareRes = await request(harness.app.getHttpServer())
         .post(`/tasks/${taskSquare.id}/dispatch`)
         .set("Authorization", `Bearer ${token}`)
@@ -568,6 +574,46 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       expect(confirmRes.body.task.status).toBe("dispatched_pending_accept");
       expect(confirmRes.body.assignment.confirmStatus).toBe("awaiting_confirmation");
       expect(confirmRes.body.assignment.confirmDeadline).not.toBeNull();
+    });
+
+    // -----------------------------------------------------------------
+    // G4 核心 blocker 回归（《任务卡》C-2 验收①）：direct_assign 派发后
+    // 可直达 submit-for-review 全链路——修复前 direct_assign 会永久卡在
+    // dispatched_pending_accept，被指派人无法调用 submit-for-review
+    // （持有人判定 getConfirmedHolderIds() 虽然认可其 confirmed 状态，
+    // submitForReview() 本身对 task.status 无守卫，但产品语义上"接受中"
+    // 阶段不应允许提交交付物；真正的验证点是 Task.status 本身能否推进），
+    // 本用例覆盖 dispatch(direct_assign) -> submit-for-review 完整两步。
+    // -----------------------------------------------------------------
+    it("[正常，G4 回归] direct_assign 派发后任务直接进入 accepted_in_progress，被指派人可立即 submit-for-review 全链路走通", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const target = makeMember({ baseRole: "staff" });
+      harness.db.members.push(deptHead, target);
+      const taskType = makeTaskType();
+      harness.db.taskTypes.push(taskType);
+      const task = makeTask({ createdByMemberId: deptHead.id });
+      harness.db.tasks.push(task);
+
+      const dhToken = await issueToken(harness.jwtService, deptHead.id);
+      const dispatchRes = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/dispatch`)
+        .set("Authorization", `Bearer ${dhToken}`)
+        .send({ method: "direct_assign", inviteeMemberId: target.id })
+        .expect(201);
+      expect(dispatchRes.body.task.status).toBe("accepted_in_progress");
+
+      const targetToken = await issueToken(harness.jwtService, target.id);
+      const submitRes = await request(harness.app.getHttpServer())
+        .post(`/tasks/${task.id}/submit-for-review`)
+        .set("Authorization", `Bearer ${targetToken}`)
+        .send({ deliverableUrl: "https://pan.example.com/f/direct-assign-e2e" })
+        .expect(201);
+
+      expect(submitRes.body.task.status).toBe("pending_review");
+      expect(submitRes.body.task.cloudDriveLink).toBe(
+        "https://pan.example.com/f/direct-assign-e2e",
+      );
     });
 
     it("[异常] 目标成员当前时段与已确认课表冲突 → RESOURCE_CONFLICT", async () => {
@@ -1631,7 +1677,7 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
   // [3.2-12] GET /tasks/:id/state-logs
   // =====================================================================
   describe("GET /tasks/:id/state-logs", () => {
-    it("[正常] 返回完整状态迁移历史（创建 + 派发共 2 条，按时间正序）", async () => {
+    it("[正常] 返回完整状态迁移历史（创建 + 派发 + direct_assign 自动确认共 3 条，按时间正序，G4 修复后如实反映两跳迁移）", async () => {
       harness = await buildTestHarness();
       const deptHead = makeMember({ baseRole: "department_head" });
       const target = makeMember({ baseRole: "staff" });
@@ -1658,11 +1704,13 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
         .set("Authorization", `Bearer ${token}`)
         .expect(200);
 
-      expect(res.body.data).toHaveLength(2);
+      expect(res.body.data).toHaveLength(3);
       expect(res.body.data[0].fromStatus).toBeNull();
       expect(res.body.data[0].toStatus).toBe("pending_dispatch");
       expect(res.body.data[1].fromStatus).toBe("pending_dispatch");
       expect(res.body.data[1].toStatus).toBe("dispatched_pending_accept");
+      expect(res.body.data[2].fromStatus).toBe("dispatched_pending_accept");
+      expect(res.body.data[2].toStatus).toBe("accepted_in_progress");
     });
   });
 

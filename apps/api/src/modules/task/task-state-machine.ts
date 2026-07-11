@@ -51,18 +51,40 @@ import { TaskStatus } from "./entities/task.entity";
  *       可发起取消"处理（`pending_dispatch`/`dispatched_pending_accept`/
  *       `accepted_in_progress`/`pending_review`/`reworking`）。
  *
- * 已作出的关键设计决定（原文"可从对应活跃态迁入"未写全出/入两向，需 STOP 报告
- * 用户复核，详见交付报告）：本表将 `rejected`/`reassigned`/`timed_out`/
- * `cancelled`/`archived` 全部处理为**终态**（无合法迁出目标）。理由：
- *   1. 《任务卡》§step4 明确要求的测试断言只覆盖"异常态迁入"（4 条），不要求
- *      任何"迁出异常态"的合法迁移用例，与终态设计吻合；
- *   2. §4.2.1/PRD §4.2.7 原文均未描述任何从这四个异常态回到主线活跃态的箭头；
- *      "改派"在业务语义上会产生一条新的 `TaskAssignment` 记录，但原文未说明
- *      这是否需要同一个 `Task.status` 迁回 `dispatched_pending_accept`，还是
- *      仅在 `TaskAssignment` 层面另起一条记录而 `Task.status` 保持
- *      `reassigned` 作为可追溯标记——本状态机保守选择后者，不擅自发明新迁移。
- *   若产品侧确认"改派/超时后应自动回到 dispatched_pending_accept 重新走一轮
- *   邀请"，需回到本文件补充对应合法迁移弧并新增测试，当前先按终态落地。
+ * 已作出的关键设计决定（原文"可从对应活跃态迁入"未写全出/入两向，最初实现
+ * 版本 STOP 报告用户复核，详见 T11 交付报告与《任务卡》断点区登记
+ * `docs/00-总纲.md` "T11" 行）：本表最初将 `rejected`/`reassigned`/
+ * `timed_out`/`cancelled`/`archived` 全部处理为**终态**（无合法迁出目标）。
+ *
+ * **2026-07-09 用户已拍板（登记 MT-T11a，详见 `docs/00-总纲.md` 断点区
+ * "零星待拍板已拍"一条 + `docs/14-公测前修缮总计划.md` G15 行）**："超时/
+ * 被拒后自动回'待接收'重走邀请，超时=自动改派单链路"——即：
+ *   1. `dispatched_pending_accept -> rejected`（`assign_confirm` 邀请被拒绝，
+ *      respondAssignment() 落地）与 `dispatched_pending_accept -> timed_out`
+ *      （confirmDeadline 超期，PRD §4.2.4）这两条"邀请类异常"落地后，
+ *      **不再是终态**——自动补一条迁出弧回到 `dispatched_pending_accept`
+ *      （"待接收"），供后续重新指派/邀请（新一条 `TaskAssignment`，本状态机
+ *      不涉及）。触发来源固定为 `system_auto`（自动重邀，非人工发起，区别于
+ *      `applyTransition()` 别处的 `manual_web`/`manual_bot`）。
+ *   2. "超时=自动改派单链路"回应了 T11 遗留的第二问("timed_out 是否应为
+ *      独立终态")——本次落地后 `timed_out` 不再悬空，统一并入本条自动重邀
+ *      弧，不新增"改派"分叉路径。
+ *
+ * **`pending_dispatch -> rejected` 不纳入本次requeue弧**（关键决定，范围收窄
+ * 理由）：该弧是"干事自建任务的立项审批被部长驳回"（ApprovalRecord 层，
+ * subjectType='task_self_creation'，本状态机文件头部注释已有此分类），此时
+ * 任务从未进入过任何邀请/派发流程（没有 `TaskAssignment` 可"重走"），
+ * "被拒后重走邀请"字面上无法适用于这条弧——与 MT-T11a 讨论语境（T11 断点区
+ * 原文聚焦"改派/超时后任务是否自动回到已派发/待接收重新走邀请"，即
+ * `dispatched_pending_accept` 迁出的两条异常弧）不是同一件事，避免把立项
+ * 审批驳回和邀请被拒两种不同语义混为一谈（《任务卡》C-2 STOP 条件明确点名
+ * 这一区分，本状态机对此保持原判——`pending_dispatch -> rejected` 仍为
+ * 终态，不擅自新增迁出）。
+ *
+ * `reassigned`/`cancelled`/`archived` 三态本次不受影响，继续保持终态——
+ * MT-T11a 原文只提及"超时/被拒"，`reassigned` 是人工改派后的可追溯标记
+ * （`reassignTask()` 已另起一条新 `TaskAssignment` 记录，语义上"改派"这个
+ * 动作本身已经完成，不是"等待中"的异常态），不在本次拍板范围内，不新增弧。
  */
 const LEGAL_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = {
   pending_dispatch: ["dispatched_pending_accept", "rejected", "cancelled"],
@@ -78,9 +100,10 @@ const LEGAL_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = {
   reworking: ["pending_review", "cancelled"],
   completed: ["archived"],
   archived: [],
-  rejected: [],
+  // MT-T11a 自动重邀弧——见上方关键决定：邀请被拒/超时后自动回"待接收"。
+  rejected: ["dispatched_pending_accept"],
   reassigned: [],
-  timed_out: [],
+  timed_out: ["dispatched_pending_accept"],
   cancelled: [],
 };
 

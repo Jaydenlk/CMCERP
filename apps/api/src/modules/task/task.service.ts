@@ -446,12 +446,37 @@ export class TaskService {
       task.requiredHeadcount = dto.requiredHeadcount;
     }
 
-    const saved = await this.applyTransition(task, "dispatched_pending_accept", {
+    const dispatchedTask = await this.applyTransition(task, "dispatched_pending_accept", {
       triggerSource: "manual_web",
       triggeredByMemberId: callerId,
     });
 
-    return { task: toTaskView(saved), assignment: toAssignmentView(assignment) };
+    // G4 修复（《任务卡》C-2，P-5 2026-07-11 已拍板）：`direct_assign`（部长
+    // "直接指派"）派发的 assignment 落地即为 `confirmed`（上方 402 行），
+    // PRD §4.2.4"负责人点名派发无需对方确认"——但此前只推进到
+    // `dispatched_pending_accept` 就停住，只有 `respondAssignment()` 才会
+    // 继续迁到 `accepted_in_progress`，而该端点显式拒绝对一个已 `confirmed`
+    // 的 assignment 二次响应（`confirmStatus !== 'awaiting_confirmation'` →
+    // `STATE_TRANSITION_ILLEGAL`），导致 direct_assign 任务永久卡在
+    // `dispatched_pending_accept`、无法 `submit-for-review`（核心 blocker）。
+    // 修法：direct_assign 紧接着自动完成第二跳迁移，同一次 HTTP 调用内派发
+    // 即直接进入 `accepted_in_progress`（对调用方是单次原子操作，对
+    // `TaskStateLog` 是两条真实迁移记录，如实反映"先派发后自动确认"两个
+    // 事实，不伪造一条跳级弧、不改状态机合法迁移表）。
+    // 硬约束（卡片"范围三项"①）：`square_claim`/`assign_confirm` 两类邀请
+    // 路径的接受逻辑一字不改——它们仍停在 `dispatched_pending_accept`，
+    // 只有 `respondAssignment()`/`claimSquareAssignment()` 才能推进，与
+    // 本分支完全互斥（`if (dto.method === "direct_assign")` 已确保）。
+    if (dto.method === "direct_assign") {
+      const saved = await this.applyTransition(dispatchedTask, "accepted_in_progress", {
+        triggerSource: "manual_web",
+        triggeredByMemberId: callerId,
+        reason: "直接指派无需对方确认，自动进入进行中",
+      });
+      return { task: toTaskView(saved), assignment: toAssignmentView(assignment) };
+    }
+
+    return { task: toTaskView(dispatchedTask), assignment: toAssignmentView(assignment) };
   }
 
   // ---------------------------------------------------------------------
