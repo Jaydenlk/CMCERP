@@ -65,6 +65,7 @@ import { ScheduleDomainModule } from "./modules/schedule/schedule.module";
 import { RecruitmentModule } from "./modules/recruitment/recruitment.module";
 import { BotModule } from "./modules/bot/bot.module";
 import { DelegationModule } from "./modules/bot/delegation/delegation.module";
+import { FilesModule } from "./modules/files/files.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -151,6 +152,10 @@ const persistenceImports = isPersistenceConfigured
       // T48a 已完工的地基（实体/状态机/repository/service）在真实 AppModule
       // 中可被后续 T48b 依赖注入使用。
       DelegationModule,
+      // C-4（本地磁盘上传域，docs/17 §2 波C）：leader 派工要求本卡自证真实
+      // DI 装配，同 T18/T25/T26/T39/T48a 先例，提前接线而非留给合并阶段
+      // 收口。
+      FilesModule,
     ]
   : [];
 

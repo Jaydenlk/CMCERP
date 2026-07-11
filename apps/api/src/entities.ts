@@ -59,6 +59,7 @@ import { ConversationSession } from "./modules/bot/entities/conversation-session
 import { ConversationMessage } from "./modules/bot/entities/conversation-message.entity";
 import { BotActionLog } from "./modules/bot/entities/bot-action-log.entity";
 import { Delegation } from "./modules/bot/delegation/entities/delegation.entity";
+import { UploadedFile } from "./modules/files/entities/uploaded-file.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -121,4 +122,6 @@ export const ALL_ENTITIES = [
   // T48a 新增（代理式多方沟通/委托域，docs/09-T48-代理式多方沟通-设计.md §3.1；
   // 《数据模型》本身未收录，本域是设计定稿后新增，权威来源见 docs/09）：
   Delegation,
+  // C-4 新增（本地磁盘上传域，docs/17 §2 波C）：
+  UploadedFile,
 ] as const;
