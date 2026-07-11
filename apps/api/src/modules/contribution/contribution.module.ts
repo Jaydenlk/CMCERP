@@ -15,6 +15,10 @@ import { ContributionLedgerEntry } from "./entities/contribution-ledger-entry.en
 import { ContributionWeightConfig } from "./entities/contribution-weight-config.entity";
 import { Badge } from "./entities/badge.entity";
 import { MemberBadge } from "./entities/member-badge.entity";
+// C-4（docs/17 §2 波C）"四附件接线"：`iconAttachment` 引用的 fileId 存在性
+// 校验，直接注入 `UploadedFile` 仓储（见 `contribution.service.ts` 头部
+// 注释"依赖方向"一节，不引入 `FilesModule`/`FilesService` 依赖）。
+import { UploadedFile } from "../files/entities/uploaded-file.entity";
 import { ContributionController } from "./contribution.controller";
 import { ContributionService } from "./contribution.service";
 
@@ -28,6 +32,7 @@ import { ContributionService } from "./contribution.service";
       ContributionWeightConfig,
       Badge,
       MemberBadge,
+      UploadedFile,
     ]),
   ],
   controllers: [ContributionController],

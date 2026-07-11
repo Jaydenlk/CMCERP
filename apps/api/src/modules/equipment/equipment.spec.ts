@@ -58,6 +58,14 @@ import { RulesEngineService } from "../notification/rules-engine/rules-engine.se
 import { QuietHoursService } from "../notification/quiet-hours/quiet-hours.service";
 import { DailyDigestBufferService } from "../notification/quiet-hours/daily-digest-buffer.service";
 import { IM_CHANNEL_REGISTRY } from "../notification/channels/im-channel.registry";
+// C-4（docs/17 §2 波C）补充：`EquipmentService` 现注入真实 `FilesService`
+// （`conditionPhotoAttachment` fileId 存在性校验），需装配其完整依赖面
+// （`UploadedFile`/`BorrowRecord`——后者复用同一 fake 表，与
+// `TimetableSubmission` 空表，见 `test-support/fake-equipment-db.ts` 头部
+// 注释）。
+import { FilesService } from "../files/files.service";
+import { UploadedFile } from "../files/entities/uploaded-file.entity";
+import { TimetableSubmission } from "../org/timetable/entities/timetable-submission.entity";
 
 const TEST_JWT_SECRET = "equipment-spec-test-secret-not-for-production-32c";
 
@@ -87,6 +95,9 @@ async function buildTestHarness(): Promise<TestHarness> {
       RulesEngineService,
       QuietHoursService,
       DailyDigestBufferService,
+      // C-4 补充：真实 `FilesService`（不 mock，`assertFileExists()` 的存在性
+      // 校验逻辑本身就是本卡待验证的行为，见文件头注释）。
+      FilesService,
       VisibilityGuard,
       JwtStrategy,
       TokenBlacklistService,
@@ -113,6 +124,12 @@ async function buildTestHarness(): Promise<TestHarness> {
       {
         provide: getRepositoryToken(EscalationRecord),
         useValue: makeFakeRepo(db.escalationRecords),
+      },
+      // C-4 补充：`FilesService` 完整依赖面。
+      { provide: getRepositoryToken(UploadedFile), useValue: makeFakeRepo(db.uploadedFiles) },
+      {
+        provide: getRepositoryToken(TimetableSubmission),
+        useValue: makeFakeRepo(db.timetableSubmissions),
       },
     ],
   }).compile();
@@ -210,6 +227,28 @@ function makeBorrowRecord(overrides: Partial<BorrowRecord> = {}): BorrowRecord {
     updatedAt: new Date(),
     ...overrides,
   } as BorrowRecord;
+}
+
+/**
+ * C-4 补充：`conditionPhotoAttachment`/高价值设备场景测试固件——数组元素
+ * 现在必须是真实存在的 `uploaded_files.id`（`FilesService.assertFileExists()`
+ * 校验，见 `equipment.service.ts` `createBorrowRecord()`/`pickupBorrowRecord()`），
+ * 不能再用任意字符串占位。本 helper 直接往 `harness.db.uploadedFiles` 塞一条
+ * 记录并返回其 id，供测试用例引用。
+ */
+function makeUploadedFile(overrides: Partial<UploadedFile> = {}): UploadedFile {
+  return {
+    id: randomUUID(),
+    objectKey: randomUUID(),
+    originalName: "photo.png",
+    mimeType: "image/png",
+    sizeBytes: 1024,
+    uploaderMemberId: overrides.uploaderMemberId ?? randomUUID(),
+    entityType: null,
+    entityId: null,
+    createdAt: new Date(),
+    ...overrides,
+  } as UploadedFile;
 }
 
 describe("EquipmentController (e2e-lite)", () => {
@@ -516,6 +555,8 @@ describe("EquipmentController (e2e-lite)", () => {
       harness.db.equipmentCategories.push(category);
       const equipment = makeEquipment({ categoryId: category.id, status: "available" });
       harness.db.equipment.push(equipment);
+      const uploadedPhoto = makeUploadedFile({ uploaderMemberId: staff.id });
+      harness.db.uploadedFiles.push(uploadedPhoto);
       const token = await issueToken(harness.jwtService, staff.id);
 
       const res = await request(harness.app.getHttpServer())
@@ -525,12 +566,36 @@ describe("EquipmentController (e2e-lite)", () => {
           equipmentId: equipment.id,
           requestedStartAt: "2026-08-01T09:00:00.000Z",
           requestedEndAt: "2026-08-01T11:00:00.000Z",
-          conditionPhotoAttachment: ["https://example.com/photo.jpg"],
+          conditionPhotoAttachment: [uploadedPhoto.id],
           signatureAttachment: ["https://example.com/sig.jpg"],
         });
 
       expect(res.status).toBe(201);
       expect(res.body.borrowRecord.status).toBe("pending_approval");
+    });
+
+    it("conditionPhotoAttachment 引用不存在的 fileId → 404 NOT_FOUND（C-4 新增校验）", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const category = makeCategory({ tier: "high_value" });
+      harness.db.equipmentCategories.push(category);
+      const equipment = makeEquipment({ categoryId: category.id, status: "available" });
+      harness.db.equipment.push(equipment);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/borrow-records")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          equipmentId: equipment.id,
+          requestedStartAt: "2026-08-01T09:00:00.000Z",
+          requestedEndAt: "2026-08-01T11:00:00.000Z",
+          conditionPhotoAttachment: [randomUUID()],
+          signatureAttachment: ["https://example.com/sig.jpg"],
+        });
+
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe("NOT_FOUND");
     });
 
     it("高价值设备缺照片/签字 → VALIDATION_FAILED", async () => {
@@ -572,6 +637,8 @@ describe("EquipmentController (e2e-lite)", () => {
           requestedEndAt: new Date("2026-08-01T11:00:00.000Z"),
         }),
       );
+      const uploadedPhoto = makeUploadedFile({ uploaderMemberId: staff.id });
+      harness.db.uploadedFiles.push(uploadedPhoto);
       const token = await issueToken(harness.jwtService, staff.id);
 
       const res = await request(harness.app.getHttpServer())
@@ -581,7 +648,7 @@ describe("EquipmentController (e2e-lite)", () => {
           equipmentId: equipment.id,
           requestedStartAt: "2026-08-01T10:00:00.000Z",
           requestedEndAt: "2026-08-01T12:00:00.000Z",
-          conditionPhotoAttachment: ["https://example.com/photo.jpg"],
+          conditionPhotoAttachment: [uploadedPhoto.id],
           signatureAttachment: ["https://example.com/sig.jpg"],
         });
 

@@ -37,6 +37,7 @@ import {
   IllegalBorrowRecordStatusTransitionError,
 } from "./borrow-record-state-machine";
 import { detectBorrowConflict } from "./conflict-detector";
+import { FilesService } from "../files/files.service";
 import { UpdateEquipmentCategoryDto } from "./dto/update-equipment-category.dto";
 import { CreateEquipmentCategoryDto } from "./dto/create-equipment-category.dto";
 import { CreateEquipmentDto } from "./dto/create-equipment.dto";
@@ -78,6 +79,9 @@ export class EquipmentService {
     @InjectRepository(BorrowRecord)
     private readonly borrowRecordRepo: Repository<BorrowRecord>,
     private readonly approvalService: ApprovalService,
+    // C-4（docs/17 §2 波C）"四附件接线"：`conditionPhotoAttachment` 引用的
+    // fileId 存在性校验，见 `createBorrowRecord()`/`pickupBorrowRecord()`。
+    private readonly filesService: FilesService,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -229,6 +233,13 @@ export class EquipmentService {
       }
     }
 
+    // C-4（docs/17 §2 波C）"四附件接线"：`conditionPhotoAttachment` 数组元素
+    // 如今是 `POST /files` 返回的 fileId（本地上传引用），逐个校验存在性——
+    // 不存在的 fileId（如伪造/拼错）一律拒绝，不静默接受悬空引用。
+    for (const fileId of dto.conditionPhotoAttachment ?? []) {
+      await this.filesService.assertFileExists(fileId);
+    }
+
     // 红线：冲突检测必须在提交申请前触发（《架构》§5 危险区不变量）。
     const existing = await this.borrowRecordRepo.find({
       where: { equipmentId: dto.equipmentId },
@@ -378,6 +389,12 @@ export class EquipmentService {
       if (!photo?.length || !signature?.length) {
         throw validationFailed("这是高价值设备，领用前要上传现状照片和签字");
       }
+    }
+
+    // C-4（docs/17 §2 波C）"四附件接线"：同 `createBorrowRecord()`，本次提交
+    // 的 fileId 逐个校验存在性。
+    for (const fileId of dto.conditionPhotoAttachment ?? []) {
+      await this.filesService.assertFileExists(fileId);
     }
 
     record.status = "picked_up";

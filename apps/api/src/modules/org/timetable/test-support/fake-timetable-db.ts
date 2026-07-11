@@ -13,6 +13,12 @@ import { TimetableSubmission } from "../entities/timetable-submission.entity";
 // T19 回填：`TimetableService` 现真实注入 `ProjectMember` 仓储，测试替身
 // 随之补充（见 `../project-leader-delegate.util.ts` 文件头注释）。
 import { ProjectMember } from "../../../project/entities/project-member.entity";
+// C-4（docs/17 §2 波C）补充：`TimetableService` 现注入真实 `FilesService`
+// （`rawImageAttachment` fileId 存在性校验），`FilesService` 自身需要
+// `UploadedFile`/`BorrowRecord` 仓储（后者供其下载权限判断分支使用，本
+// harness 覆盖的 timetable 业务路径不触达该分支，空表即可满足 DI）。
+import { UploadedFile } from "../../../files/entities/uploaded-file.entity";
+import { BorrowRecord } from "../../../equipment/entities/borrow-record.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -33,6 +39,9 @@ export class FakeTimetableDb {
   submissions: TimetableSubmission[] = [];
   slots: TimetableSlot[] = [];
   projectMembers: ProjectMember[] = [];
+  // C-4 补充：`FilesService` 完整依赖面所需的表。
+  uploadedFiles: UploadedFile[] = [];
+  borrowRecords: BorrowRecord[] = [];
 }
 
 export class FakeMemberRepo {
@@ -131,5 +140,45 @@ export class FakeProjectMemberRepo {
 
   async find(opts: { where?: Partial<ProjectMember> } = {}): Promise<ProjectMember[]> {
     return this.db.projectMembers.filter((m) => matchesPartial(m, opts.where ?? {}));
+  }
+}
+
+/** C-4 补充——供真实 `FilesService` 完整依赖面使用。 */
+export class FakeUploadedFileRepo {
+  constructor(private readonly db: FakeTimetableDb) {}
+
+  async findOneBy(where: Partial<UploadedFile>): Promise<UploadedFile | null> {
+    return this.db.uploadedFiles.find((f) => matchesPartial(f, where)) ?? null;
+  }
+
+  async find(opts: { where?: Partial<UploadedFile> } = {}): Promise<UploadedFile[]> {
+    return this.db.uploadedFiles.filter((f) => matchesPartial(f, opts.where ?? {}));
+  }
+
+  create(data: Partial<UploadedFile>): UploadedFile {
+    return { id: randomUUID(), createdAt: new Date(), ...data } as UploadedFile;
+  }
+
+  async save(file: UploadedFile): Promise<UploadedFile> {
+    const idx = this.db.uploadedFiles.findIndex((f) => f.id === file.id);
+    if (idx >= 0) {
+      this.db.uploadedFiles[idx] = file;
+    } else {
+      this.db.uploadedFiles.push(file);
+    }
+    return file;
+  }
+}
+
+/** C-4 补充——`FilesService` 下载权限判断分支依赖，本 harness 不触达该分支，空表即可。 */
+export class FakeBorrowRecordRepo {
+  constructor(private readonly db: FakeTimetableDb) {}
+
+  async findOneBy(where: Partial<BorrowRecord>): Promise<BorrowRecord | null> {
+    return this.db.borrowRecords.find((r) => matchesPartial(r, where)) ?? null;
+  }
+
+  async find(opts: { where?: Partial<BorrowRecord> } = {}): Promise<BorrowRecord[]> {
+    return this.db.borrowRecords.filter((r) => matchesPartial(r, opts.where ?? {}));
   }
 }

@@ -27,6 +27,9 @@ import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { HoldingTraceRecord } from "../handoff/entities/holding-trace-record.entity";
 import { FakeContributionDb, makeFakeRepo } from "./test-support/fake-contribution-db";
+// C-4（docs/17 §2 波C）补充：`ContributionService` 现注入 `UploadedFile`
+// 仓储（`iconAttachment` fileId 存在性校验）。
+import { UploadedFile } from "../files/entities/uploaded-file.entity";
 
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { JwtStrategy } from "../auth/strategies/jwt.strategy";
@@ -74,6 +77,8 @@ async function buildTestHarness(): Promise<TestHarness> {
       },
       { provide: getRepositoryToken(Badge), useValue: makeFakeRepo(db.badges) },
       { provide: getRepositoryToken(MemberBadge), useValue: makeFakeRepo(db.memberBadges) },
+      // C-4 补充。
+      { provide: getRepositoryToken(UploadedFile), useValue: makeFakeRepo(db.uploadedFiles) },
     ],
   }).compile();
 
@@ -404,6 +409,48 @@ describe("contribution 模块（《接口》§3.6 全部 7 端点）", () => {
 
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe("FORBIDDEN_ROLE");
+    });
+
+    it("[正常，C-4 新增] iconAttachment 引用已存在的 fileId 创建徽章成功", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const uploadedIcon = {
+        id: randomUUID(),
+        objectKey: randomUUID(),
+        originalName: "badge-icon.png",
+        mimeType: "image/png",
+        sizeBytes: 512,
+        uploaderMemberId: deptHead.id,
+        entityType: null,
+        entityId: null,
+        createdAt: new Date(),
+      } as UploadedFile;
+      harness.db.uploadedFiles.push(uploadedIcon);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/badges")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ name: "图标徽章", iconAttachment: [uploadedIcon.id] })
+        .expect(201);
+
+      expect(res.body.badge.iconAttachment).toEqual([uploadedIcon.id]);
+    });
+
+    it("[异常，C-4 新增] iconAttachment 引用不存在的 fileId → 404 NOT_FOUND", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/badges")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ name: "悬空图标徽章", iconAttachment: [randomUUID()] });
+
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe("NOT_FOUND");
     });
   });
 

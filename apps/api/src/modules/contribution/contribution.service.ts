@@ -22,6 +22,12 @@ import {
 } from "./entities/contribution-weight-config.entity";
 import { Badge } from "./entities/badge.entity";
 import { MemberBadge } from "./entities/member-badge.entity";
+// C-4（docs/17 §2 波C）"四附件接线"：`iconAttachment` 引用的 fileId 存在性
+// 校验。本模块既有约定"直接注入仓储读取，不导入/调用其余模块的 service"
+// （见文件头注释"依赖方向"一节），故这里注入 `UploadedFile` 仓储本身
+// （只读存在性查询），不注入 `../files/files.service.ts` 的 `FilesService`
+// （保持既有架构边界，不引入新的跨模块 service 依赖）。
+import { UploadedFile } from "../files/entities/uploaded-file.entity";
 import { LedgerQueryDto } from "./dto/ledger-query.dto";
 import { LeaderboardQueryDto } from "./dto/leaderboard-query.dto";
 import { UpdateWeightConfigDto } from "./dto/update-weight-config.dto";
@@ -58,6 +64,8 @@ export class ContributionService {
     @InjectRepository(Badge) private readonly badgeRepo: Repository<Badge>,
     @InjectRepository(MemberBadge)
     private readonly memberBadgeRepo: Repository<MemberBadge>,
+    @InjectRepository(UploadedFile)
+    private readonly uploadedFileRepo: Repository<UploadedFile>,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -172,6 +180,14 @@ export class ContributionService {
     const existing = await this.badgeRepo.findOneBy({ name: dto.name });
     if (existing) {
       throw resourceConflict("这个徽章名字已经存在了，换一个");
+    }
+    // C-4（docs/17 §2 波C）"四附件接线"：`iconAttachment` 数组元素如今是
+    // `POST /files` 返回的 fileId（本地上传引用），逐个校验存在性。
+    for (const fileId of dto.iconAttachment ?? []) {
+      const fileExists = await this.uploadedFileRepo.findOneBy({ id: fileId });
+      if (!fileExists) {
+        throw notFound("引用的文件不存在，检查一下上传是否成功");
+      }
     }
     const saved = await this.badgeRepo.save(
       this.badgeRepo.create({

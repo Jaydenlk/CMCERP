@@ -15,7 +15,6 @@ import {
   ValidationPipe,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
-import type { Response } from "express";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AuthenticatedUser } from "../auth/strategies/jwt.strategy";
 import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorator";
@@ -25,6 +24,15 @@ import { FilesService, IncomingUploadFile } from "./files.service";
 
 interface AuthenticatedRequest {
   user: AuthenticatedUser;
+}
+
+// `express` 并非 `apps/api` 显式声明的依赖（仅通过 `@nestjs/platform-express`
+// 间接引入），pnpm 严格模式下直接 `import type { Response } from "express"`
+// 属幽灵依赖（同 `../notification/channels/email/resend-webhook.controller.ts`
+// `RawBodyCarryingRequest` 先例）。本文件只声明实际用到的 `Response` 方法。
+interface MinimalResponse {
+  setHeader(name: string, value: string): unknown;
+  send(body: Buffer): unknown;
 }
 
 // 仓库未依赖 `@types/multer`（见 `file-signature.util.ts` 头部注释"选型
@@ -72,7 +80,7 @@ export class FilesController {
   async download(
     @Req() req: AuthenticatedRequest,
     @Param("id") id: string,
-    @Res() res: Response,
+    @Res() res: MinimalResponse,
   ): Promise<void> {
     const { file, content } = await this.filesService.downloadFile(req.user.memberId, id);
     res.setHeader("Content-Type", file.mimeType);

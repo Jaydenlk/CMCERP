@@ -39,6 +39,7 @@ import {
   isTimetableSubmissionUnconfirmed,
 } from "./timetable-confirm-status.state-machine";
 import { isMemberInProjectLeaderGroup } from "./project-leader-delegate.util";
+import { FilesService } from "../../files/files.service";
 import {
   forbiddenRole,
   forbiddenVisibility,
@@ -104,6 +105,9 @@ export class TimetableService {
     private readonly slotRepo: Repository<TimetableSlot>,
     @InjectRepository(ProjectMember)
     private readonly projectMemberRepo: Repository<ProjectMember>,
+    // C-4（docs/17 §2 波C）"四附件接线"：`rawImageAttachment` 引用的 fileId
+    // 存在性校验，见 `createSubmission()`。
+    private readonly filesService: FilesService,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -116,6 +120,11 @@ export class TimetableService {
   ): Promise<{ submission: TimetableSubmissionView; slots: TimetableSlotView[] }> {
     if (dto.submitChannel === "bot_ocr" && !dto.rawImageAttachment?.length) {
       throw validationFailed("发张课表截图给 Bot 才能识别");
+    }
+    // C-4（docs/17 §2 波C）"四附件接线"：`rawImageAttachment` 数组元素如今是
+    // `POST /files` 返回的 fileId（本地上传引用），逐个校验存在性。
+    for (const fileId of dto.rawImageAttachment ?? []) {
+      await this.filesService.assertFileExists(fileId);
     }
     for (const slot of dto.slots ?? []) {
       if (slot.endHour <= slot.startHour) {

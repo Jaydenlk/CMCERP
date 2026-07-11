@@ -12,6 +12,7 @@ import { Equipment } from "./entities/equipment.entity";
 import { BorrowRecord } from "./entities/borrow-record.entity";
 import { PrivacyModule } from "../privacy/privacy.module";
 import { ApprovalModule } from "../approval/approval.module";
+import { FilesModule } from "../files/files.module";
 import { EquipmentController } from "./equipment.controller";
 import { EquipmentService } from "./equipment.service";
 
@@ -23,6 +24,10 @@ import { EquipmentService } from "./equipment.service";
     // `ApprovalService`（同 `../task/task.module.ts` 复用方式，不自建独立
     // 审批状态机）。
     ApprovalModule,
+    // C-4（docs/17 §2 波C）"四附件接线"：`conditionPhotoAttachment` 引用的
+    // fileId 存在性校验复用 `FilesService.assertFileExists()`，不自建重复
+    // 校验逻辑。
+    FilesModule,
   ],
   controllers: [EquipmentController],
   providers: [EquipmentService],
