@@ -1,24 +1,23 @@
-// `GET /contribution/weight-config` mock —— 《接口》§3.6 行3，权限 `+SA`。
+// `GET /contribution/weight-config` —— 《接口》§3.6 行3，权限 `+SA`。
+//
+// 【fanout/contribution 接线】薄代理转发真实 apps/api，页面组件
+// （`contribution/weight-config/page.tsx`）零改动——响应形状 `{data: [...]}`
+// 与真实 `toWeightConfigView()` 一致。非 SA 越权访问由真实后端
+// `VisibilityGuard` 返回真实 403，前端不加额外权限判断。
 import { NextResponse } from "next/server";
-import { readMockSession } from "../../../../lib/mock-session";
-import { computeMockRoleCodes } from "../../../../lib/mock-role";
-import { getWeightConfig, MockContributionError } from "../../../../lib/mock-contribution-service";
+import { RealApiError, fetchRealApi, forwardRealApiResponseBody } from "../../../../lib/real-session";
 
 export async function GET(): Promise<NextResponse> {
-  const session = await readMockSession();
-  if (!session) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHENTICATED", message: "登录状态过期了，重新登录一下" } },
-      { status: 401 },
-    );
-  }
-  const caller = { memberId: session.memberId, roleCodes: computeMockRoleCodes(session) };
   try {
-    const result = getWeightConfig(caller);
-    return NextResponse.json(result);
+    const response = await fetchRealApi("/contribution/weight-config");
+    const body = await forwardRealApiResponseBody(response);
+    return NextResponse.json(body, { status: response.status });
   } catch (err) {
-    if (err instanceof MockContributionError) {
-      return NextResponse.json(err.toBody(), { status: err.status });
+    if (err instanceof RealApiError) {
+      return NextResponse.json(
+        { error: { code: err.code, message: err.message } },
+        { status: err.status },
+      );
     }
     throw err;
   }
