@@ -381,6 +381,59 @@ describe("KnowledgeController (e2e-lite)", () => {
       expect(res.status).toBe(201);
       expect(res.body.data.publishStatus).toBe("published");
     });
+
+    // G5（《14》公测前修缮总计划，用户拍板④）锚定测试：确认干事无法经
+    // publishItem 绕过审核直接发布重要文档——《接口》§3.7 行4 权限列原文
+    // "DH+（普通/重要通过后）|ST（仅普通文档）"，`knowledge.service.ts
+    // publishItem()` 用 `!isDHPlus && !(isST && !item.isImportant)` 实现：
+    // 重要文档（`isImportant=true`）无论谁调用都不满足 `isST && !item.isImportant`
+    // 分支，干事必然落入 `!isDHPlus` 判断被拒绝——在触及状态机
+    // `KnowledgeImportantReviewRequiredError` 之前就已 403，从权限层根除
+    // "干事直发绕审核"的可能性。经查证已是 DH+-gated（对重要文档而言），
+    // G5 结论=关闭，本测试锁定回归。
+    it("[G5 锚定] 干事尝试发布重要文档 → 403（权限层直接拒绝，未经审核，绕不过）", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const item = makeKnowledgeItem({
+        publishStatus: "draft",
+        isImportant: true,
+        createdByMemberId: staff.id,
+      });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/knowledge/items/${item.id}/publish`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(403);
+      // 权限层直接拒绝，publishStatus 必须原样停留在 draft（未发生任何状态迁移）。
+      const stillDraft = harness.db.knowledgeItems.find((i) => i.id === item.id);
+      expect(stillDraft?.publishStatus).toBe("draft");
+    });
+
+    it("[G5 锚定] DH 发布重要文档：未送审仍 422（DH 同样绕不过审核前置，非'DH+ 无条件放行'）", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const item = makeKnowledgeItem({
+        publishStatus: "draft",
+        isImportant: true,
+        createdByMemberId: dh.id,
+      });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/knowledge/items/${item.id}/publish`)
+        .set("Authorization", `Bearer ${token}`);
+
+      // DH 通过权限层（isDHPlus=true）后仍会撞上状态机的
+      // KnowledgeImportantReviewRequiredError → 422，与"部长直发不审"字面
+      // 理解不同：真正被允许"直发不审"的只有非重要文档（任何 DH+|ST 均可）；
+      // 重要文档恒需先过 pending_review→approved，DH 也不例外。
+      expect(res.status).toBe(422);
+      expect(res.body.error.code).toBe("BUSINESS_RULE_REJECTED");
+    });
   });
 
   // -------------------------------------------------------------------
