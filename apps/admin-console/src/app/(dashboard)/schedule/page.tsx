@@ -17,17 +17,55 @@
 // 入口——任务卡范围是"排班表"展示页而非排班生成器，生成动作留给 Bot/后台
 // 任务（同数据看板"禁止新增写表单"边界的延伸判断，排班表页面本身聚焦于
 // "查看已排班结果+冲突检测"，不重复实现一个独立的排班生成表单）。
+//
+// 【接线】fanout/schedule：本页从消费 `mock-schedule-data.ts` 固定数据类型改为
+// 直连真实 apps/api 响应形状（`GET /schedule/duty-roster`/`my-calendar`/`conflicts`）。
+// `WEEKDAY_LABEL`/`WEEKDAY_ORDER`/`MockWeekday` 是纯 UI 词汇表（周几中文标签、
+// 展示顺序），不承载业务数据，继续复用不算 mock 残留。
+//
+// 已知后端字段缺口（不在本卡范围内新增/伪造，登记报 leader）：真实
+// `schedule.service.ts toDutyRosterEntryView()` 只返回 `memberId`，没有
+// `memberName`——`DutyRosterEntry` 实体虽有 `member` 关联但 service 层未
+// select/展开成员姓名字段（`apps/api/src/modules/schedule/schedule.service.ts`
+// `toDutyRosterEntryView()`）。本页因此直接展示 `memberId`（真实值，非占位），
+// 不自造姓名映射表——org 成员管理模块本身也无任何前端接线（docs/11 §2.4），
+// 姓名展示需要后端补 `memberName` 字段或前端接入 org 成员查询后才能做，
+// 属于后端/另一个模块的缺口，不是本次 route.ts 接线可以解决的问题。
 import { useEffect, useState } from "react";
 import { Badge } from "@mediahub/ui-desktop";
-import {
-  WEEKDAY_LABEL,
-  WEEKDAY_ORDER,
-  type MockCalendarEntry,
-  type MockDutyRosterEntry,
-  type MockScheduleConflictHit,
-  type MockWeekday,
-} from "../../../lib/mock-schedule-data";
+import { WEEKDAY_LABEL, WEEKDAY_ORDER, type MockWeekday } from "../../../lib/mock-schedule-data";
 import styles from "./schedule.module.css";
+
+/** 真实 `DutyRosterEntryView`（`schedule.service.ts`）—— JSON 序列化后 Date 字段为 ISO 字符串。
+ * 无 `memberName`（见上方"已知后端字段缺口"说明），页面展示 `memberId`。 */
+interface DutyRosterEntry {
+  id: string;
+  memberId: string;
+  startAt: string;
+  endAt: string;
+  requiresManualReview: boolean;
+}
+
+/** 真实 `MyCalendarEntry`（`schedule.service.ts`），字段集合与既有 mock 形状一致。 */
+interface CalendarEntry {
+  source: "duty_roster" | "task_occupied" | "feishu";
+  title: string;
+  startAt: string;
+  endAt: string;
+}
+
+/** 真实 `ScheduleConflictHit`（`schedule-conflict-detector.ts`），字段集合与既有 mock 形状一致。 */
+type ScheduleConflictHit =
+  | { type: "course"; weekday: MockWeekday; startHour: number; endHour: number; unconfirmed: boolean }
+  | { type: "task"; taskId: string; taskTitle: string; startAt: string; endAt: string }
+  | {
+      type: "equipment";
+      borrowRecordId: string;
+      equipmentId: string;
+      equipmentName: string;
+      requestedStartAt: string;
+      requestedEndAt: string;
+    };
 
 type ScheduleView = "week" | "month";
 
@@ -46,13 +84,13 @@ function formatDateTime(iso: string): string {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getUTCHours()).padStart(2, "0")}:00`;
 }
 
-const CONFLICT_TYPE_LABEL: Record<MockScheduleConflictHit["type"], string> = {
+const CONFLICT_TYPE_LABEL: Record<ScheduleConflictHit["type"], string> = {
   course: "课程冲突",
   task: "任务冲突",
   equipment: "设备冲突",
 };
 
-function conflictDescription(hit: MockScheduleConflictHit): string {
+function conflictDescription(hit: ScheduleConflictHit): string {
   if (hit.type === "course") {
     return `${WEEKDAY_LABEL[hit.weekday]} ${hit.startHour}:00-${hit.endHour}:00${hit.unconfirmed ? "（课表待确认）" : ""}`;
   }
@@ -64,21 +102,29 @@ function conflictDescription(hit: MockScheduleConflictHit): string {
 
 export default function SchedulePage(): React.ReactElement {
   const [view, setView] = useState<ScheduleView>("week");
-  const [roster, setRoster] = useState<MockDutyRosterEntry[]>([]);
-  const [calendar, setCalendar] = useState<MockCalendarEntry[]>([]);
+  const [roster, setRoster] = useState<DutyRosterEntry[]>([]);
+  const [calendar, setCalendar] = useState<CalendarEntry[]>([]);
   const [feishuSyncFailed, setFeishuSyncFailed] = useState(false);
-  const [conflicts, setConflicts] = useState<MockScheduleConflictHit[]>([]);
+  const [conflicts, setConflicts] = useState<ScheduleConflictHit[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
     setErrorMessage(null);
+    // 冲突检测查询窗口：以"当前时刻起 7 天"为默认范围（真实 `startAt`/`endAt` 是
+    // 必填 query，见 `ScheduleConflictsQueryDto`）——不再用写死的 mock 日期
+    // （原 2026-07-13~07-20 固定值来自 mock 数据集演示场景，真实排班段的时间
+    // 完全由后端数据决定，前端只负责给出"查未来一周"这个业务窗口）。`memberId`
+    // 不显式传，由 route.ts 侧从真实 JWT 里默认填充为当前登录成员本人
+    // （见 `api/schedule/conflicts/route.ts` 头部注释）。
+    const now = new Date();
+    const weekLater = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
     Promise.all([
       fetch("/api/schedule/duty-roster").then((r) => r.json()),
       fetch("/api/schedule/my-calendar").then((r) => r.json()),
       fetch(
-        `/api/schedule/conflicts?startAt=${encodeURIComponent("2026-07-13T00:00:00.000Z")}&endAt=${encodeURIComponent("2026-07-20T00:00:00.000Z")}&memberId=mock-member-staff-003`,
+        `/api/schedule/conflicts?startAt=${encodeURIComponent(now.toISOString())}&endAt=${encodeURIComponent(weekLater.toISOString())}`,
       ).then((r) => r.json()),
     ])
       .then(([rosterBody, calendarBody, conflictsBody]) => {
@@ -95,7 +141,7 @@ export default function SchedulePage(): React.ReactElement {
       .finally(() => setLoading(false));
   }, []);
 
-  const rosterByWeekday: Record<MockWeekday, MockDutyRosterEntry[]> = {
+  const rosterByWeekday: Record<MockWeekday, DutyRosterEntry[]> = {
     sun: [],
     mon: [],
     tue: [],
@@ -150,7 +196,7 @@ export default function SchedulePage(): React.ReactElement {
                             key={entry.id}
                             className={entry.requiresManualReview ? `${styles.dutyEntry} ${styles.dutyEntryReview}` : styles.dutyEntry}
                           >
-                            {entry.memberName}
+                            {entry.memberId}
                             {entry.requiresManualReview ? "（需人工核实）" : ""}
                           </div>
                         ))}
@@ -165,7 +211,7 @@ export default function SchedulePage(): React.ReactElement {
                   roster.map((entry) => (
                     <li key={entry.id} className={styles.calendarRow}>
                       <span>
-                        {entry.memberName} · {formatDateTime(entry.startAt)} - {formatDateTime(entry.endAt)}
+                        {entry.memberId} · {formatDateTime(entry.startAt)} - {formatDateTime(entry.endAt)}
                       </span>
                       {entry.requiresManualReview ? <Badge tone="warning">需人工核实</Badge> : <Badge tone="success">已确认</Badge>}
                     </li>
