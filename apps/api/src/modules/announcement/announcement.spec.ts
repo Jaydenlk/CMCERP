@@ -328,6 +328,32 @@ describe("announcement 模块（docs/17 §4 ANN-1 全部 6 端点）", () => {
       expect(res.status).toBe(401);
       expect(res.status).not.toBe(404);
     });
+
+    it("[401非404×5] 其余 5 个端点未登录同样 401 非 404（同一 JwtAuthGuard 链）", async () => {
+      const anyId = randomUUID();
+      const listRes = await request(harness.app.getHttpServer() as never).get("/announcements");
+      expect(listRes.status).toBe(401);
+
+      const getRes = await request(harness.app.getHttpServer() as never).get(
+        `/announcements/${anyId}`,
+      );
+      expect(getRes.status).toBe(401);
+
+      const patchRes = await request(harness.app.getHttpServer() as never)
+        .patch(`/announcements/${anyId}`)
+        .send({ ...VALID_BODY, expectedVersion: 1 });
+      expect(patchRes.status).toBe(401);
+
+      const pubRes = await request(harness.app.getHttpServer() as never)
+        .post(`/announcements/${anyId}/publications`)
+        .send({ deliveryMode: "BROADCAST" });
+      expect(pubRes.status).toBe(401);
+
+      const archiveRes = await request(harness.app.getHttpServer() as never).post(
+        `/announcements/${anyId}/archive`,
+      );
+      expect(archiveRes.status).toBe(401);
+    });
   });
 
   // -----------------------------------------------------------------
