@@ -105,9 +105,14 @@ export class ContributionService {
   async getLeaderboard(callerId: string, query: LeaderboardQueryDto) {
     const caller = await this.getCallerContext(callerId);
 
-    const memberWhere: Record<string, unknown> = { baseRole: "staff" };
+    const memberWhere: Record<string, unknown> = {};
     if (query.department) memberWhere.department = query.department;
     const members = await this.memberRepo.find({ where: memberWhere });
+    // 唯一判据入口：`isScoringEligible()` 是行集合是否含某成员的**唯一**过滤
+    // 点（不额外叠加 DB 层 `baseRole` 查询条件），确保"部长无 KPI 不上榜"
+    // 这条业务判据只有一处实现，不会出现查询条件和判据函数各说各话、
+    // 未来改一处忘改另一处的分裂风险（同 `isDeclineEventNegative()` 设计
+    // 原则）。
     const eligibleMembers = members.filter((m) => isScoringEligible(m.baseRole));
     const memberById = new Map(eligibleMembers.map((m) => [m.id, m]));
 
