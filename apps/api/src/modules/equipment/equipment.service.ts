@@ -452,6 +452,46 @@ export class EquipmentService {
   }
 
   // ---------------------------------------------------------------------
+  // GET /equipment/approvals（G10，docs/14 §4 缺口台账）——借还审批队列聚合
+  // 视图，供 `admin-console/src/app/api/equipment/approvals/route.ts` 消费
+  // （该 route.ts 头部注释已记录：真实端点当时只支持单一 subjectId 查询，
+  // 前端自行拼 3 次调用+内存 join；其中 `GET /equipment?pageSize=100` 受
+  // `MAX_PAGE_SIZE=100` 硬顶，设备总数超过 100 时 join 会漏掉超出部分对应
+  // 的 equipment/category 详情——已知缺口，本次登记为 G10）。
+  //
+  // 修法：本方法不改 `listEquipment()` 对外的分页契约（`MAX_PAGE_SIZE=100`
+  // 是仓库级约定，`task/`/`org/`/`knowledge/`/`notification/`/`project/`/
+  // `recruitment/`/`privacy/` 等 8 个模块共用同一常量，单独放宽某个端点的
+  // 单页上限会制造契约不一致——不改语义，机械修复）。真正的漏拉根因是
+  // "HTTP 往返在单页截断"，不是"仓储查询本身有硬顶"——`listEquipment()`
+  // 内部其实用 `equipmentRepo.find({...})` 已一次性取出全表（分页只发生在
+  // 内存 slice、服务返回给 HTTP 层那一步），聚合场景不需要经过那次 HTTP
+  // 形状截断，直接在服务内部对同一份仓储数据做全量查询+内存 join，天然不
+  // 漏（等价于"内部翻页直到取完"，但因为底层查询本就不分页，聚合直接一次
+  // 拿全量即是该循环收敛后的结果，避免为已经全量的数据重复发多次往返）。
+  // ---------------------------------------------------------------------
+
+  async listApprovalsAggregate(callerId: string) {
+    const caller = await this.getCallerContext(callerId);
+    this.assertDHOrEquipmentManager(caller.roleCodes);
+
+    const records = await this.borrowRecordRepo.find({ where: { status: "pending_approval" } });
+    const equipmentList = await this.equipmentRepo.find({});
+    const categories = await this.categoryRepo.find();
+
+    const equipmentById = new Map(equipmentList.map((e) => [e.id, e]));
+    const categoryById = new Map(categories.map((c) => [c.id, c]));
+
+    const data = records.map((record) => {
+      const equipment = equipmentById.get(record.equipmentId) ?? null;
+      const category = equipment ? categoryById.get(equipment.categoryId) ?? null : null;
+      return { record, equipment, category };
+    });
+
+    return { data };
+  }
+
+  // ---------------------------------------------------------------------
   // 私有辅助方法
   // ---------------------------------------------------------------------
 

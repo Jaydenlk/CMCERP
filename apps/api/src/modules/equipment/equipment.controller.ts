@@ -155,4 +155,14 @@ export class EquipmentController {
   listBorrowRecords(@Req() req: AuthenticatedRequest, @Query() query: ListBorrowRecordsQueryDto) {
     return this.equipmentService.listBorrowRecords(req.user.memberId, query);
   }
+
+  // G10（docs/14 §4 缺口台账）：借还审批队列聚合视图，权限门与
+  // `equipment.service.ts` `isDHOrEquipmentManager()` 判据一致（DH/IC/+EM），
+  // 与 `admin-console` 侧此前的入口判断口径一致（见 `equipment.service.ts`
+  // `listApprovalsAggregate()` 头部注释）。
+  @Get("approvals")
+  @VisibilityScope("DH+|+EM")
+  listApprovalsAggregate(@Req() req: AuthenticatedRequest) {
+    return this.equipmentService.listApprovalsAggregate(req.user.memberId);
+  }
 }

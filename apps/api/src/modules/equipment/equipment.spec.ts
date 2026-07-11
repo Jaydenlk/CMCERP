@@ -249,6 +249,95 @@ describe("EquipmentController (e2e-lite)", () => {
   });
 
   // -------------------------------------------------------------------
+  // [G8] POST /equipment/categories（docs/14 §4 缺口台账，《接口》§3.5
+  // 原表格未登记，权限门照抄同表"分级调整"行既有写操作角色门）
+  // -------------------------------------------------------------------
+  describe("[G8] POST /equipment/categories", () => {
+    it("器材管理员创建新类别成功", async () => {
+      const em = makeMember({ baseRole: "staff" });
+      harness.db.members.push(em);
+      harness.db.roleAssignments.push(makeRoleAssignment({ memberId: em.id }));
+      const token = await issueToken(harness.jwtService, em.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/categories")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ name: "无人机", tier: "high_value" });
+
+      expect(res.status).toBe(201);
+      expect(res.body.category.name).toBe("无人机");
+      expect(res.body.category.tier).toBe("high_value");
+    });
+
+    it("DH+ 创建新类别成功（精确状态码与响应体）", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/categories")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ name: "三脚架", tier: "low_value" });
+
+      expect(res.status).toBe(201);
+      expect(res.body.category.name).toBe("三脚架");
+      expect(res.body.category.tier).toBe("low_value");
+      const stored = harness.db.equipmentCategories.find((c) => c.id === res.body.category.id);
+      expect(stored).toBeDefined();
+    });
+
+    it("重名类别 → VALIDATION_FAILED（名称唯一）", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      harness.db.equipmentCategories.push(makeCategory({ name: "机身" }));
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/categories")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ name: "机身", tier: "high_value" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("干事（无器材管理员角色）创建类别 → 403 FORBIDDEN_ROLE（越权）", async () => {
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/categories")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ name: "灯光", tier: "low_value" });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("FORBIDDEN_ROLE");
+    });
+
+    it("空名称 → VALIDATION_FAILED（DTO 校验）", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/categories")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ name: "", tier: "low_value" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("未带 token 返回 401（非 404，验证真 boot 路由已装配）", async () => {
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/categories")
+        .send({ name: "麦克风", tier: "low_value" });
+      expect(res.status).toBe(401);
+    });
+  });
+
+  // -------------------------------------------------------------------
   // [3.5-2] PATCH /equipment/categories/:id
   // -------------------------------------------------------------------
   describe("[3.5-2] PATCH /equipment/categories/:id", () => {
@@ -777,6 +866,90 @@ describe("EquipmentController (e2e-lite)", () => {
       expect(res.status).toBe(200);
       expect(res.body.data).toHaveLength(1);
       expect(res.body.data[0].borrowerMemberId).toBe(staff.id);
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [G10] GET /equipment/approvals（docs/14 §4 缺口台账——借还审批队列
+  // 聚合分页修复，>100 台设备不漏拉）
+  // -------------------------------------------------------------------
+  describe("[G10] GET /equipment/approvals", () => {
+    it("设备总数超过 MAX_PAGE_SIZE(100) 时，聚合结果仍包含超出 100 之外的设备详情（不漏拉）", async () => {
+      const em = makeMember({ baseRole: "staff" });
+      harness.db.members.push(em);
+      harness.db.roleAssignments.push(makeRoleAssignment({ memberId: em.id }));
+      const category = makeCategory({ tier: "low_value" });
+      harness.db.equipmentCategories.push(category);
+
+      // 造 105 台设备（> MAX_PAGE_SIZE=100），最后一台（第105台）是本次断言
+      // 焦点——若聚合逻辑仍受限于 `GET /equipment?pageSize=100` 的单页截断，
+      // 这台会在 equipmentById map 里查不到，join 结果 equipment 字段为 null。
+      const allEquipment = Array.from({ length: 105 }, (_, i) =>
+        makeEquipment({ categoryId: category.id, name: `设备-${i + 1}` }),
+      );
+      harness.db.equipment.push(...allEquipment);
+      const overflowEquipment = allEquipment[104]!; // 第105台，超出100的部分
+
+      const record = makeBorrowRecord({
+        equipmentId: overflowEquipment.id,
+        borrowerMemberId: em.id,
+        status: "pending_approval",
+      });
+      harness.db.borrowRecords.push(record);
+
+      const token = await issueToken(harness.jwtService, em.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/equipment/approvals")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      const joined = res.body.data[0];
+      expect(joined.record.id).toBe(record.id);
+      // 核心断言：超出 100 的第105台设备详情必须真实 join 上，不能是 null。
+      expect(joined.equipment).not.toBeNull();
+      expect(joined.equipment.id).toBe(overflowEquipment.id);
+      expect(joined.equipment.name).toBe("设备-105");
+      expect(joined.category.id).toBe(category.id);
+    });
+
+    it("只返回 pending_approval 状态的借还记录（其余状态不进队列）", async () => {
+      const em = makeMember({ baseRole: "staff" });
+      harness.db.members.push(em);
+      harness.db.roleAssignments.push(makeRoleAssignment({ memberId: em.id }));
+      const equipment = makeEquipment();
+      harness.db.equipment.push(equipment);
+      harness.db.borrowRecords.push(
+        makeBorrowRecord({ equipmentId: equipment.id, status: "pending_approval" }),
+        makeBorrowRecord({ equipmentId: equipment.id, status: "approved" }),
+        makeBorrowRecord({ equipmentId: equipment.id, status: "returned" }),
+      );
+      const token = await issueToken(harness.jwtService, em.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/equipment/approvals")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].record.status).toBe("pending_approval");
+    });
+
+    it("干事（非 DH/IC/+EM）访问审批队列聚合 → 403", async () => {
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/equipment/approvals")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(403);
+    });
+
+    it("未带 token 返回 401（非 404，验证真 boot 路由已装配）", async () => {
+      const res = await request(harness.app.getHttpServer()).get("/equipment/approvals");
+      expect(res.status).toBe(401);
     });
   });
 });
