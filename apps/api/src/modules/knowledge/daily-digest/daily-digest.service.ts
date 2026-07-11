@@ -68,7 +68,7 @@ export interface DailyDigestFacts {
 
 export type DailyDigestResult =
   | { skipped: true; reason: "disabled" }
-  | { skipped: false; item: KnowledgeItem };
+  | { skipped: false; item: KnowledgeItem; excludedPrivateSessionCount: number };
 
 function isDailyDigestEnabled(): boolean {
   // 《架构》§7：`DAILY_DIGEST_ENABLED` 默认 true。仅当显式设为 "false"
@@ -159,7 +159,11 @@ export class DailyDigestService {
         `${facts.workConversationMessageCount} 条，排除纯闲聊会话 ` +
         `${facts.excludedPrivateSessionCount} 个）`,
     );
-    return { skipped: false, item };
+    // G20 返修（《14》公测前修缮总计划 MT-T45-filter-assert）：把已采集的
+    // excludedPrivateSessionCount 附加到返回值上（纯增量字段，不改变既有
+    // `item` 语义、不改变私聊过滤的采集/排除逻辑本身），使调用方/测试可直接
+    // 断言"确实排除了 N 个纯闲聊会话"，而不必只能间接推断。
+    return { skipped: false, item, excludedPrivateSessionCount: facts.excludedPrivateSessionCount };
   }
 
   /** 采集当日工作信号（结构化，绝不含私聊原文）。 */

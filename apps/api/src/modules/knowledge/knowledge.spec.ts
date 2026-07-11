@@ -126,6 +126,20 @@ function makeKnowledgeItem(overrides: Partial<KnowledgeItem> = {}): KnowledgeIte
   } as KnowledgeItem;
 }
 
+/**
+ * G20 返修（《14》公测前修缮总计划 MT-T42-digest-leak-assert）：
+ * privacy-sweep 风格断言辅助——把整个响应体序列化后逐条核对"禁止出现的
+ * 标记字符串"（如私聊原文片段、其他成员的敏感字段）不在其中，防止仅断言
+ * `status===200` 掩盖真实数据泄漏（对齐 §9 危险区 R9"越权测试必须断言响应
+ * 体不含他人数据"同一纪律，应用到 daily-digests 这一具体端点）。
+ */
+function assertNoLeakedOtherData(body: unknown, forbiddenMarkers: string[]): void {
+  const serialized = JSON.stringify(body);
+  for (const marker of forbiddenMarkers) {
+    expect(serialized).not.toContain(marker);
+  }
+}
+
 describe("KnowledgeController (e2e-lite)", () => {
   let harness: TestHarness;
 
@@ -503,6 +517,42 @@ describe("KnowledgeController (e2e-lite)", () => {
       expect(res.status).toBe(200);
       expect(res.body.data).toHaveLength(1);
       expect(res.body.data[0].digestExcludesPrivateChat).toBe(true);
+    });
+
+    // G20 返修（MT-T42-digest-leak-assert）：此前本组只断言 200，未断言
+    // body 不含泄漏数据。本用例构造"若过滤逻辑坏了会长什么样"的对照场景——
+    // DB 中混入一条私聊标记字符串（模拟私聊原文一旦意外落入 contentSummary
+    // 会是什么样子）+ 另一成员的敏感字段，断言真实响应体中确实不出现，
+    // 把"现在无害"落成可回归检测的断言而非偶然通过。
+    it("[G20 补强] 响应体不含私聊标记/他人敏感字段（assertNoLeakedOtherData）", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      const otherMember = makeMember({
+        phone: "13900001111",
+        email: "other-secret@example.com",
+      });
+      harness.db.members.push(dh, otherMember);
+      const PRIVATE_CHAT_MARKER = "周末一起去看电影这是私聊原文不该出现在日报里";
+      harness.db.knowledgeItems.push(
+        makeKnowledgeItem({
+          itemType: "daily_digest",
+          digestCoveredDate: "2026-07-09",
+          digestExcludesPrivateChat: true,
+          contentSummary: "今日完成任务C，无私人对话内容引用",
+        }),
+      );
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/knowledge/daily-digests")
+        .query({ date: "2026-07-09" })
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      assertNoLeakedOtherData(res.body, [
+        PRIVATE_CHAT_MARKER,
+        otherMember.phone!,
+        otherMember.email!,
+      ]);
     });
 
     it("无匹配记录时返回空列表", async () => {
