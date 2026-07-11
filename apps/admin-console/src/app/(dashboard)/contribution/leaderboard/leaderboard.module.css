@@ -8,34 +8,3 @@
   color: var(--color-muted-foreground);
   font-variant-numeric: tabular-nums;
 }
-
-.selfCard {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-10) var(--space-6);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-background);
-}
-
-.selfRank {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--color-muted-foreground);
-  margin: 0;
-}
-
-.selfScore {
-  font-size: 40px;
-  font-weight: 700;
-  margin: var(--space-1) 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.selfHint {
-  font-size: 13px;
-  color: var(--color-muted-foreground);
-  margin: 0;
-}
