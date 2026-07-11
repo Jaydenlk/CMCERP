@@ -38,6 +38,7 @@ import {
 } from "./borrow-record-state-machine";
 import { detectBorrowConflict } from "./conflict-detector";
 import { UpdateEquipmentCategoryDto } from "./dto/update-equipment-category.dto";
+import { CreateEquipmentCategoryDto } from "./dto/create-equipment-category.dto";
 import { CreateEquipmentDto } from "./dto/create-equipment.dto";
 import { UpdateEquipmentDto } from "./dto/update-equipment.dto";
 import { ListEquipmentQueryDto } from "./dto/list-equipment-query.dto";
@@ -86,6 +87,34 @@ export class EquipmentService {
   async listCategories() {
     const categories = await this.categoryRepo.find();
     return { data: categories };
+  }
+
+  // ---------------------------------------------------------------------
+  // POST /equipment/categories（G8，docs/14 §4 缺口台账——《接口》§3.5 原表格
+  // 未登记本端点，`update-equipment-category.dto.ts` 头部注释记录了此前"KISS
+  // 不擅自新增"的决定；docs/17 任务卡 C-3 明确要求补齐，权限门照抄
+  // `updateCategory()`（同一张表"分级调整"行的既有写操作角色门，不自创
+  // 权限规则）。
+  // ---------------------------------------------------------------------
+
+  async createCategory(callerId: string, dto: CreateEquipmentCategoryDto) {
+    const caller = await this.getCallerContext(callerId);
+    this.assertDHOrEquipmentManager(caller.roleCodes);
+
+    // 名称唯一（实体列 `unique: true`，此处提前查库给出用户可读文案，同
+    // 《接口》§3.5 `POST /equipment` 行"编号重复 → VALIDATION_FAILED"同一
+    // 错误码约定，不等到 DB 唯一约束报错才处理）。
+    const existing = await this.categoryRepo.findOneBy({ name: dto.name });
+    if (existing) {
+      throw validationFailed("这个设备类别名称已经存在了，换一个名字试试");
+    }
+
+    const category = this.categoryRepo.create({
+      name: dto.name,
+      tier: dto.tier,
+    });
+    const saved = await this.categoryRepo.save(category);
+    return { category: saved };
   }
 
   // ---------------------------------------------------------------------
@@ -420,6 +449,46 @@ export class EquipmentService {
 
     const records = await this.borrowRecordRepo.find({ where });
     return { data: records };
+  }
+
+  // ---------------------------------------------------------------------
+  // GET /equipment/approvals（G10，docs/14 §4 缺口台账）——借还审批队列聚合
+  // 视图，供 `admin-console/src/app/api/equipment/approvals/route.ts` 消费
+  // （该 route.ts 头部注释已记录：真实端点当时只支持单一 subjectId 查询，
+  // 前端自行拼 3 次调用+内存 join；其中 `GET /equipment?pageSize=100` 受
+  // `MAX_PAGE_SIZE=100` 硬顶，设备总数超过 100 时 join 会漏掉超出部分对应
+  // 的 equipment/category 详情——已知缺口，本次登记为 G10）。
+  //
+  // 修法：本方法不改 `listEquipment()` 对外的分页契约（`MAX_PAGE_SIZE=100`
+  // 是仓库级约定，`task/`/`org/`/`knowledge/`/`notification/`/`project/`/
+  // `recruitment/`/`privacy/` 等 8 个模块共用同一常量，单独放宽某个端点的
+  // 单页上限会制造契约不一致——不改语义，机械修复）。真正的漏拉根因是
+  // "HTTP 往返在单页截断"，不是"仓储查询本身有硬顶"——`listEquipment()`
+  // 内部其实用 `equipmentRepo.find({...})` 已一次性取出全表（分页只发生在
+  // 内存 slice、服务返回给 HTTP 层那一步），聚合场景不需要经过那次 HTTP
+  // 形状截断，直接在服务内部对同一份仓储数据做全量查询+内存 join，天然不
+  // 漏（等价于"内部翻页直到取完"，但因为底层查询本就不分页，聚合直接一次
+  // 拿全量即是该循环收敛后的结果，避免为已经全量的数据重复发多次往返）。
+  // ---------------------------------------------------------------------
+
+  async listApprovalsAggregate(callerId: string) {
+    const caller = await this.getCallerContext(callerId);
+    this.assertDHOrEquipmentManager(caller.roleCodes);
+
+    const records = await this.borrowRecordRepo.find({ where: { status: "pending_approval" } });
+    const equipmentList = await this.equipmentRepo.find({});
+    const categories = await this.categoryRepo.find();
+
+    const equipmentById = new Map(equipmentList.map((e) => [e.id, e]));
+    const categoryById = new Map(categories.map((c) => [c.id, c]));
+
+    const data = records.map((record) => {
+      const equipment = equipmentById.get(record.equipmentId) ?? null;
+      const category = equipment ? categoryById.get(equipment.categoryId) ?? null : null;
+      return { record, equipment, category };
+    });
+
+    return { data };
   }
 
   // ---------------------------------------------------------------------

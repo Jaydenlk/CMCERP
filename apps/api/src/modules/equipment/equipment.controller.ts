@@ -24,6 +24,7 @@ import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { EquipmentService } from "./equipment.service";
 import { appHttpError } from "../auth/http-error.util";
 import { UpdateEquipmentCategoryDto } from "./dto/update-equipment-category.dto";
+import { CreateEquipmentCategoryDto } from "./dto/create-equipment-category.dto";
 import { CreateEquipmentDto } from "./dto/create-equipment.dto";
 import { UpdateEquipmentDto } from "./dto/update-equipment.dto";
 import { ListEquipmentQueryDto } from "./dto/list-equipment-query.dto";
@@ -59,6 +60,14 @@ export class EquipmentController {
   @VisibilityScope("SELF|DH+|+PL|+EM|+SA")
   listCategories() {
     return this.equipmentService.listCategories();
+  }
+
+  // G8（docs/14 §4 缺口台账）：《接口》§3.5 原表格未登记本端点，权限门照抄
+  // 同表"分级调整"行（`PATCH categories/:id`）既有写操作角色门。
+  @Post("categories")
+  @VisibilityScope("DH+|+EM")
+  createCategory(@Req() req: AuthenticatedRequest, @Body() dto: CreateEquipmentCategoryDto) {
+    return this.equipmentService.createCategory(req.user.memberId, dto);
   }
 
   // 《接口》§3.5 行2
@@ -145,5 +154,15 @@ export class EquipmentController {
   @VisibilityScope("SELF|DH+|+EM")
   listBorrowRecords(@Req() req: AuthenticatedRequest, @Query() query: ListBorrowRecordsQueryDto) {
     return this.equipmentService.listBorrowRecords(req.user.memberId, query);
+  }
+
+  // G10（docs/14 §4 缺口台账）：借还审批队列聚合视图，权限门与
+  // `equipment.service.ts` `isDHOrEquipmentManager()` 判据一致（DH/IC/+EM），
+  // 与 `admin-console` 侧此前的入口判断口径一致（见 `equipment.service.ts`
+  // `listApprovalsAggregate()` 头部注释）。
+  @Get("approvals")
+  @VisibilityScope("DH+|+EM")
+  listApprovalsAggregate(@Req() req: AuthenticatedRequest) {
+    return this.equipmentService.listApprovalsAggregate(req.user.memberId);
   }
 }

@@ -21,6 +21,7 @@
 import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, Repository } from "typeorm";
+import { isUUID } from "class-validator";
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { TimetableSlot } from "../org/timetable/entities/timetable-slot.entity";
@@ -35,7 +36,12 @@ import { BorrowRecord } from "../equipment/entities/borrow-record.entity";
 import { ContributionLedgerEntry } from "../contribution/entities/contribution-ledger-entry.entity";
 import { OverviewQueryDto } from "./dto/overview-query.dto";
 import { ExportQueryDto } from "./dto/export-query.dto";
-import { exportQueued, forbiddenVisibility, notFound } from "./dashboard-http-error.util";
+import {
+  exportQueued,
+  forbiddenVisibility,
+  notFound,
+  validationFailed,
+} from "./dashboard-http-error.util";
 
 /**
  * 《接口》§3.8 行1 判据原文"任务总览/人员负载热力/项目进度/设备使用/贡献
@@ -137,6 +143,14 @@ export class DashboardService {
   // ---------------------------------------------------------------------
 
   async getProjectDashboard(callerId: string, projectId: string) {
+    // G12（docs/14 §4 缺口台账）：非 UUID 的 `:id` 若直接进 `findOneBy` 会被
+    // TypeORM 原样拼进 SQL，Postgres 对非法 UUID 字面量抛 `22P02`，未被本仓库
+    // 任何异常过滤器转译，最终以 500 落地——不是"记录不存在"（404 语义），
+    // 是"请求格式本身不对"，故在查库前提前拦截返回 400。
+    if (!isUUID(projectId)) {
+      throw validationFailed("项目 id 格式不对，检查一下再试");
+    }
+
     const caller = await this.getCallerContext(callerId);
     const project = await this.projectRepo.findOneBy({ id: projectId });
     if (!project) throw notFound("没找到这个项目，可能已经被删掉了");

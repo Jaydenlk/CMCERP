@@ -11,6 +11,7 @@ import { MemberSkill } from "../entities/member-skill.entity";
 import { RoleAssignment } from "../entities/role-assignment.entity";
 import { Task } from "../../task/entities/task.entity";
 import { TaskAssignment } from "../../task/entities/task-assignment.entity";
+import { BorrowRecord } from "../../equipment/entities/borrow-record.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -31,6 +32,9 @@ export class FakeOrgDb {
   roleAssignments: RoleAssignment[] = [];
   tasks: Task[] = [];
   taskAssignments: TaskAssignment[] = [];
+  // G17（docs/14 §4 缺口台账）：`computeDepartureClearance()` 回填真实
+  // `BorrowRecord` 查询所需的测试替身表。
+  borrowRecords: BorrowRecord[] = [];
 }
 
 export class FakeMemberRepo {
@@ -142,5 +146,14 @@ export class FakeTaskAssignmentRepo {
 
   async find(opts: { where?: Partial<TaskAssignment> } = {}): Promise<TaskAssignment[]> {
     return this.db.taskAssignments.filter((a) => matchesPartial(a, opts.where ?? {}));
+  }
+}
+
+/** G17（docs/14 §4 缺口台账）：`computeDepartureClearance()` 回填用测试替身。 */
+export class FakeBorrowRecordRepo {
+  constructor(private readonly db: FakeOrgDb) {}
+
+  async find(opts: { where?: Partial<BorrowRecord> } = {}): Promise<BorrowRecord[]> {
+    return this.db.borrowRecords.filter((b) => matchesPartial(b, opts.where ?? {}));
   }
 }
