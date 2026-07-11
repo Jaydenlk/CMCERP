@@ -2,27 +2,42 @@
 
 // 部门排行榜 —— 《任务卡》T22 交付物。
 //
-// ★ 排行榜脱敏 = 角色分级（2026-07-09 用户拍板，非卡片默认"仅排名脱敏"，
-// 详见 `mock-contribution-service.ts` `getLeaderboard()` 头部注释的完整口径
-// 与"待 MT-T20b 后端对齐"披露）：
-//   - 部长及以上（DH+）：看到完整排行榜，仅排名脱敏——全部名次可见，
-//     但只有自己那一行显示具体分数，他人分数显示"—"。
-//   - 干事（ST）：完全看不到排行榜列表，只看到"我自己"这一张卡片
-//     （名次+本人分数），不渲染任何他人信息，哪怕是脱敏后的名次。
+// ★ 2026-07-10 返修（fanout/contribution 收口）：本页原先渲染的是旧
+// mock BFF 自造的 `{view: "rank_masked"|"self_only"}` 分级 shape（脱敏/
+// 干事-部长两套视图完全由前端自己拼的字段决定）。真实后端
+// `contribution.service.ts#getLeaderboard()`（120-123 行）已经在查询层
+// 做完二级判断，直接返回 `{data: [{rank, memberId, totalScore?}]}`——
+// DH+ 拿到的每行带 `totalScore`，非 DH+（干事）拿到的每行**没有**
+// `totalScore` 字段，也没有 `view` 字段。旧 shape 与真后端不匹配 → 页面
+// 两个分支条件都命不中 → 空白。
 //
-// 权限口子复用（硬约束"不得前端另开权限口子"）：本页不做"前端按钮切换查看
-// 模式"，UI 分支完全由后端（mock BFF）响应体的 `view` 字段决定——前端只是
-// "画后端告诉它能看到的东西"，不自行判断当前用户角色后决定隐藏/显示字段
-// （那样等于前端自己维护一份权限逻辑副本，任务卡红线明确禁止）。
+// 红线复述（R9"前端不自造脱敏，只忠实渲染后端"）：本页现在只按 `data`
+// 数组本身渲染——某行有没有 `totalScore` 完全由后端决定，前端不判断
+// 当前登录者是谁、是不是部长，也不去猜"这一行是不是我自己"（真后端目前
+// 没有下发 `isSelf`/`memberName` 字段，前端不得为了好看而编造）。
+// `totalScore` 缺失时该行分数列显示"—"，这不是前端脱敏判断，只是
+// "字段不存在就没有可显示的值"的忠实渲染。
+//
+// 成员姓名缺口：真后端响应体只有 `memberId`，没有 `memberName`（对比旧
+// mock 会带姓名）。本页不跨模块臆造一个成员姓名查询去拼接——那不在
+// 本次接线任务范围内（真后端 `GET /contribution/leaderboard` 本身没有
+// 关联查询成员表返回姓名），直接显示 `memberId` 忠实反映当前后端能力，
+// 已登记为后端缺口（见任务收尾汇报）。
 import { useEffect, useState } from "react";
-import { Badge, Table, type TableColumn } from "@mediahub/ui-desktop";
+import { Table, type TableColumn } from "@mediahub/ui-desktop";
 import { ContributionTabs } from "../ContributionTabs";
 import styles from "../contribution.module.css";
 import pageStyles from "./leaderboard.module.css";
 
-type LeaderboardResponse =
-  | { view: "rank_masked"; data: { rank: number; memberId: string; memberName: string; totalScore: number | null; isSelf: boolean }[] }
-  | { view: "self_only"; self: { rank: number; memberId: string; memberName: string; totalScore: number; isSelf: true } | null };
+interface LeaderboardRow {
+  rank: number;
+  memberId: string;
+  totalScore?: number;
+}
+
+interface LeaderboardResponse {
+  data: LeaderboardRow[];
+}
 
 export default function LeaderboardPage(): React.ReactElement {
   const [result, setResult] = useState<LeaderboardResponse | null>(null);
@@ -48,22 +63,14 @@ export default function LeaderboardPage(): React.ReactElement {
     };
   }, []);
 
-  const columns: TableColumn<{ rank: number; memberId: string; memberName: string; totalScore: number | null; isSelf: boolean }>[] = [
+  const columns: TableColumn<LeaderboardRow>[] = [
     { key: "rank", header: "名次", width: "80px", render: (row) => `第 ${row.rank} 名` },
-    {
-      key: "memberName",
-      header: "成员",
-      render: (row) => (
-        <span>
-          {row.memberName}
-          {row.isSelf ? <Badge tone="info">我</Badge> : null}
-        </span>
-      ),
-    },
+    { key: "memberId", header: "成员", render: (row) => row.memberId },
     {
       key: "totalScore",
       header: "加权贡献分",
-      render: (row) => (row.totalScore === null ? <span className={pageStyles.masked}>— 已脱敏</span> : `${row.totalScore} 分`),
+      render: (row) =>
+        typeof row.totalScore === "number" ? `${row.totalScore} 分` : <span className={pageStyles.masked}>—</span>,
     },
   ];
 
@@ -80,25 +87,10 @@ export default function LeaderboardPage(): React.ReactElement {
         {error ? <p className={styles.errorBanner}>{error}</p> : null}
         {!error && result === null ? <div className={styles.loading}>加载中…</div> : null}
 
-        {!error && result?.view === "rank_masked" ? (
+        {!error && result !== null ? (
           <>
-            <p className={pageStyles.hint}>部门排行榜 · 仅排名脱敏——你可以看到全部名次和自己的分数，其他人的具体分数不显示</p>
+            <p className={pageStyles.hint}>部门排行榜 · 具体分数是否显示由权限决定，未显示分数的行为"—"</p>
             <Table columns={columns} rows={result.data} rowKey={(row) => row.memberId} emptyMessage="暂无排行数据" />
-          </>
-        ) : null}
-
-        {!error && result?.view === "self_only" ? (
-          <>
-            <p className={pageStyles.hint}>干事视角只能看到自己的贡献，看不到部门排行榜（需要部长及以上权限）</p>
-            {result.self ? (
-              <div className={pageStyles.selfCard}>
-                <p className={pageStyles.selfRank}>第 {result.self.rank} 名</p>
-                <p className={pageStyles.selfScore}>{result.self.totalScore} 分</p>
-                <p className={pageStyles.selfHint}>本学期加权贡献分</p>
-              </div>
-            ) : (
-              <p className={styles.subtitle}>还没有贡献记录，暂时排不上名次</p>
-            )}
           </>
         ) : null}
       </section>
