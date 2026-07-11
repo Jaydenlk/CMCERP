@@ -24,6 +24,37 @@ export async function readRealJwt(): Promise<string | null> {
   return store.get(REAL_SESSION_COOKIE_NAME)?.value ?? null;
 }
 
+/**
+ * 【接线】fanout/schedule 新增：从真实 JWT 的 `sub` claim 解出当前调用者
+ * `memberId`，供需要"我自己是谁"的 route.ts 使用（例如 `GET /schedule/conflicts`
+ * 的 `memberId` 是必填 query，前端页面查"我自己"的冲突时需要先知道自己的
+ * memberId）。
+ *
+ * 这不是新增鉴权判断——只是读取已经放进 `Authorization: Bearer` 里、真实
+ * `JwtStrategy.validate()` 本就用同一个 `sub` claim 算出 `req.user.memberId`
+ * 的那份数据（`apps/api/src/modules/auth/strategies/jwt.strategy.ts`
+ * `payload.sub` → `memberId`）。本函数只做 base64url payload 解码取值，不做
+ * 签名/过期/黑名单校验（这三项校验职责仍完全在真实后端 `JwtAuthGuard`，
+ * 本函数拿到的 memberId 仅用于拼 query 参数，最终请求仍经真实 Guard 二次
+ * 校验，越权/过期 token 拼出的 query 一样会被真实端点拒绝，不构成绕过）。
+ *
+ * `GET /auth/me` 本身仍是 mock 路由（登录流程整体迁移不在本卡范围，见
+ * docs/11 §4.2 第1点），这里不依赖它。
+ */
+export async function readRealJwtMemberId(): Promise<string | null> {
+  const token = await readRealJwt();
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const payloadJson = Buffer.from(parts[1]!, "base64url").toString("utf8");
+    const payload = JSON.parse(payloadJson) as { sub?: unknown };
+    return typeof payload.sub === "string" ? payload.sub : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 真实 apps/api 的服务端内网 base url（docs/11 §4.2 第4步新增环境变量，见 .env.example）。 */
 export function apiInternalBaseUrl(): string {
   const url = process.env.API_INTERNAL_BASE_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL;
