@@ -1,8 +1,20 @@
-// 客户端设备 API 封装 —— 页面组件通过本文件调用 `src/app/api/equipment/**/route.ts`，
-// 不直接 fetch 裸路径（同 `task-api-client.ts` 既有分层约定）。
-// 响应/错误包络对齐《接口设计》§1.3。
-import { readSession } from "./session";
-import { MOCK_MEMBER_HEADER } from "./mock-request-identity";
+// 客户端设备 API 封装 —— 页面组件通过本文件调用真实/mock 设备接口，不直接
+// fetch 裸路径（同 `task-api-client.ts` 既有分层约定：页面依赖"看得见的函数
+// 签名"，不依赖内部实现）。响应/错误包络对齐《接口设计》§1.3。
+//
+// 【接线】fanout/equipment：全部 4 个导出函数已从"fetch('/api/equipment/**')
+// 打本地 mock route.ts"改为直调 `real-equipment-api-client.ts`（真实
+// apps/api，真 JWT），同 `task-api-client.ts` `fetchMyTasks()` 试点先例。
+// `src/app/api/equipment/**/route.ts` 三个文件因此被删除（不再有任何调用方，
+// 见 runbook）。
+import {
+  RealEquipmentApiError,
+  fetchRealEquipmentCategories,
+  fetchRealEquipmentList,
+  fetchRealMyBorrowRecords,
+  submitRealBorrowRequest,
+  type SubmitBorrowRequestInput,
+} from "./real-equipment-api-client";
 import type { MockBorrowRecord, MockEquipment, MockEquipmentCategory } from "./mock-equipment-data";
 
 export class EquipmentApiError extends Error {
@@ -14,64 +26,45 @@ export class EquipmentApiError extends Error {
   }
 }
 
-function authHeaders(): HeadersInit {
-  const session = readSession();
-  return {
-    "Content-Type": "application/json",
-    ...(session ? { [MOCK_MEMBER_HEADER]: session.member.id } : {}),
-  };
-}
-
-async function parseOrThrow<T>(response: Response): Promise<T> {
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const code = body?.error?.code ?? "INTERNAL_ERROR";
-    const message = body?.error?.message ?? "系统开小差了，请稍后再试";
-    throw new EquipmentApiError(code, message);
+function rethrowAsEquipmentApiError(err: unknown): never {
+  if (err instanceof RealEquipmentApiError) {
+    throw new EquipmentApiError(err.code, err.message);
   }
-  return body as T;
+  throw err;
 }
 
 export async function fetchEquipmentCategories(): Promise<MockEquipmentCategory[]> {
-  const response = await fetch("/api/equipment/categories", {
-    headers: authHeaders(),
-    cache: "no-store",
-  });
-  const body = await parseOrThrow<{ data: MockEquipmentCategory[] }>(response);
-  return body.data;
+  try {
+    return await fetchRealEquipmentCategories();
+  } catch (err) {
+    rethrowAsEquipmentApiError(err);
+  }
 }
 
 export async function fetchEquipmentList(): Promise<MockEquipment[]> {
-  const response = await fetch("/api/equipment", { headers: authHeaders(), cache: "no-store" });
-  const body = await parseOrThrow<{ data: MockEquipment[] }>(response);
-  return body.data;
+  try {
+    return await fetchRealEquipmentList();
+  } catch (err) {
+    rethrowAsEquipmentApiError(err);
+  }
 }
 
 export async function fetchMyBorrowRecords(): Promise<MockBorrowRecord[]> {
-  const response = await fetch("/api/equipment/borrow-records", {
-    headers: authHeaders(),
-    cache: "no-store",
-  });
-  const body = await parseOrThrow<{ data: MockBorrowRecord[] }>(response);
-  return body.data;
+  try {
+    return await fetchRealMyBorrowRecords();
+  } catch (err) {
+    rethrowAsEquipmentApiError(err);
+  }
 }
 
-export interface SubmitBorrowRequestInput {
-  equipmentId: string;
-  requestedStartAt: string;
-  requestedEndAt: string;
-  conditionPhotoAttachment?: string;
-  signatureAttachment?: string;
-}
+export type { SubmitBorrowRequestInput };
 
 export async function submitBorrowRequest(
   input: SubmitBorrowRequestInput,
 ): Promise<MockBorrowRecord> {
-  const response = await fetch("/api/equipment/borrow-records", {
-    method: "POST",
-    headers: authHeaders(),
-    body: JSON.stringify(input),
-  });
-  const body = await parseOrThrow<{ data: MockBorrowRecord }>(response);
-  return body.data;
+  try {
+    return await submitRealBorrowRequest(input);
+  } catch (err) {
+    rethrowAsEquipmentApiError(err);
+  }
 }
