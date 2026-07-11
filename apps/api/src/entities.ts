@@ -59,6 +59,10 @@ import { ConversationSession } from "./modules/bot/entities/conversation-session
 import { ConversationMessage } from "./modules/bot/entities/conversation-message.entity";
 import { BotActionLog } from "./modules/bot/entities/bot-action-log.entity";
 import { Delegation } from "./modules/bot/delegation/entities/delegation.entity";
+import { Announcement } from "./modules/announcement/entities/announcement.entity";
+import { AnnouncementRevision } from "./modules/announcement/entities/announcement-revision.entity";
+import { AnnouncementPublication } from "./modules/announcement/entities/announcement-publication.entity";
+import { AnnouncementRecipient } from "./modules/announcement/entities/announcement-recipient.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -121,4 +125,10 @@ export const ALL_ENTITIES = [
   // T48a 新增（代理式多方沟通/委托域，docs/09-T48-代理式多方沟通-设计.md §3.1；
   // 《数据模型》本身未收录，本域是设计定稿后新增，权威来源见 docs/09）：
   Delegation,
+  // ANN-1 新增（公告域：Announcement/Revision/Publication/Recipient outbox，
+  // docs/17 §4）：
+  Announcement,
+  AnnouncementRevision,
+  AnnouncementPublication,
+  AnnouncementRecipient,
 ] as const;
