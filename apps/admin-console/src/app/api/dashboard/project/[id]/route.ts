@@ -1,28 +1,28 @@
-// `GET /dashboard/project/:id` mock —— 《接口》§3.8 行2。
+// `GET /dashboard/project/:id` —— 《接口》§3.8 行2（权限 `DH+`|`+PL`(本组)）。
+//
+// 【接线：mock → 真实 apps/api】沿用 equipment 试点确立的薄代理模式，见
+// `../overview/route.ts` 头部注释。真实后端 `getProjectDashboard()` 内部按
+// `VisibilityGuard` + service 层"非 DH+ 需为本组组长"双重校验（见
+// `dashboard.service.ts`），本层不做任何额外的权限判断或字段裁剪。
 import { NextRequest, NextResponse } from "next/server";
-import { readMockSession } from "../../../../../lib/mock-session";
-import { computeMockRoleCodes } from "../../../../../lib/mock-role";
-import { getProjectDashboard, MockDashboardError } from "../../../../../lib/mock-dashboard-service";
+import { RealApiError, fetchRealApi, forwardRealApiResponseBody } from "../../../../../lib/real-session";
 
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<NextResponse> {
-  const session = await readMockSession();
-  if (!session) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHENTICATED", message: "登录状态过期了，重新登录一下" } },
-      { status: 401 },
-    );
-  }
-  const caller = { memberId: session.memberId, roleCodes: computeMockRoleCodes(session) };
   const { id } = await params;
+
   try {
-    const data = getProjectDashboard(caller, id);
-    return NextResponse.json({ data });
+    const response = await fetchRealApi(`/dashboard/project/${encodeURIComponent(id)}`);
+    const body = await forwardRealApiResponseBody(response);
+    return NextResponse.json(body, { status: response.status });
   } catch (err) {
-    if (err instanceof MockDashboardError) {
-      return NextResponse.json(err.toBody(), { status: err.status });
+    if (err instanceof RealApiError) {
+      return NextResponse.json(
+        { error: { code: err.code, message: err.message } },
+        { status: err.status },
+      );
     }
     throw err;
   }
