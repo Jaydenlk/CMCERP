@@ -1,28 +1,34 @@
-// `POST /equipment/borrow-records/:id/return` mock —— 《接口》§3.5 行9。
+// `POST /equipment/borrow-records/:id/return` —— 《接口》§3.5 行10。
 // 归还确认成功后 Equipment.status 回 available（trap-6：两套状态机唯一联动点之一，
-// 详见 `mock-equipment-service.ts` `confirmReturn()` 头注释）。
+// 真实联动逻辑见 `equipment.service.ts` `returnBorrowRecord()` →
+// `applyEquipmentStatusTransition()`，本层不重复联动判断）。
+//
+// 【接线】fanout/equipment：薄代理转发真实 apps/api。权限（借用人本人或
+// `DH+|+EM`）判断下沉真实服务层（R9：本层不重复判断），无 body。真实端点
+// 返回 `{ borrowRecord }`，改写为既有页面消费的 `{ data }` 包络。
 import { NextRequest, NextResponse } from "next/server";
-import { readMockSession } from "../../../../../../lib/mock-session";
-import { MockEquipmentError, confirmReturn } from "../../../../../../lib/mock-equipment-service";
+import { RealApiError, fetchRealApi, forwardRealApiResponseBody } from "../../../../../../lib/real-session";
 
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<NextResponse> {
-  const session = await readMockSession();
-  if (!session) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHENTICATED", message: "登录状态过期了，重新登录一下" } },
-      { status: 401 },
-    );
-  }
   const { id } = await params;
   try {
-    const result = confirmReturn(id);
-    return NextResponse.json({ data: result });
+    const response = await fetchRealApi(`/equipment/borrow-records/${id}/return`, {
+      method: "POST",
+    });
+    const body = (await forwardRealApiResponseBody(response)) as { borrowRecord?: unknown };
+    if (!response.ok) {
+      return NextResponse.json(body, { status: response.status });
+    }
+    return NextResponse.json({ data: body.borrowRecord }, { status: response.status });
   } catch (err) {
-    if (err instanceof MockEquipmentError) {
-      return NextResponse.json(err.toBody(), { status: err.status });
+    if (err instanceof RealApiError) {
+      return NextResponse.json(
+        { error: { code: err.code, message: err.message } },
+        { status: err.status },
+      );
     }
     throw err;
   }

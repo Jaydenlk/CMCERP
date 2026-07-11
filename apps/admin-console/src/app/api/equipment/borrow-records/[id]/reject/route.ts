@@ -1,33 +1,35 @@
-// `POST /equipment/borrow-records/:id/reject` mock —— 《接口》§3.5 行7。
+// `POST /equipment/borrow-records/:id/reject` —— 《接口》§3.5 行8。
+//
+// 【接线】fanout/equipment：薄代理转发真实 apps/api，同 `../approve/route.ts`
+// 同一模式。角色权限（`DH+|+EM`）判断下沉到真实 `equipment.service.ts`
+// `rejectBorrowRecord()` + VisibilityGuard，本层不重复判断（R9）。真实端点
+// 返回 `{ borrowRecord }`，改写为既有页面消费的 `{ data }` 包络。body
+// `{ reason }` 原样透传（真实 `RejectBorrowRecordDto` 同形状）。
 import { NextRequest, NextResponse } from "next/server";
-import { readMockSession } from "../../../../../../lib/mock-session";
-import { MockEquipmentError, rejectBorrowRecord } from "../../../../../../lib/mock-equipment-service";
+import { RealApiError, fetchRealApi, forwardRealApiResponseBody } from "../../../../../../lib/real-session";
 
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<NextResponse> {
-  const session = await readMockSession();
-  if (!session) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHENTICATED", message: "登录状态过期了，重新登录一下" } },
-      { status: 401 },
-    );
-  }
-  if (session.baseRole !== "department_head" && session.baseRole !== "chair") {
-    return NextResponse.json(
-      { error: { code: "FORBIDDEN", message: "只有部长或器材管理员可以审批借用申请" } },
-      { status: 403 },
-    );
-  }
   const { id } = await params;
-  const body = await request.json().catch(() => ({}));
+  const payload = await request.json().catch(() => ({}));
   try {
-    const record = rejectBorrowRecord(id, body.reason);
-    return NextResponse.json({ data: record });
+    const response = await fetchRealApi(`/equipment/borrow-records/${id}/reject`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const body = (await forwardRealApiResponseBody(response)) as { borrowRecord?: unknown };
+    if (!response.ok) {
+      return NextResponse.json(body, { status: response.status });
+    }
+    return NextResponse.json({ data: body.borrowRecord }, { status: response.status });
   } catch (err) {
-    if (err instanceof MockEquipmentError) {
-      return NextResponse.json(err.toBody(), { status: err.status });
+    if (err instanceof RealApiError) {
+      return NextResponse.json(
+        { error: { code: err.code, message: err.message } },
+        { status: err.status },
+      );
     }
     throw err;
   }
