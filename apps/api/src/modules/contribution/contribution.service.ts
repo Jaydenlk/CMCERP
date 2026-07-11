@@ -34,7 +34,7 @@ import {
   toMemberBadgeView,
   toWeightConfigView,
 } from "./contribution-view.util";
-import { pickEffectiveWeightSnapshot } from "./scoring";
+import { isScoringEligible, pickEffectiveWeightSnapshot } from "./scoring";
 
 const WEIGHT_DIMENSIONS: ContributionWeightDimension[] = [
   "difficulty",
@@ -92,35 +92,79 @@ export class ContributionService {
   // GET /contribution/leaderboard（《接口》§3.6 行2）
   // ---------------------------------------------------------------------
 
+  // G3/G6（用户拍板，逐字执行）：三档可见性 + 行内 memberName，查询层强制
+  // 实现（R9），不在 controller/前端裁剪：
+  //   ①干事无 KPI 的部长/指导老师/主席（DH+ 及以上）不计分、不上榜、不参与
+  //     排名——`isScoringEligible()`（唯一判据入口，同 `scoring.ts` 头部
+  //     "跳过 DH+"一节）把行集合过滤到仅 `staff`（ST）成员，此为查询层强制
+  //     过滤，DH+ 及以上成员即使有历史流水也绝不出现在行集合里。系统管理员
+  //     （`+SA` 叠加角色，见《总纲》断点区 2026-07-12 拍板"SA 按部长+同等或
+  //     全见处理"）与部长同档处理——同样不计分/不上榜/不参与排名，即使其
+  //     `baseRole='staff'`：`eligibleMembers` 额外排除当前持有生效
+  //     `system_admin` 角色任命的成员（`isScoringEligible(m.baseRole)` 本身
+  //     不变，纯函数仍只按 `baseRole` 判断，SA 排除是本方法这一层叠加的
+  //     独立过滤，不污染 `scoring.ts` 的判据签名）。
+  //   ②干事（ST）只返回自己一行——在全体 ST 排行中的真实名次 + 自己的真实
+  //     分数（不脱敏；旧实现"仅排名不含分值"的脱敏口径已被本次用户拍板取代，
+  //     REST 层 `contribution.spec.ts` 对应旧断言需同步更新，见交付报告）。
+  //   ③部长（DH）及以上/`+SA` 返回全部干事行 + 真实分数——`isDHPlus()` 同时
+  //     检查 `roleCodes` 内的 `"+SA"`（见该方法定义处说明）。
   async getLeaderboard(callerId: string, query: LeaderboardQueryDto) {
     const caller = await this.getCallerContext(callerId);
 
     const memberWhere: Record<string, unknown> = {};
     if (query.department) memberWhere.department = query.department;
     const members = await this.memberRepo.find({ where: memberWhere });
-    const memberIds = new Set(members.map((m) => m.id));
+    // 唯一判据入口：`isScoringEligible()` 是行集合是否含某成员的**唯一**
+    // baseRole 侧过滤点（不额外叠加 DB 层 `baseRole` 查询条件），确保"部长
+    // 无 KPI 不上榜"这条业务判据只有一处实现，不会出现查询条件和判据函数
+    // 各说各话、未来改一处忘改另一处的分裂风险（同 `isDeclineEventNegative()`
+    // 设计原则）。SA 排除是叠加角色侧的独立判据（见上方注释），与
+    // `isScoringEligible()` 各自负责一个维度，用 `&&` 合并。
+    const activeSystemAdminAssignments = await this.roleAssignmentRepo.find({
+      where: { roleType: "system_admin", endedAt: IsNull() },
+    });
+    const systemAdminMemberIds = new Set(
+      activeSystemAdminAssignments.map((a) => a.memberId),
+    );
+    const eligibleMembers = members.filter(
+      (m) => isScoringEligible(m.baseRole) && !systemAdminMemberIds.has(m.id),
+    );
+    const memberById = new Map(eligibleMembers.map((m) => [m.id, m]));
 
     const allEntries = await this.ledgerRepo.find();
     const totals = new Map<string, number>();
     for (const entry of allEntries) {
-      if (!memberIds.has(entry.memberId)) continue;
+      if (!memberById.has(entry.memberId)) continue;
       if (query.fromDate && entry.createdAt.getTime() < new Date(query.fromDate).getTime()) continue;
       if (query.toDate && entry.createdAt.getTime() > new Date(query.toDate).getTime()) continue;
       const delta = entry.isNegative ? -Number(entry.weightedScore) : Number(entry.weightedScore);
       totals.set(entry.memberId, (totals.get(entry.memberId) ?? 0) + delta);
     }
+    // 分值为 0（无流水）的 ST 成员仍需出现在行集合里（"干事只见自己一行"须
+    // 对零分新人也成立），故以 `eligibleMembers` 而非 `totals` 的 key 集合
+    // 为行集合基准。
+    for (const member of eligibleMembers) {
+      if (!totals.has(member.id)) totals.set(member.id, 0);
+    }
 
     const ranked = [...totals.entries()]
       .sort((a, b) => b[1] - a[1])
-      .map(([memberId, totalScore], index) => ({ rank: index + 1, memberId, totalScore }));
+      .map(([memberId, totalScore], index) => ({
+        rank: index + 1,
+        memberId,
+        memberName: memberById.get(memberId)?.name ?? null,
+        totalScore,
+      }));
 
-    // 干事（`ST`）只看脱敏排行——仅排名不显示他人具体分值（《接口》§3.6
-    // open_questions"暂定仅排名脱敏"，本任务按此口径落地，待用户最终确认
-    // 更细粒度口径前不展示具体分值给非 DH+ 角色）。
     if (this.isDHPlus(caller.roleCodes)) {
       return { data: ranked };
     }
-    return { data: ranked.map(({ rank, memberId }) => ({ rank, memberId })) };
+    // 干事：只返回自己一行（在全 ST 排行中的名次 + 自己的真实分数）。行集合
+    // 本就已限定仅 ST 成员，调用者若不在 `ranked` 里（如调用者本身是 DH+ 却
+    // 因数据异常落到这个分支，或调用者是 ST 但恰好不在本次 `department`
+    // 过滤范围内）返回空数组，不得回退成展示他人数据。
+    return { data: ranked.filter((row) => row.memberId === callerId) };
   }
 
   // ---------------------------------------------------------------------
@@ -206,6 +250,55 @@ export class ContributionService {
   }
 
   // ---------------------------------------------------------------------
+  // GET /contribution/badges/members（G7，新增聚合端点）
+  // ---------------------------------------------------------------------
+  // 徽章获得者聚合：badge → 获得成员列表（含 memberName + awardedAt）。
+  // 《接口设计》§3.6 原表未登记本端点（本任务范围内最小设计，见交付报告
+  // 披露）；可见性口径 P-6 未拍板，按 R3/R9 保守默认：ST 只见自己获得的
+  // 徽章，DH+ 见全部成员的获得记录——查询层过滤，不在 controller 裁剪。
+  async getMemberBadges(callerId: string) {
+    const caller = await this.getCallerContext(callerId);
+    const isDHPlus = this.isDHPlus(caller.roleCodes);
+
+    const memberBadges = await this.memberBadgeRepo.find();
+    const scoped = isDHPlus
+      ? memberBadges
+      : memberBadges.filter((mb) => mb.memberId === callerId);
+
+    // 用 in-memory 过滤而非 TypeORM 数组 where（OR 语义）——与
+    // `getLeaderboard()` 同一取舍：本模块测试替身 `FakeContributionDb` 只
+    // 支持单一 `where` 对象（见 `test-support/fake-contribution-db.ts`
+    // `matchesPartial`），保持全模块查询模式一致，避免真库/替身行为分裂。
+    const memberIdSet = new Set(scoped.map((mb) => mb.memberId));
+    const allMembers = await this.memberRepo.find();
+    const memberNameById = new Map(
+      allMembers.filter((m) => memberIdSet.has(m.id)).map((m) => [m.id, m.name]),
+    );
+
+    const badges = await this.badgeRepo.find();
+    const badgeById = new Map(badges.map((b) => [b.id, b]));
+
+    const grouped = new Map<
+      string,
+      { badgeId: string; badgeName: string; members: { memberId: string; memberName: string | null; awardedAt: Date }[] }
+    >();
+    for (const mb of scoped) {
+      const badge = badgeById.get(mb.badgeId);
+      if (!badge) continue; // FK 保证不应发生，防御性跳过而非崩溃
+      if (!grouped.has(mb.badgeId)) {
+        grouped.set(mb.badgeId, { badgeId: badge.id, badgeName: badge.name, members: [] });
+      }
+      grouped.get(mb.badgeId)!.members.push({
+        memberId: mb.memberId,
+        memberName: memberNameById.get(mb.memberId) ?? null,
+        awardedAt: mb.awardedAt,
+      });
+    }
+
+    return { data: [...grouped.values()] };
+  }
+
+  // ---------------------------------------------------------------------
   // 供其余任务（如任务完成计分/接力段落计分的写入触发点）复用的内部工具，
   // 本任务范围内暂无调用方触发这些写入路径的上游事件（任务完成审核通过、
   // 交接确认等属 T12/T13/T16 已合并范围，本任务不反向修改其代码），故以下
@@ -233,7 +326,13 @@ export class ContributionService {
     return { member, roleCodes };
   }
 
+  // 《总纲》断点区 2026-07-12 拍板原文："SA 按部长+同等或全见处理"——`+SA`
+  // 是叠加角色码（源于 `RoleAssignment.roleType='system_admin'`，与
+  // `baseRole` 无关，见 `role-code.util.ts` `computeRoleCodes()`），系统
+  // 管理员即使 `baseRole='staff'`（如 `roleCodes=["ST","+SA"]`）也必须与
+  // DH+ 同档：可见全部干事真实分数，而非落入 ST-only-self 档。本判据是
+  // `getLeaderboard()`/`getMemberBadges()` 两处调用的唯一可见性分流入口。
   private isDHPlus(roleCodes: RoleCode[]): boolean {
-    return roleCodes.includes("DH") || roleCodes.includes("IC");
+    return roleCodes.includes("DH") || roleCodes.includes("IC") || roleCodes.includes("+SA");
   }
 }

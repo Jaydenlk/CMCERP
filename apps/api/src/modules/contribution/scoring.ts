@@ -26,6 +26,7 @@
 // `contribution.service.ts` 从 `ContributionWeightConfig` 仓储读取后拼装）。
 import { HoldingTraceRecord } from "../handoff/entities/holding-trace-record.entity";
 import { TaskAssignment } from "../task/entities/task-assignment.entity";
+import { MemberBaseRole } from "../org/entities/member.entity";
 import {
   ContributionLedgerEntry,
   ContributionSourceType,
@@ -54,6 +55,24 @@ export type ContributionLedgerEntryDraft = Pick<
 >;
 
 const DIMENSIONS: ContributionWeightDimension[] = ["difficulty", "quality", "timeliness", "role"];
+
+/**
+ * 计分资格判据（G3，用户已拍板逐字执行："部长无 KPI：不计分、不上榜、不参与
+ * 排名"）——`department_head`/`instructor`/`chair`（DH+ 及以上）不参与贡献度
+ * 计分体系，仅 `staff`（干事，ST）参与。本函数是计分引擎侧"跳过 DH+"判据的
+ * 唯一入口：
+ *   1. 流水生成侧——`buildTaskCompletionEntry()`/`buildHandoffSegmentEntries()`
+ *      在生成流水草稿前须先用本函数判断目标成员是否有资格计分，非资格成员
+ *      不生成流水（"不计分"）。
+ *   2. 排行榜聚合侧——`contribution.service.ts` 的 `getLeaderboard()` 用同一
+ *      判据把行集合限定为仅 ST 成员（"不上榜、不参与排名"），查询层过滤
+ *      （R9），不在 controller/前端裁剪。
+ * 两处调用同一函数，避免"部长该不该计分"这条业务判据出现两份互不一致的
+ * 实现（与 `isDeclineEventNegative()`"唯一判据入口"设计同一原则）。
+ */
+export function isScoringEligible(baseRole: MemberBaseRole): boolean {
+  return baseRole === "staff";
+}
 
 /**
  * 权重变更快照回归判据：给定全部权重配置历史行与查询时刻 `asOf`，为每个维度

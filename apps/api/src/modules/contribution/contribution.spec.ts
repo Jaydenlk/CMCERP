@@ -221,14 +221,18 @@ describe("contribution 模块（《接口》§3.6 全部 7 端点）", () => {
   });
 
   // =====================================================================
-  // [3.6-2] GET /contribution/leaderboard
+  // [3.6-2] GET /contribution/leaderboard —— G3/G6 三档可见性（用户拍板，
+  // 逐字执行：①部长无 KPI 不计分不上榜不参与排名 ②干事只见自己一行含真实
+  // 分数 ③DH+ 见全部干事行真实分数）+ 行内 memberName（G6）。
+  // 本 describe 块取代旧"干事查询排行榜脱敏（仅排名不显分值）"口径——该口径
+  // 已被 2026-07-11 用户拍板的三档规则取代，不再是本模块目标行为。
   // =====================================================================
-  describe("GET /contribution/leaderboard", () => {
-    it("[正常] 部长查询排行榜可见具体分值", async () => {
+  describe("GET /contribution/leaderboard（三档可见性）", () => {
+    it("[正常] DH+ 查询排行榜可见全部干事真实分数 + memberName", async () => {
       harness = await buildTestHarness();
       const deptHead = makeMember({ baseRole: "department_head" });
-      const staffA = makeMember({ baseRole: "staff" });
-      const staffB = makeMember({ baseRole: "staff" });
+      const staffA = makeMember({ baseRole: "staff", name: "张三" });
+      const staffB = makeMember({ baseRole: "staff", name: "李四" });
       harness.db.members.push(deptHead, staffA, staffB);
       harness.db.ledgerEntries.push(
         makeLedgerEntry({ memberId: staffA.id, weightedScore: 20 }),
@@ -241,12 +245,95 @@ describe("contribution 模块（《接口》§3.6 全部 7 端点）", () => {
         .set("Authorization", `Bearer ${token}`)
         .expect(200);
 
+      expect(res.body.data).toHaveLength(2);
       expect(res.body.data[0].memberId).toBe(staffA.id);
+      expect(res.body.data[0].memberName).toBe("张三");
       expect(res.body.data[0].totalScore).toBe(20);
       expect(res.body.data[0].rank).toBe(1);
+      expect(res.body.data[1].memberId).toBe(staffB.id);
+      expect(res.body.data[1].memberName).toBe("李四");
+      expect(res.body.data[1].totalScore).toBe(10);
     });
 
-    it("[异常] 干事查询排行榜脱敏——仅排名不显示具体分值", async () => {
+    it("[正常] +SA（非 DH+ 基础角色但叠加系统管理员）查询排行榜可见全部干事真实分数——SA 按部长同档处理（《总纲》断点区 2026-07-12 拍板：SA 按部长+同等或全见），不计分不上榜不参与排名，但可见其余全部干事真实分数", async () => {
+      harness = await buildTestHarness();
+      const admin = makeMember({ baseRole: "staff" });
+      const staffA = makeMember({ baseRole: "staff", name: "张三" });
+      const staffB = makeMember({ baseRole: "staff", name: "李四" });
+      harness.db.members.push(admin, staffA, staffB);
+      harness.db.roleAssignments.push({
+        id: randomUUID(),
+        memberId: admin.id,
+        roleType: "system_admin",
+        scopeProjectId: null,
+        assignedByMemberId: null,
+        startedAt: new Date(),
+        endedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as RoleAssignment);
+      harness.db.ledgerEntries.push(
+        makeLedgerEntry({ memberId: staffA.id, weightedScore: 20 }),
+        makeLedgerEntry({ memberId: staffB.id, weightedScore: 10 }),
+        // 数据异常场景防御性验证（同 G3①部长自身不上榜用例的取舍）：即使
+        // SA 自己名下存在流水记录，查询层也必须把 SA 从行集合里剔除。
+        makeLedgerEntry({ memberId: admin.id, weightedScore: 999 }),
+      );
+
+      const token = await issueToken(harness.jwtService, admin.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/contribution/leaderboard")
+        .set("Authorization", `Bearer ${token}`);
+
+      // +SA 现已被 isDHPlus() 判据集合覆盖（DH|IC|+SA，见
+      // contribution.service.ts isDHPlus() 定义），SA 与 DH+ 同档：可见
+      // 全部干事真实分数，且 SA 自己（即使有历史流水）不计分/不上榜/不
+      // 参与排名，故行集合只含 staffA/staffB 两个真实 ST 成员，不含 admin
+      // 自己。
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(2);
+      const ids = res.body.data.map((row: { memberId: string }) => row.memberId);
+      expect(ids).not.toContain(admin.id);
+      expect(ids).toContain(staffA.id);
+      expect(ids).toContain(staffB.id);
+      expect(res.body.data[0].memberId).toBe(staffA.id);
+      expect(res.body.data[0].memberName).toBe("张三");
+      expect(res.body.data[0].totalScore).toBe(20);
+      expect(res.body.data[1].memberId).toBe(staffB.id);
+      expect(res.body.data[1].memberName).toBe("李四");
+      expect(res.body.data[1].totalScore).toBe(10);
+    });
+
+    it("[正常] 干事只见自己一行——真实分数 + 在全 ST 排行中的真实名次", async () => {
+      harness = await buildTestHarness();
+      const staffA = makeMember({ baseRole: "staff", name: "张三" });
+      const staffB = makeMember({ baseRole: "staff", name: "李四" });
+      const staffC = makeMember({ baseRole: "staff", name: "王五" });
+      harness.db.members.push(staffA, staffB, staffC);
+      harness.db.ledgerEntries.push(
+        makeLedgerEntry({ memberId: staffA.id, weightedScore: 20 }),
+        makeLedgerEntry({ memberId: staffB.id, weightedScore: 30 }),
+        makeLedgerEntry({ memberId: staffC.id, weightedScore: 10 }),
+      );
+
+      const token = await issueToken(harness.jwtService, staffA.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/contribution/leaderboard")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      // 对照组：只返回自己一行（防"全员 403 假绿"——响应是 200 且确实只有
+      // 一行属于调用者本人，不是被拦截导致的空数组）。
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].memberId).toBe(staffA.id);
+      expect(res.body.data[0].memberName).toBe("张三");
+      // staffB(30) > staffA(20) > staffC(10)：staffA 真实名次为 2，非脱敏
+      // 占位值——验证"在全 ST 排行中的名次"而非"只有自己时的名次 1"。
+      expect(res.body.data[0].rank).toBe(2);
+      expect(res.body.data[0].totalScore).toBe(20);
+    });
+
+    it("[越权] 干事看不到他人的行（行集合不含其他成员，非仅字段脱敏）", async () => {
       harness = await buildTestHarness();
       const staffA = makeMember({ baseRole: "staff" });
       const staffB = makeMember({ baseRole: "staff" });
@@ -262,9 +349,69 @@ describe("contribution 模块（《接口》§3.6 全部 7 端点）", () => {
         .set("Authorization", `Bearer ${token}`)
         .expect(200);
 
-      expect(res.body.data[0].totalScore).toBeUndefined();
-      expect(res.body.data[0].rank).toBe(1);
+      const otherIds = res.body.data.map((row: { memberId: string }) => row.memberId).filter((id: string) => id !== staffA.id);
+      expect(otherIds).toHaveLength(0);
+      expect(JSON.stringify(res.body)).not.toContain(staffB.id);
+    });
+
+    it("[G3①] 部长（DH）自己有历史流水也不出现在排行榜行集合里——部长无 KPI 不上榜不参与排名", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const staffA = makeMember({ baseRole: "staff" });
+      harness.db.members.push(deptHead, staffA);
+      harness.db.ledgerEntries.push(
+        // 数据异常场景防御性验证：即使部长名下存在流水记录（不应发生，但
+        // 查询层必须兜底过滤，不能假设写入侧一定干净）。
+        makeLedgerEntry({ memberId: deptHead.id, weightedScore: 999 }),
+        makeLedgerEntry({ memberId: staffA.id, weightedScore: 20 }),
+      );
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/contribution/leaderboard")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      const ids = res.body.data.map((row: { memberId: string }) => row.memberId);
+      expect(ids).not.toContain(deptHead.id);
+      expect(ids).toContain(staffA.id);
+      expect(res.body.data).toHaveLength(1);
+    });
+
+    it("[G3①] 指导老师（IC，isDHPlus 判据集合内）不出现在行集合里", async () => {
+      harness = await buildTestHarness();
+      const instructor = makeMember({ baseRole: "instructor" });
+      const staffA = makeMember({ baseRole: "staff" });
+      harness.db.members.push(instructor, staffA);
+      harness.db.ledgerEntries.push(makeLedgerEntry({ memberId: staffA.id, weightedScore: 20 }));
+
+      const token = await issueToken(harness.jwtService, instructor.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/contribution/leaderboard")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      const ids = res.body.data.map((row: { memberId: string }) => row.memberId);
+      expect(ids).not.toContain(instructor.id);
+    });
+
+    it("[边界] 干事零流水（新人）仍出现在排行榜自己一行，分数 0", async () => {
+      harness = await buildTestHarness();
+      const staffA = makeMember({ baseRole: "staff", name: "新人甲" });
+      const staffB = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staffA, staffB);
+      harness.db.ledgerEntries.push(makeLedgerEntry({ memberId: staffB.id, weightedScore: 10 }));
+
+      const token = await issueToken(harness.jwtService, staffA.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/contribution/leaderboard")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      expect(res.body.data).toHaveLength(1);
       expect(res.body.data[0].memberId).toBe(staffA.id);
+      expect(res.body.data[0].totalScore).toBe(0);
+      expect(res.body.data[0].memberName).toBe("新人甲");
     });
   });
 
@@ -353,6 +500,47 @@ describe("contribution 模块（《接口》§3.6 全部 7 端点）", () => {
       // 覆盖：历史时刻仍取旧权重 + 缺失有效配置显式抛错），本文件不重复该
       // 断言，仅验证 REST 层"写入新记录"这一存储行为（已见上一条用例）。
       expect(true).toBe(true);
+    });
+
+    it("[G2] seed 落库后四维度权重齐全——getEffectiveWeightSnapshot() 不再抛错（上线即炸场景已修复）", async () => {
+      harness = await buildTestHarness();
+      // 模拟迁移 seed 落库后的运行时状态：四维度权重齐全（对应
+      // `1783230000000-seed-contribution-weights.ts` up() 的产出，真实迁移
+      // 落库验证见 `verify-migration.mjs --reverts 1` 输出 + 交付报告"迁移
+      // 真验"一节，本用例验证的是"权重齐全时 service 侧不抛错"这一行为，
+      // 不重复迁移 SQL 本身的真库验证）。
+      harness.db.weightConfigs.push(
+        makeWeightConfig({ dimension: "difficulty", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+        makeWeightConfig({ dimension: "quality", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+        makeWeightConfig({ dimension: "timeliness", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+        makeWeightConfig({ dimension: "role", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+      );
+
+      const service = harness.app.get(ContributionService);
+      await expect(service.getEffectiveWeightSnapshot(new Date("2026-07-11T00:00:00.000Z"))).resolves.toEqual({
+        difficulty: 1,
+        quality: 1,
+        timeliness: 1,
+        role: 1,
+      });
+    });
+
+    it("[对照，无 seed] 缺维度权重配置时 getEffectiveWeightSnapshot() 仍应显式抛错（防止本任务把该判据误改成静默兜底）", async () => {
+      harness = await buildTestHarness();
+      // 有意只放 3 个维度，缺 `role`——验证"缺维度报错"这一既有红线本身未被
+      // 本卡的 seed 修复破坏（seed 只是解决"缺 seed 数据"，不改变"配置不全
+      // 就该报错"这条既有判据，`pickEffectiveWeightSnapshot()` 本体行为不变，
+      // 见 `contribution-scoring.spec.ts` 同名判据）。
+      harness.db.weightConfigs.push(
+        makeWeightConfig({ dimension: "difficulty", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+        makeWeightConfig({ dimension: "quality", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+        makeWeightConfig({ dimension: "timeliness", weightValue: 1, effectiveFrom: new Date("1970-01-01T00:00:00.000Z") }),
+      );
+
+      const service = harness.app.get(ContributionService);
+      await expect(
+        service.getEffectiveWeightSnapshot(new Date("2026-07-11T00:00:00.000Z")),
+      ).rejects.toThrow();
     });
   });
 
@@ -452,6 +640,93 @@ describe("contribution 模块（《接口》§3.6 全部 7 端点）", () => {
 
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe("RESOURCE_CONFLICT");
+    });
+  });
+
+  // =====================================================================
+  // G7 新增：GET /badges/members（徽章获得者聚合，badge→获得成员列表）。
+  // 可见性 P-6 未拍板，保守默认：ST 只见自己获得的徽章 / DH+ 见全部
+  // （本任务范围内最小设计，交付报告披露；接口 shape：
+  // `{ data: [{ badgeId, badgeName, members: [{ memberId, memberName,
+  // awardedAt }] }] }`）。
+  // =====================================================================
+  describe("GET /badges/members（G7 徽章获得者聚合，两档可见性）", () => {
+    it("[正常] DH+ 查询可见全部成员的徽章获得记录", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const staffA = makeMember({ baseRole: "staff", name: "张三" });
+      const staffB = makeMember({ baseRole: "staff", name: "李四" });
+      harness.db.members.push(deptHead, staffA, staffB);
+      const badge = makeBadge({ name: "优秀干事" });
+      harness.db.badges.push(badge);
+      harness.db.memberBadges.push(
+        { id: randomUUID(), memberId: staffA.id, badgeId: badge.id, awardedAt: new Date("2026-07-01T00:00:00.000Z"), createdAt: new Date(), updatedAt: new Date() } as MemberBadge,
+        { id: randomUUID(), memberId: staffB.id, badgeId: badge.id, awardedAt: new Date("2026-07-02T00:00:00.000Z"), createdAt: new Date(), updatedAt: new Date() } as MemberBadge,
+      );
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/badges/members")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].badgeId).toBe(badge.id);
+      expect(res.body.data[0].badgeName).toBe("优秀干事");
+      const memberIds = res.body.data[0].members.map((m: { memberId: string }) => m.memberId);
+      expect(memberIds).toContain(staffA.id);
+      expect(memberIds).toContain(staffB.id);
+      const namesByMemberId = new Map(
+        res.body.data[0].members.map((m: { memberId: string; memberName: string }) => [m.memberId, m.memberName]),
+      );
+      expect(namesByMemberId.get(staffA.id)).toBe("张三");
+      expect(namesByMemberId.get(staffB.id)).toBe("李四");
+    });
+
+    it("[对照组] 干事查询只见自己获得的徽章——防'全员皆空数组'假绿：调用者确实持有该徽章时能看到自己那条", async () => {
+      harness = await buildTestHarness();
+      const staffA = makeMember({ baseRole: "staff", name: "张三" });
+      const staffB = makeMember({ baseRole: "staff", name: "李四" });
+      harness.db.members.push(staffA, staffB);
+      const badge = makeBadge({ name: "优秀干事" });
+      harness.db.badges.push(badge);
+      harness.db.memberBadges.push(
+        { id: randomUUID(), memberId: staffA.id, badgeId: badge.id, awardedAt: new Date("2026-07-01T00:00:00.000Z"), createdAt: new Date(), updatedAt: new Date() } as MemberBadge,
+      );
+
+      const token = await issueToken(harness.jwtService, staffA.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/badges/members")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].members).toHaveLength(1);
+      expect(res.body.data[0].members[0].memberId).toBe(staffA.id);
+    });
+
+    it("[越权] 干事看不到他人获得的徽章记录（行集合不含他人，非全员 403）", async () => {
+      harness = await buildTestHarness();
+      const staffA = makeMember({ baseRole: "staff" });
+      const staffB = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staffA, staffB);
+      const badge = makeBadge({ name: "优秀干事" });
+      harness.db.badges.push(badge);
+      harness.db.memberBadges.push(
+        { id: randomUUID(), memberId: staffB.id, badgeId: badge.id, awardedAt: new Date("2026-07-02T00:00:00.000Z"), createdAt: new Date(), updatedAt: new Date() } as MemberBadge,
+      );
+
+      const token = await issueToken(harness.jwtService, staffA.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/badges/members")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      // 调用者未获得任何徽章，且他人（staffB）的获得记录不得出现——聚合结果
+      // 应为空（不是因为 403 拦截，而是因为过滤后确实无属于自己的行）。
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain(staffB.id);
+      expect(res.body.data).toHaveLength(0);
     });
   });
 });
