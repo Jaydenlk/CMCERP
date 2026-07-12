@@ -308,6 +308,24 @@ describe("K-2 announcement/landing provider contracts", () => {
     );
   });
 
+  it("validates an announcement business-error envelope against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(announcement.jwtService, announcementChair.id);
+    const response = await request(announcement.app.getHttpServer() as never)
+      .post(`/${API_PREFIX}/announcements`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ ...VALID_ANNOUNCEMENT, title: "" })
+      .expect(400);
+
+    expect(response.body.error.code).toBe("VALIDATION_FAILED");
+    assertResponseMatchesOpenApi(
+      announcement.document,
+      "/api/v1/announcements",
+      "post",
+      400,
+      response.body,
+    );
+  });
+
   it("validates a landing success response against Nest-generated OpenAPI", async () => {
     const token = await issueToken(landing.jwtService, landingChair.id);
     const response = await request(landing.app.getHttpServer() as never)
