@@ -8,7 +8,18 @@ import { GlmProvider } from "./providers/glm.provider";
 import { MockProvider } from "./providers/mock.provider";
 import { ReplayProvider } from "./providers/replay.provider";
 
-const ORIGINAL_ENV = process.env;
+const ORIGINAL_ENV: NodeJS.ProcessEnv = { ...process.env };
+
+function restoreOriginalEnv(): void {
+  process.env = { ...ORIGINAL_ENV };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
 
 function setGlmProviderEnv(
   endpointMode: "openai" | "anthropic",
@@ -36,60 +47,52 @@ describe("LlmService", () => {
   });
 
   afterEach(() => {
-    process.env = ORIGINAL_ENV;
+    restoreOriginalEnv();
     warnSpy.mockRestore();
   });
 
-  describe("GLM_API_KEY 为空自动降级不变量（《架构》§3.3/§5）", () => {
-    it("LLM_PROVIDER=glm 且 GLM_API_KEY 为空时自动降级为 mock 且打印警告日志", async () => {
-      process.env.LLM_PROVIDER = "glm";
+  describe("LLM_PROVIDER fail-closed 配置", () => {
+    it("LLM_PROVIDER=glm 且 GLM_API_KEY 为空时构造即失败", () => {
+      setGlmProviderEnv("openai");
       delete process.env.GLM_API_KEY;
 
-      const service = new LlmService(mockProvider, replayProvider, glmProvider);
-      expect(service.degraded).toBe(true);
-
-      const result = await service.chat([{ role: "user", content: "hi" }]);
-      expect(result.provider).toBe("mock");
-      expect(result.degraded).toBe(true);
-
-      expect(warnSpy).toHaveBeenCalled();
-      const warnedMessages = warnSpy.mock.calls.map((call) => String(call[0]));
       expect(
-        warnedMessages.some((msg) => msg.includes("降级") || msg.includes("mock")),
-      ).toBe(true);
+        () => new LlmService(mockProvider, replayProvider, glmProvider),
+      ).toThrow("GLM_API_KEY");
     });
 
-    it("不因 GLM_API_KEY 为空而报错崩溃（Promise 正常 resolve）", async () => {
-      process.env.LLM_PROVIDER = "glm";
-      delete process.env.GLM_API_KEY;
-      const service = new LlmService(mockProvider, replayProvider, glmProvider);
-      await expect(
-        service.chat([{ role: "user", content: "hi" }]),
-      ).resolves.toBeDefined();
+    it.each([undefined, "", "   ", "not-a-real-provider"])(
+      "LLM_PROVIDER=%s 时拒绝启动，不静默回退",
+      (value) => {
+        process.env.LLM_PROVIDER = value;
+        expect(
+          () => new LlmService(mockProvider, replayProvider, glmProvider),
+        ).toThrow("LLM_PROVIDER");
+      },
+    );
+
+    it.each(["GLM_MODEL", "GLM_ENDPOINT_MODE", "GLM_BASE_URL"])(
+      "LLM_PROVIDER=glm 时同步校验 %s",
+      (name) => {
+        setGlmProviderEnv("openai");
+        delete process.env[name];
+        expect(
+          () => new LlmService(mockProvider, replayProvider, glmProvider),
+        ).toThrow(name);
+      },
+    );
+
+    it("mock 与 replay 仅在显式选择时生效", async () => {
+      for (const providerName of ["mock", "replay"] as const) {
+        process.env.LLM_PROVIDER = providerName;
+        const service = new LlmService(mockProvider, replayProvider, glmProvider);
+        expect(service.degraded).toBe(false);
+      }
     });
 
-    it("LLM_PROVIDER 未设置时默认使用 mock，且不计入降级路径", async () => {
-      delete process.env.LLM_PROVIDER;
-      delete process.env.GLM_API_KEY;
-      const service = new LlmService(mockProvider, replayProvider, glmProvider);
-      const result = await service.chat([{ role: "user", content: "hi" }]);
-      expect(result.provider).toBe("mock");
-      expect(result.degraded).toBe(false);
-    });
-
-    it("LLM_PROVIDER 为非法取值时回退为 mock 并打印警告", async () => {
-      process.env.LLM_PROVIDER = "not-a-real-provider";
-      const service = new LlmService(mockProvider, replayProvider, glmProvider);
-      const result = await service.chat([{ role: "user", content: "hi" }]);
-      expect(result.provider).toBe("mock");
-      expect(warnSpy).toHaveBeenCalled();
-    });
-
-    it("LLM_PROVIDER=glm 且 GLM_API_KEY 非空时不降级，选择 glm Provider", () => {
-      process.env.LLM_PROVIDER = "glm";
-      process.env.GLM_API_KEY = "real-looking-key";
-      const service = new LlmService(mockProvider, replayProvider, glmProvider);
-      expect(service.degraded).toBe(false);
+    it("环境快照不引用可变 process.env 对象", () => {
+      process.env.TASK1_ENV_ISOLATION_GUARD = "mutated";
+      expect(ORIGINAL_ENV.TASK1_ENV_ISOLATION_GUARD).toBeUndefined();
     });
   });
 
@@ -195,8 +198,9 @@ describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
 
   it("GLM_API_KEY 为空时直接抛错，且不发起任何网络请求", async () => {
     delete process.env.GLM_API_KEY;
-    const fetchSpy = jest.fn();
-    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    const fetchSpy = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(jsonResponse({}));
 
     const provider = new GlmProvider();
     await expect(
@@ -210,18 +214,13 @@ describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
     process.env.GLM_BASE_URL = "https://example.test/api/v4"; // 无尾斜杠，验证自动补全
     process.env.GLM_MODEL = "glm-5.1";
 
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({
-          model: "glm-5.1",
-          choices: [{ message: { role: "assistant", content: "你好" } }],
-          usage: { prompt_tokens: 3, completion_tokens: 5 },
-        }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const fetchMock = jest.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        model: "glm-5.1",
+        choices: [{ message: { role: "assistant", content: "你好" } }],
+        usage: { prompt_tokens: 3, completion_tokens: 5 },
+      }),
+    );
 
     const provider = new GlmProvider();
     const result = await provider.chat([{ role: "user", content: "你好" }]);
@@ -255,13 +254,9 @@ describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
 
   it("收到非成功状态码时抛出包含状态码与响应体的错误", async () => {
     process.env.GLM_API_KEY = "test-key";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: false,
-      status: 401,
-      json: () => Promise.resolve({}),
-      text: () => Promise.resolve('{"error":"invalid api key"}'),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(jsonResponse({ error: "invalid api key" }, 401));
 
     const provider = new GlmProvider();
     await expect(
@@ -271,13 +266,9 @@ describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
 
   it("响应缺失 choices[0].message.content 时抛出格式不符错误", async () => {
     process.env.GLM_API_KEY = "test-key";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ model: "glm-5.1", choices: [] }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(jsonResponse({ model: "glm-5.1", choices: [] }));
 
     const provider = new GlmProvider();
     await expect(
@@ -287,16 +278,16 @@ describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
 
   it("请求超时时中止请求并抛出超时错误（《纪律》§6 网络请求超时熔断）", async () => {
     process.env.GLM_API_KEY = "test-key";
-    const fetchMock = jest.fn().mockImplementation((_url: string, init: RequestInit) => {
-      return new Promise((_resolve, reject) => {
-        init.signal?.addEventListener("abort", () => {
-          const abortError = new Error("aborted");
-          abortError.name = "AbortError";
-          reject(abortError);
-        });
-      });
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    jest.spyOn(globalThis, "fetch").mockImplementation(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const abortError = new Error("aborted");
+            abortError.name = "AbortError";
+            reject(abortError);
+          });
+        }),
+    );
 
     const provider = new GlmProvider();
     await expect(
@@ -325,18 +316,13 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
     process.env.GLM_ENDPOINT_MODE = "anthropic";
     process.env.GLM_MODEL = "glm-5.1";
 
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({
-          model: "glm-5.2",
-          content: [{ type: "text", text: "你好" }],
-          usage: { input_tokens: 4, output_tokens: 6 },
-        }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const fetchMock = jest.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        model: "glm-5.2",
+        content: [{ type: "text", text: "你好" }],
+        usage: { input_tokens: 4, output_tokens: 6 },
+      }),
+    );
 
     const provider = new GlmProvider();
     const result = await provider.chat([
@@ -379,17 +365,14 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
 
   it("anthropic 模式只使用统一 GLM_BASE_URL，不使用硬编码端点", async () => {
     process.env.GLM_BASE_URL = "https://example.test/unified-anthropic";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({
+    const fetchMock = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        jsonResponse({
           model: "glm-5.2",
           content: [{ type: "text", text: "ok" }],
         }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+      );
 
     const provider = new GlmProvider();
     await provider.chat([{ role: "user", content: "hi" }]);
@@ -416,17 +399,14 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
   it("无 system 消息时请求体不带 system 字段", async () => {
     process.env.GLM_API_KEY = "test-key";
     process.env.GLM_ENDPOINT_MODE = "anthropic";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({
+    const fetchMock = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        jsonResponse({
           model: "glm-5.2",
           content: [{ type: "text", text: "ok" }],
         }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+      );
 
     const provider = new GlmProvider();
     await provider.chat([{ role: "user", content: "hi" }]);
@@ -439,13 +419,8 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
   it("收到非成功状态码时抛出包含状态码与响应体的错误", async () => {
     process.env.GLM_API_KEY = "test-key";
     process.env.GLM_ENDPOINT_MODE = "anthropic";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: false,
-      status: 401,
-      json: () => Promise.resolve({}),
-      text: () => Promise.resolve('{"error":"invalid x-api-key"}'),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    jest.spyOn(globalThis, "fetch")
+      .mockResolvedValue(jsonResponse({ error: "invalid x-api-key" }, 401));
 
     const provider = new GlmProvider();
     await expect(
@@ -456,13 +431,8 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
   it("响应缺失 content[].text 时抛出格式不符错误", async () => {
     process.env.GLM_API_KEY = "test-key";
     process.env.GLM_ENDPOINT_MODE = "anthropic";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ model: "glm-5.2", content: [] }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    jest.spyOn(globalThis, "fetch")
+      .mockResolvedValue(jsonResponse({ model: "glm-5.2", content: [] }));
 
     const provider = new GlmProvider();
     await expect(
@@ -473,16 +443,16 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
   it("请求超时时中止请求并抛出超时错误（《纪律》§6 网络请求超时熔断）", async () => {
     process.env.GLM_API_KEY = "test-key";
     process.env.GLM_ENDPOINT_MODE = "anthropic";
-    const fetchMock = jest.fn().mockImplementation((_url: string, init: RequestInit) => {
-      return new Promise((_resolve, reject) => {
-        init.signal?.addEventListener("abort", () => {
-          const abortError = new Error("aborted");
-          abortError.name = "AbortError";
-          reject(abortError);
-        });
-      });
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    jest.spyOn(globalThis, "fetch").mockImplementation(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const abortError = new Error("aborted");
+            abortError.name = "AbortError";
+            reject(abortError);
+          });
+        }),
+    );
 
     const provider = new GlmProvider();
     await expect(
@@ -493,8 +463,9 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
   it("GLM_API_KEY 为空时直接抛错，且不发起任何网络请求（anthropic 模式同样受此不变量约束）", async () => {
     delete process.env.GLM_API_KEY;
     process.env.GLM_ENDPOINT_MODE = "anthropic";
-    const fetchSpy = jest.fn();
-    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    const fetchSpy = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(jsonResponse({}));
 
     const provider = new GlmProvider();
     await expect(
@@ -530,26 +501,21 @@ describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_us
   it("anthropic 模式：options.tools 转译为 Anthropic input_schema 形状随请求体发出", async () => {
     process.env.GLM_API_KEY = "test-key";
     process.env.GLM_ENDPOINT_MODE = "anthropic";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({
-          model: "glm-5.2",
-          content: [
-            {
-              type: "tool_use",
-              id: "call_abc123",
-              name: "create_task",
-              input: { title: "测试任务" },
-            },
-          ],
-          stop_reason: "tool_use",
-          usage: { input_tokens: 10, output_tokens: 5 },
-        }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const fetchMock = jest.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        model: "glm-5.2",
+        content: [
+          {
+            type: "tool_use",
+            id: "call_abc123",
+            name: "create_task",
+            input: { title: "测试任务" },
+          },
+        ],
+        stop_reason: "tool_use",
+        usage: { input_tokens: 10, output_tokens: 5 },
+      }),
+    );
 
     const provider = new GlmProvider();
     const result = await provider.chat(
@@ -577,14 +543,12 @@ describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_us
   it("anthropic 模式：未传 options.tools 时请求体不含 tools 字段（向后兼容，不影响现有纯文本调用）", async () => {
     process.env.GLM_API_KEY = "test-key";
     process.env.GLM_ENDPOINT_MODE = "anthropic";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({ model: "glm-5.2", content: [{ type: "text", text: "ok" }] }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const fetchMock = jest.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        model: "glm-5.2",
+        content: [{ type: "text", text: "ok" }],
+      }),
+    );
 
     const provider = new GlmProvider();
     const result = await provider.chat([{ role: "user", content: "hi" }]);
@@ -598,34 +562,29 @@ describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_us
   it("openai 模式：options.tools 转译为 OpenAI function-calling 形状，choices[0].message.tool_calls 解析为统一 ToolCall[]（arguments 字符串 JSON.parse）", async () => {
     process.env.GLM_API_KEY = "test-key";
     process.env.GLM_BASE_URL = "https://example.test/api/v4";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({
-          model: "glm-5.1",
-          choices: [
-            {
-              message: {
-                role: "assistant",
-                content: null,
-                tool_calls: [
-                  {
-                    id: "call_xyz",
-                    type: "function",
-                    function: {
-                      name: "create_task",
-                      arguments: JSON.stringify({ title: "周五拍摄" }),
-                    },
+    const fetchMock = jest.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        model: "glm-5.1",
+        choices: [
+          {
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  id: "call_xyz",
+                  type: "function",
+                  function: {
+                    name: "create_task",
+                    arguments: JSON.stringify({ title: "周五拍摄" }),
                   },
-                ],
-              },
+                },
+              ],
             },
-          ],
-        }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+          },
+        ],
+      }),
+    );
 
     const provider = new GlmProvider();
     const result = await provider.chat(
@@ -647,27 +606,26 @@ describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_us
 
   it("openai 模式：tool_calls[].function.arguments 不是合法 JSON 时抛错而非静默吞掉", async () => {
     process.env.GLM_API_KEY = "test-key";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({
-          model: "glm-5.1",
-          choices: [
-            {
-              message: {
-                role: "assistant",
-                content: null,
-                tool_calls: [
-                  { id: "call_bad", type: "function", function: { name: "create_task", arguments: "{not-json" } },
-                ],
-              },
+    jest.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        model: "glm-5.1",
+        choices: [
+          {
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  id: "call_bad",
+                  type: "function",
+                  function: { name: "create_task", arguments: "{not-json" },
+                },
+              ],
             },
-          ],
-        }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+          },
+        ],
+      }),
+    );
 
     const provider = new GlmProvider();
     await expect(
@@ -678,7 +636,7 @@ describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_us
 
 describe("LlmModule 端到端 DI 装配", () => {
   afterEach(() => {
-    process.env = ORIGINAL_ENV;
+    restoreOriginalEnv();
   });
 
   it("可通过 Nest DI 容器正确装配 LlmService 与三个 Provider", async () => {

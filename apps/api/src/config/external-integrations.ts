@@ -59,16 +59,25 @@ function httpUrl(env: NodeJS.ProcessEnv, name: string): URL {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error(`外部集成配置 ${name} 只允许 HTTP(S) URL`);
   }
+  if (parsed.username || parsed.password) {
+    throw new Error(`外部集成配置 ${name} 禁止在 URL 中携带凭据`);
+  }
   return parsed;
 }
 
 export function resolveGlmIntegrationConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ExternalGlmConfig {
+  const endpointMode = exact(env, "GLM_ENDPOINT_MODE", ["openai", "anthropic"] as const);
+  if (env.NODE_ENV?.trim() === "production" && endpointMode === "anthropic") {
+    throw new Error(
+      "外部集成配置 GLM_ENDPOINT_MODE=anthropic 尚未获准用于 ERP 生产",
+    );
+  }
   return Object.freeze({
     provider: exact(env, "LLM_PROVIDER", ["glm"] as const),
     model: exact(env, "GLM_MODEL", ["glm-5.1"] as const),
-    endpointMode: exact(env, "GLM_ENDPOINT_MODE", ["openai", "anthropic"] as const),
+    endpointMode,
     apiKey: required(env, "GLM_API_KEY"),
     baseUrl: httpUrl(env, "GLM_BASE_URL"),
   });

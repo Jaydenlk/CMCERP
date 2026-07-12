@@ -5,7 +5,7 @@ const VALID_ENV: NodeJS.ProcessEnv = {
   GLM_MODEL: "glm-5.1",
   GLM_ENDPOINT_MODE: "openai",
   GLM_API_KEY: "glm-test-secret",
-  GLM_BASE_URL: "https://open.bigmodel.cn/api/coding/paas/v4",
+  GLM_BASE_URL: "https://open.bigmodel.cn/api/paas/v4",
   FEISHU_APP_ID: "cli_test",
   FEISHU_APP_SECRET: "feishu-test-secret",
   FEISHU_WIKI_SPACE_ID: "space_test",
@@ -33,7 +33,7 @@ describe("resolveExternalIntegrationsConfig", () => {
         model: "glm-5.1",
         endpointMode: "openai",
         apiKey: "glm-test-secret",
-        baseUrl: new URL("https://open.bigmodel.cn/api/coding/paas/v4"),
+        baseUrl: new URL("https://open.bigmodel.cn/api/paas/v4"),
       },
       feishu: {
         appId: "cli_test",
@@ -105,6 +105,18 @@ describe("resolveExternalIntegrationsConfig", () => {
     },
   );
 
+  it("rejects the STOPPED anthropic Coding endpoint in production", () => {
+    expect(() =>
+      resolveExternalIntegrationsConfig(
+        envWith({
+          NODE_ENV: "production",
+          GLM_ENDPOINT_MODE: "anthropic",
+          GLM_BASE_URL: "https://open.bigmodel.cn/api/anthropic/",
+        }),
+      ),
+    ).toThrow("GLM_ENDPOINT_MODE");
+  });
+
   it("trims non-secret identifiers without changing the strict values", () => {
     const config = resolveExternalIntegrationsConfig(
       envWith({
@@ -119,7 +131,27 @@ describe("resolveExternalIntegrationsConfig", () => {
     expect(config.feishu.wikiSpaceId).toBe("space_test");
   });
 
-  it("never includes configured secret values in validation errors", () => {
+  it("rejects URL credentials without including them in the error", () => {
+    const username = "url-sensitive-user";
+    const password = "url-sensitive-password";
+
+    let message = "";
+    try {
+      resolveExternalIntegrationsConfig(
+        envWith({
+          GLM_BASE_URL: `https://${username}:${password}@example.test/api`,
+        }),
+      );
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(message).toContain("GLM_BASE_URL");
+    expect(message).not.toContain(username);
+    expect(message).not.toContain(password);
+  });
+
+  it("never includes already-read secret values in a later validation error", () => {
     const secretValues = [
       "glm-sensitive-value",
       "feishu-sensitive-value",
@@ -129,7 +161,7 @@ describe("resolveExternalIntegrationsConfig", () => {
       GLM_API_KEY: secretValues[0],
       FEISHU_APP_SECRET: secretValues[1],
       RESEND_API_KEY: secretValues[2],
-      GLM_MODEL: "unsupported-model",
+      TASK_SYNC_CRON: "invalid-cron-after-secrets",
     });
 
     let message = "";
@@ -139,7 +171,7 @@ describe("resolveExternalIntegrationsConfig", () => {
       message = error instanceof Error ? error.message : String(error);
     }
 
-    expect(message).toContain("GLM_MODEL");
+    expect(message).toContain("TASK_SYNC_CRON");
     for (const secret of secretValues) {
       expect(message).not.toContain(secret);
     }

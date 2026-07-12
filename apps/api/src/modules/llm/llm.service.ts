@@ -1,4 +1,5 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable } from "@nestjs/common";
+import { resolveGlmIntegrationConfig } from "../../config/external-integrations";
 import type {
   ChatMessage,
   ChatOptions,
@@ -24,17 +25,13 @@ function isLlmProviderName(value: string): value is LlmProviderName {
  * `llm/` 模块对外唯一入口（见《架构》§3.3 分层设计）。业务模块（`bot/` 等）
  * 只调用本 Service，不感知具体生效的是 mock/replay/glm 中的哪一个 Provider。
  *
- * Provider 选择判据在构造时（对应服务启动时）一次性求值并缓存：
- * - `LLM_PROVIDER` 未设置或非法取值 → 回退为 `mock`（非法取值额外打印警告）。
- * - `LLM_PROVIDER=glm` 但 `GLM_API_KEY` 为空 → 自动降级为 `mock` 并打印含
- *   "降级"/"mock"字样的警告日志，不得报错崩溃、不得静默（《架构》§3.3/§5 不变量）。
+ * Provider 选择在构造时一次性求值并缓存。缺失、空白或非法配置一律
+ * fail-closed；`mock`/`replay` 只在显式选择时生效，`glm` 同步校验完整 typed
+ * config，禁止因缺 key 或端点错误静默降级为 mock。
  */
 @Injectable()
 export class LlmService {
-  private readonly logger = new Logger(LlmService.name);
-
-  /** 是否命中"GLM_API_KEY 为空自动降级 mock"路径 */
-  readonly degraded: boolean;
+  readonly degraded = false;
 
   private readonly effectiveProviderName: LlmProviderName;
 
@@ -43,9 +40,7 @@ export class LlmService {
     private readonly replayProvider: ReplayProvider,
     private readonly glmProvider: GlmProvider,
   ) {
-    const resolved = this.resolveProviderName();
-    this.effectiveProviderName = resolved.name;
-    this.degraded = resolved.degraded;
+    this.effectiveProviderName = this.resolveProviderName();
   }
 
   async chat(
@@ -68,33 +63,17 @@ export class LlmService {
     }
   }
 
-  private resolveProviderName(): {
-    name: LlmProviderName;
-    degraded: boolean;
-  } {
-    const rawProvider = process.env.LLM_PROVIDER;
-    const apiKey = process.env.GLM_API_KEY;
-
-    let requestedName: LlmProviderName;
-    if (rawProvider === undefined || rawProvider === "") {
-      requestedName = "mock";
-    } else if (isLlmProviderName(rawProvider)) {
-      requestedName = rawProvider;
-    } else {
-      this.logger.warn(
-        `[llm] LLM_PROVIDER="${rawProvider}" 不是合法取值（mock|replay|glm），已回退为 mock`,
-      );
-      requestedName = "mock";
+  private resolveProviderName(): LlmProviderName {
+    const rawProvider = process.env.LLM_PROVIDER?.trim();
+    if (!rawProvider) {
+      throw new Error("LLM_PROVIDER 缺失或为空；必须显式选择 mock、replay 或 glm");
     }
-
-    if (requestedName === "glm" && (apiKey === undefined || apiKey === "")) {
-      this.logger.warn(
-        "[llm] GLM_API_KEY 为空，LLM_PROVIDER 自动降级为 mock（非真实 AI 联调，" +
-          "见《架构》§3.3/§5 不变量：不得静默运行导致误判为已联调真实 AI）",
-      );
-      return { name: "mock", degraded: true };
+    if (!isLlmProviderName(rawProvider)) {
+      throw new Error("LLM_PROVIDER 不受支持；只允许 mock、replay 或 glm");
     }
-
-    return { name: requestedName, degraded: false };
+    if (rawProvider === "glm") {
+      resolveGlmIntegrationConfig(process.env);
+    }
+    return rawProvider;
   }
 }
