@@ -3331,6 +3331,56 @@
           "Announcement"
         ]
       }
+    },
+    "/api/v1/landing": {
+      "get": {
+        "operationId": "LandingController_getContent",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Landing"
+        ]
+      },
+      "patch": {
+        "operationId": "LandingController_updateContent",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateLandingContentDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Landing"
+        ]
+      }
+    },
+    "/api/v1/landing/publish": {
+      "post": {
+        "operationId": "LandingController_publish",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "Landing"
+        ]
+      }
     }
   },
   "info": {
@@ -4527,6 +4577,10 @@
         "required": [
           "deliveryMode"
         ]
+      },
+      "UpdateLandingContentDto": {
+        "type": "object",
+        "properties": {}
       }
     }
   }
