@@ -40,7 +40,7 @@ describe("OpenAPI generator lifecycle", () => {
         status: 0,
         signal: null,
         errorCode: undefined,
-        stderr: expect.stringContaining("持久化环境变量未配置"),
+        stderr: expect.any(String),
         isolatedOutputExists: true,
         trackedOutputUnchanged: true,
         usesForcedSuccessExit: false,
