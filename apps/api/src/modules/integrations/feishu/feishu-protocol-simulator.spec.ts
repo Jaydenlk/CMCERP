@@ -809,6 +809,27 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     },
   );
 
+  it.each([
+    [429, "rate_limited"],
+    [503, "server_error"],
+  ] as const)(
+    "classifies authenticated HTTP %s JSON without a numeric business code as %s",
+    async (status, kind) => {
+      enqueueToken();
+      simulator.enqueue((_request, response) => {
+        sendJson(response, status, { msg: "safe status-only failure" });
+      });
+      const { docx } = clients();
+
+      await expect(docx.getDocument("doccn-a")).rejects.toMatchObject({
+        status,
+        kind,
+        retriable: true,
+      });
+      expect(simulator.requests).toHaveLength(2);
+    },
+  );
+
   it("reads the official gateway reset header and rejects unreasonable retry values", async () => {
     enqueueToken();
     simulator.enqueue((_request, response) => {

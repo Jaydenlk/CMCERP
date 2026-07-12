@@ -237,7 +237,10 @@ export async function authenticatedRequest(
         }
         throw invalidResponse();
       }
-      if (result.code === undefined) throw invalidResponse();
+      if (result.code === undefined) {
+        if (response.ok) throw invalidResponse();
+        throw classifyFeishuFailure(response.status, undefined, response.headers);
+      }
       const failure = classifyFeishuFailure(response.status, result.code, response.headers);
       if (response.status === 401 && failure.kind === "auth_error" && attempt === 0) {
         options.auth.invalidateTenantAccessToken(token);
