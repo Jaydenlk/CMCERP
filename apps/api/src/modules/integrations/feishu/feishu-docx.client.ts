@@ -3,6 +3,7 @@ import {
   authenticatedRequest,
   FeishuDocument,
   FeishuJsonObject,
+  invalidResponse,
   requiredArray,
   requiredBoolean,
   requiredNumber,
@@ -125,6 +126,7 @@ export class FeishuDocxClient {
 
   async listAllBlocks(documentId: string): Promise<FeishuDocxBlockRef[]> {
     const blocks: FeishuDocxBlockRef[] = [];
+    const seenPageTokens = new Set<string>();
     let pageToken: string | undefined;
     do {
       const payload = await authenticatedRequest({
@@ -138,7 +140,10 @@ export class FeishuDocxClient {
       const data = requiredRecord(payload, "data");
       blocks.push(...requiredArray(data, "items").map(parseBlock));
       const hasMore = requiredBoolean(data, "has_more");
-      pageToken = hasMore ? requiredString(data, "page_token") : undefined;
+      const nextPageToken = hasMore ? requiredString(data, "page_token") : undefined;
+      if (nextPageToken && seenPageTokens.has(nextPageToken)) throw invalidResponse();
+      if (nextPageToken) seenPageTokens.add(nextPageToken);
+      pageToken = nextPageToken;
     } while (pageToken);
     return blocks;
   }

@@ -364,6 +364,26 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     ]);
   });
 
+  it("rejects a repeated Docx block page token without looping", async () => {
+    enqueueToken();
+    for (let page = 0; page < 2; page += 1) {
+      simulator.enqueue((_request, response) => {
+        sendJson(response, 200, {
+          code: 0,
+          msg: "success",
+          data: { items: [], has_more: true, page_token: "repeat-page" },
+        });
+      });
+    }
+    const { docx } = clients();
+
+    await expect(docx.listAllBlocks("doccn-a")).rejects.toMatchObject({
+      kind: "invalid_response",
+      retriable: false,
+    });
+    expect(simulator.requests).toHaveLength(3);
+  });
+
   it("sends revision and the caller-persisted UUIDv4 client token for batch update", async () => {
     enqueueToken();
     simulator.enqueue((request, response) => {
@@ -612,6 +632,25 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     });
   });
 
+  it("rejects a repeated Bitable page token without looping", async () => {
+    enqueueToken();
+    for (let page = 0; page < 2; page += 1) {
+      simulator.enqueue((_request, response) => {
+        sendJson(response, 200, {
+          code: 0,
+          msg: "success",
+          data: { items: [], has_more: true, page_token: "repeat-page" },
+        });
+      });
+    }
+    const { bitable } = clients();
+
+    await expect(
+      bitable.searchAllRecords({ appToken: "app-a", tableId: "tbl-a" }),
+    ).rejects.toMatchObject({ kind: "invalid_response", retriable: false });
+    expect(simulator.requests).toHaveLength(3);
+  });
+
   it("rejects malformed nested Bitable field values", async () => {
     enqueueToken();
     simulator.enqueue((_request, response) => {
@@ -718,6 +757,58 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     },
   );
 
+  it.each([
+    [400, 99991400, "rate_limited", true],
+    [400, 1254290, "rate_limited", true],
+  ] as const)(
+    "classifies auth-token HTTP %s with business code %s as %s",
+    async (status, code, kind, retriable) => {
+      simulator.enqueue((_request, response) => {
+        sendJson(response, status, { code, msg: "safe auth classification probe" });
+      });
+      const auth = new FeishuAuthClient({
+        baseUrl,
+        appId: "cli_app",
+        appSecret: "app-secret",
+        timeoutMs: 5000,
+      });
+
+      await expect(auth.getTenantAccessToken()).rejects.toMatchObject({
+        status,
+        code,
+        kind,
+        retriable,
+      });
+    },
+  );
+
+  it.each([
+    ["auth", 429, "rate_limited"],
+    ["auth", 503, "server_error"],
+    ["authenticated", 429, "rate_limited"],
+    ["authenticated", 503, "server_error"],
+  ] as const)(
+    "classifies a plain-text %s HTTP %s response as %s without leaking its body",
+    async (target, status, kind) => {
+      if (target === "authenticated") enqueueToken();
+      simulator.enqueue((_request, response) => {
+        response.writeHead(status, {
+          "content-type": "text/plain",
+          connection: "close",
+        });
+        response.end("sensitive plain-text upstream body");
+      });
+      const wired = clients();
+      const request = target === "auth"
+        ? wired.auth.getTenantAccessToken()
+        : wired.docx.getDocument("doccn-a");
+
+      const error = await request.catch((value: unknown) => value);
+      expect(error).toMatchObject({ status, kind, retriable: true });
+      expect(String(error)).not.toContain("sensitive plain-text upstream body");
+    },
+  );
+
   it("reads the official gateway reset header and rejects unreasonable retry values", async () => {
     enqueueToken();
     simulator.enqueue((_request, response) => {
@@ -786,6 +877,65 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     const error = await docx.getDocument("doccn-a").catch((value: unknown) => value);
     expect(error).toMatchObject({ kind: "timeout", retriable: true });
     expect(isRecord(error)).toBe(true);
+  });
+
+  it("times out while reading a stalled authenticated response body", async () => {
+    enqueueToken();
+    simulator.enqueue(async (_request, response) => {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        connection: "close",
+      });
+      response.flushHeaders();
+      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      if (!response.destroyed) {
+        response.end(JSON.stringify({
+          code: 0,
+          data: { document: { document_id: "doccn-a", revision_id: 1, title: "A" } },
+        }));
+      }
+    });
+    const auth = new FeishuAuthClient({
+      baseUrl,
+      appId: "cli_app",
+      appSecret: "app-secret",
+      timeoutMs: 5000,
+    });
+    const docx = new FeishuDocxClient({ baseUrl, auth, timeoutMs: 30 });
+
+    await expect(docx.getDocument("doccn-a")).rejects.toMatchObject({
+      kind: "timeout",
+      retriable: true,
+    });
+  });
+
+  it("times out while reading a stalled auth-token response body", async () => {
+    simulator.enqueue(async (_request, response) => {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        connection: "close",
+      });
+      response.flushHeaders();
+      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      if (!response.destroyed) {
+        response.end(JSON.stringify({
+          code: 0,
+          tenant_access_token: "late-token",
+          expire: 7200,
+        }));
+      }
+    });
+    const auth = new FeishuAuthClient({
+      baseUrl,
+      appId: "cli_app",
+      appSecret: "app-secret",
+      timeoutMs: 30,
+    });
+
+    await expect(auth.getTenantAccessToken()).rejects.toMatchObject({
+      kind: "timeout",
+      retriable: true,
+    });
   });
 
   it("honors a caller abort without classifying it as a retriable timeout", async () => {

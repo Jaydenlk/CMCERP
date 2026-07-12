@@ -143,17 +143,40 @@ function safeRetryAfter(headers: Headers): number | undefined {
   return undefined;
 }
 
-async function parseJson(response: Response): Promise<unknown> {
+export interface FeishuResponseRead {
+  readonly payload?: unknown;
+  readonly code?: number;
+  readonly parseFailed: boolean;
+}
+
+export async function readFeishuResponse(response: Response): Promise<FeishuResponseRead> {
   const text = await response.text();
   try {
-    return JSON.parse(text) as unknown;
+    const payload: unknown = JSON.parse(text);
+    return { payload, code: upstreamCode(payload), parseFailed: false };
   } catch {
-    throw invalidResponse();
+    return { parseFailed: true };
   }
 }
 
 function upstreamCode(value: unknown): number | undefined {
   return isRecord(value) && typeof value.code === "number" ? value.code : undefined;
+}
+
+export function classifyFeishuFailure(
+  status: number,
+  code: number | undefined,
+  headers: Headers,
+): FeishuApiError {
+  const classification = errorClassification(status, code);
+  return new FeishuApiError(
+    classification.kind,
+    classification.retriable,
+    status,
+    code,
+    safeRequestId(headers),
+    safeRetryAfter(headers),
+  );
 }
 
 export interface AuthenticatedRequestOptions {
@@ -197,9 +220,8 @@ export async function authenticatedRequest(
       timedOut = true;
       controller.abort();
     }, options.timeoutMs);
-    let response: Response;
     try {
-      response = await fetch(url, {
+      const response = await fetch(url, {
         method: options.method,
         headers: {
           Authorization: `Bearer ${token}`,
@@ -208,32 +230,29 @@ export async function authenticatedRequest(
         body: options.body ? JSON.stringify(options.body) : undefined,
         signal: controller.signal,
       });
-    } catch {
+      const result = await readFeishuResponse(response);
+      if (result.parseFailed) {
+        if (!response.ok) {
+          throw classifyFeishuFailure(response.status, undefined, response.headers);
+        }
+        throw invalidResponse();
+      }
+      if (result.code === undefined) throw invalidResponse();
+      const failure = classifyFeishuFailure(response.status, result.code, response.headers);
+      if (response.status === 401 && failure.kind === "auth_error" && attempt === 0) {
+        options.auth.invalidateTenantAccessToken(token);
+        continue;
+      }
+      if (!response.ok || result.code !== 0) throw failure;
+      return result.payload;
+    } catch (error) {
+      if (error instanceof FeishuApiError) throw error;
       if (callerAborted) throw new FeishuApiError("aborted", false);
       throw new FeishuApiError(timedOut ? "timeout" : "network_error", true);
     } finally {
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", abortFromCaller);
     }
-
-    const payload = await parseJson(response);
-    const code = upstreamCode(payload);
-    const classification = errorClassification(response.status, code);
-    if (response.status === 401 && classification.kind === "auth_error" && attempt === 0) {
-      options.auth.invalidateTenantAccessToken(token);
-      continue;
-    }
-    if (!response.ok || code !== 0) {
-      throw new FeishuApiError(
-        classification.kind,
-        classification.retriable,
-        response.status,
-        code,
-        safeRequestId(response.headers),
-        safeRetryAfter(response.headers),
-      );
-    }
-    return payload;
   }
   throw new FeishuApiError("auth_error", false, 401);
 }

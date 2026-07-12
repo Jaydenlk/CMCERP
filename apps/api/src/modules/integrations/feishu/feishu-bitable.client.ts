@@ -213,6 +213,7 @@ export class FeishuBitableClient {
 
   async searchAllRecords(input: FeishuBitableSearchInput): Promise<FeishuBitableRecord[]> {
     const records: FeishuBitableRecord[] = [];
+    const seenPageTokens = new Set<string>();
     let pageToken: string | undefined;
     do {
       const payload = await authenticatedRequest({
@@ -227,7 +228,10 @@ export class FeishuBitableClient {
       const data = requiredRecord(payload, "data");
       records.push(...requiredArray(data, "items").map(parseRecord));
       const hasMore = requiredBoolean(data, "has_more");
-      pageToken = hasMore ? requiredString(data, "page_token") : undefined;
+      const nextPageToken = hasMore ? requiredString(data, "page_token") : undefined;
+      if (nextPageToken && seenPageTokens.has(nextPageToken)) throw invalidResponse();
+      if (nextPageToken) seenPageTokens.add(nextPageToken);
+      pageToken = nextPageToken;
     } while (pageToken);
     return records;
   }

@@ -1,7 +1,9 @@
 import {
+  classifyFeishuFailure,
   FeishuApiError,
   invalidResponse,
   isRecord,
+  readFeishuResponse,
   requiredNumber,
   requiredString,
 } from "./feishu-api.types";
@@ -61,9 +63,8 @@ export class FeishuAuthClient {
       timedOut = true;
       controller.abort();
     }, this.timeoutMs);
-    let response: Response;
     try {
-      response = await fetch(
+      const response = await fetch(
         new URL("auth/v3/tenant_access_token/internal", this.baseUrlHref),
         {
           method: "POST",
@@ -72,31 +73,28 @@ export class FeishuAuthClient {
           signal: controller.signal,
         },
       );
-    } catch {
+      const result = await readFeishuResponse(response);
+      if (result.parseFailed) {
+        if (!response.ok) {
+          throw classifyFeishuFailure(response.status, undefined, response.headers);
+        }
+        throw invalidResponse();
+      }
+      if (response.ok && result.code === undefined) throw invalidResponse();
+      if (!response.ok || result.code !== 0) {
+        throw classifyFeishuFailure(response.status, result.code, response.headers);
+      }
+      if (!isRecord(result.payload)) throw invalidResponse();
+      const token = requiredString(result.payload, "tenant_access_token");
+      const expire = requiredNumber(result.payload, "expire");
+      if (!Number.isInteger(expire) || expire <= 0) throw invalidResponse();
+      this.cached = { value: token, expiresAt: this.now() + expire * 1000 };
+      return token;
+    } catch (error) {
+      if (error instanceof FeishuApiError) throw error;
       throw new FeishuApiError(timedOut ? "timeout" : "network_error", true);
     } finally {
       clearTimeout(timer);
     }
-    let payload: unknown;
-    try {
-      payload = JSON.parse(await response.text()) as unknown;
-    } catch {
-      throw invalidResponse();
-    }
-    if (!response.ok || !isRecord(payload) || payload.code !== 0) {
-      const code = isRecord(payload) && typeof payload.code === "number" ? payload.code : undefined;
-      throw new FeishuApiError(
-        response.status >= 500 ? "server_error" : "auth_error",
-        response.status >= 500,
-        response.status,
-        code,
-        response.headers.get("x-tt-logid") ?? undefined,
-      );
-    }
-    const token = requiredString(payload, "tenant_access_token");
-    const expire = requiredNumber(payload, "expire");
-    if (!Number.isInteger(expire) || expire <= 0) throw invalidResponse();
-    this.cached = { value: token, expiresAt: this.now() + expire * 1000 };
-    return token;
   }
 }
