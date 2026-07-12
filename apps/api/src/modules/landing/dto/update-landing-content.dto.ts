@@ -10,24 +10,30 @@ import { RecruitmentBlockDto } from "./recruitment-block.dto";
 import { AnnouncementSectionBlockDto } from "./announcement-section-block.dto";
 import { FeaturedWorksSectionBlockDto } from "./featured-works-section-block.dto";
 import { FooterBlockDto } from "./footer-block.dto";
+import { ApiProperty } from "@nestjs/swagger";
 
 export class UpdateLandingContentDto {
+  @ApiProperty({ type: () => HeroBlockDto })
   @ValidateNested()
   @Type(() => HeroBlockDto)
   hero!: HeroBlockDto;
 
+  @ApiProperty({ type: () => RecruitmentBlockDto })
   @ValidateNested()
   @Type(() => RecruitmentBlockDto)
   recruitment!: RecruitmentBlockDto;
 
+  @ApiProperty({ type: () => AnnouncementSectionBlockDto })
   @ValidateNested()
   @Type(() => AnnouncementSectionBlockDto)
   announcementSection!: AnnouncementSectionBlockDto;
 
+  @ApiProperty({ type: () => FeaturedWorksSectionBlockDto })
   @ValidateNested()
   @Type(() => FeaturedWorksSectionBlockDto)
   featuredWorksSection!: FeaturedWorksSectionBlockDto;
 
+  @ApiProperty({ type: () => FooterBlockDto })
   @ValidateNested()
   @Type(() => FooterBlockDto)
   footer!: FooterBlockDto;

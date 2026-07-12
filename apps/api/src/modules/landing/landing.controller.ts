@@ -27,6 +27,19 @@ import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { LandingService } from "./landing.service";
 import { appHttpError } from "../auth/http-error.util";
 import { UpdateLandingContentDto } from "./dto/update-landing-content.dto";
+import {
+  ApiBadRequestResponse,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiUnauthorizedResponse,
+} from "@nestjs/swagger";
+import { AppErrorResponseDto } from "../../common/openapi/app-error-response.dto";
+import {
+  LandingContentResponseDto,
+  LandingPublishResponseDto,
+  LandingUpdateResponseDto,
+} from "./dto/landing-response.dto";
 
 interface AuthenticatedRequest {
   user: AuthenticatedUser;
@@ -34,6 +47,8 @@ interface AuthenticatedRequest {
 
 @Controller("landing")
 @UseGuards(JwtAuthGuard, VisibilityGuard)
+@ApiUnauthorizedResponse({ type: AppErrorResponseDto })
+@ApiForbiddenResponse({ type: AppErrorResponseDto })
 @UsePipes(
   new ValidationPipe({
     whitelist: true,
@@ -53,6 +68,7 @@ export class LandingController {
   // 派工prompt《实现顺序》第4步：get 当前 published/draft
   @Get()
   @VisibilityScope("IC")
+  @ApiOkResponse({ type: LandingContentResponseDto })
   getContent(@Req() req: AuthenticatedRequest) {
     return this.landingService.getContent(req.user.memberId);
   }
@@ -60,6 +76,9 @@ export class LandingController {
   // 派工prompt《实现顺序》第4步：patch 编辑区块建新 revision
   @Patch()
   @VisibilityScope("IC")
+  @ApiOkResponse({ type: LandingUpdateResponseDto })
+  @ApiBadRequestResponse({ type: AppErrorResponseDto })
+  @ApiNotFoundResponse({ type: AppErrorResponseDto })
   updateContent(@Req() req: AuthenticatedRequest, @Body() dto: UpdateLandingContentDto) {
     return this.landingService.updateContent(req.user.memberId, dto);
   }
@@ -68,6 +87,7 @@ export class LandingController {
   @Post("publish")
   @VisibilityScope("IC")
   @HttpCode(HttpStatus.OK)
+  @ApiOkResponse({ type: LandingPublishResponseDto })
   publish(@Req() req: AuthenticatedRequest) {
     return this.landingService.publish(req.user.memberId);
   }

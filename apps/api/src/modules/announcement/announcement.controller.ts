@@ -35,6 +35,23 @@ import { CreateAnnouncementDto } from "./dto/create-announcement.dto";
 import { UpdateAnnouncementDto } from "./dto/update-announcement.dto";
 import { CreatePublicationDto } from "./dto/create-publication.dto";
 import { ListAnnouncementsQueryDto } from "./dto/list-announcements-query.dto";
+import {
+  ApiBadRequestResponse,
+  ApiConflictResponse,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiOkResponse,
+  ApiUnauthorizedResponse,
+} from "@nestjs/swagger";
+import { AppErrorResponseDto } from "../../common/openapi/app-error-response.dto";
+import {
+  AnnouncementDetailResponseDto,
+  AnnouncementListResponseDto,
+  AnnouncementOnlyResponseDto,
+  AnnouncementPublicationResponseDto,
+  AnnouncementRevisionResponseDto,
+} from "./dto/announcement-response.dto";
 
 interface AuthenticatedRequest {
   user: AuthenticatedUser;
@@ -42,6 +59,8 @@ interface AuthenticatedRequest {
 
 @Controller("announcements")
 @UseGuards(JwtAuthGuard, VisibilityGuard)
+@ApiUnauthorizedResponse({ type: AppErrorResponseDto })
+@ApiForbiddenResponse({ type: AppErrorResponseDto })
 @UsePipes(
   new ValidationPipe({
     whitelist: true,
@@ -62,6 +81,8 @@ export class AnnouncementController {
   @Post()
   @VisibilityScope("IC")
   @HttpCode(HttpStatus.CREATED)
+  @ApiCreatedResponse({ type: AnnouncementRevisionResponseDto })
+  @ApiBadRequestResponse({ type: AppErrorResponseDto })
   createAnnouncement(@Req() req: AuthenticatedRequest, @Body() dto: CreateAnnouncementDto) {
     return this.announcementService.createAnnouncement(req.user.memberId, dto);
   }
@@ -69,6 +90,7 @@ export class AnnouncementController {
   // 卡文《接口契约》行2：GET 列表（分页 1..100）
   @Get()
   @VisibilityScope("IC")
+  @ApiOkResponse({ type: AnnouncementListResponseDto })
   listAnnouncements(@Req() req: AuthenticatedRequest, @Query() query: ListAnnouncementsQueryDto) {
     return this.announcementService.listAnnouncements(req.user.memberId, query);
   }
@@ -76,6 +98,8 @@ export class AnnouncementController {
   // 卡文《接口契约》行3：GET /:id（404）
   @Get(":id")
   @VisibilityScope("IC")
+  @ApiOkResponse({ type: AnnouncementDetailResponseDto })
+  @ApiNotFoundResponse({ type: AppErrorResponseDto })
   getAnnouncement(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
     return this.announcementService.getAnnouncement(req.user.memberId, id);
   }
@@ -83,6 +107,10 @@ export class AnnouncementController {
   // 卡文《接口契约》行4：PATCH /:id（expectedVersion 必带→新 revision）
   @Patch(":id")
   @VisibilityScope("IC")
+  @ApiOkResponse({ type: AnnouncementRevisionResponseDto })
+  @ApiBadRequestResponse({ type: AppErrorResponseDto })
+  @ApiNotFoundResponse({ type: AppErrorResponseDto })
+  @ApiConflictResponse({ type: AppErrorResponseDto })
   updateAnnouncement(
     @Req() req: AuthenticatedRequest,
     @Param("id") id: string,
@@ -95,6 +123,10 @@ export class AnnouncementController {
   @Post(":id/publications")
   @VisibilityScope("IC")
   @HttpCode(HttpStatus.CREATED)
+  @ApiCreatedResponse({ type: AnnouncementPublicationResponseDto })
+  @ApiBadRequestResponse({ type: AppErrorResponseDto })
+  @ApiNotFoundResponse({ type: AppErrorResponseDto })
+  @ApiConflictResponse({ type: AppErrorResponseDto })
   createPublication(
     @Req() req: AuthenticatedRequest,
     @Param("id") id: string,
@@ -106,6 +138,9 @@ export class AnnouncementController {
   // 卡文《接口契约》行6：POST /:id/archive（幂等）
   @Post(":id/archive")
   @VisibilityScope("IC")
+  @ApiCreatedResponse({ type: AnnouncementOnlyResponseDto })
+  @ApiBadRequestResponse({ type: AppErrorResponseDto })
+  @ApiNotFoundResponse({ type: AppErrorResponseDto })
   archiveAnnouncement(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
     return this.announcementService.archiveAnnouncement(req.user.memberId, id);
   }
