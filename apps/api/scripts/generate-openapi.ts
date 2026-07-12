@@ -137,6 +137,10 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   console.log(`[generate-openapi] ✅ operationId 唯一性检查通过（共 ${seen.size} 个唯一 operationId）。`);
+  // AppModule includes long-lived infrastructure clients whose underlying handles are not
+  // all owned by Nest's shutdown hooks. The synchronous file write and uniqueness checks
+  // are complete here, so terminate deterministically just like `check` mode above.
+  process.exit(0);
 }
 
 main().catch((err) => {

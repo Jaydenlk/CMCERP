@@ -3172,7 +3172,44 @@
         },
         "responses": {
           "201": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementRevisionResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3214,7 +3251,34 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementListResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3237,7 +3301,44 @@
         ],
         "responses": {
           "200": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementDetailResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3268,7 +3369,64 @@
         },
         "responses": {
           "200": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementRevisionResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3301,7 +3459,64 @@
         },
         "responses": {
           "201": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementPublicationResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3324,7 +3539,54 @@
         ],
         "responses": {
           "201": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementOnlyResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3338,7 +3600,34 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LandingContentResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3360,7 +3649,54 @@
         },
         "responses": {
           "200": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LandingUpdateResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3374,7 +3710,34 @@
         "parameters": [],
         "responses": {
           "200": {
-            "description": ""
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LandingPublishResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -4485,6 +4848,34 @@
           "codeType"
         ]
       },
+      "AppErrorDetailDto": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "example": "VALIDATION_FAILED"
+          },
+          "message": {
+            "type": "string",
+            "example": "提交的内容有问题，检查一下再试"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "AppErrorResponseDto": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/AppErrorDetailDto"
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
       "CreateAnnouncementDto": {
         "type": "object",
         "properties": {
@@ -4520,6 +4911,201 @@
           "title",
           "bodyMarkdown",
           "audienceKind"
+        ]
+      },
+      "AnnouncementRecordDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "DRAFT",
+              "PUBLISHED",
+              "ARCHIVED"
+            ]
+          },
+          "currentRevisionNumber": {
+            "type": "number"
+          },
+          "publishedRevisionNumber": {
+            "type": "number",
+            "nullable": true
+          },
+          "createdByMemberId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "number"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "currentRevisionNumber",
+          "publishedRevisionNumber",
+          "createdByMemberId",
+          "version",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      "AnnouncementRevisionRecordDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "announcementId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revisionNumber": {
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          },
+          "bodyMarkdown": {
+            "type": "string"
+          },
+          "audienceKind": {
+            "type": "string",
+            "enum": [
+              "PUBLIC",
+              "ALL_MEMBERS",
+              "DEPARTMENTS",
+              "ROLES"
+            ]
+          },
+          "audienceValues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "eventStartAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "eventEndAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "createdByMemberId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "announcementId",
+          "revisionNumber",
+          "title",
+          "bodyMarkdown",
+          "audienceKind",
+          "audienceValues",
+          "eventStartAt",
+          "eventEndAt",
+          "createdByMemberId",
+          "createdAt"
+        ]
+      },
+      "AnnouncementRevisionResponseDto": {
+        "type": "object",
+        "properties": {
+          "announcement": {
+            "$ref": "#/components/schemas/AnnouncementRecordDto"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/AnnouncementRevisionRecordDto"
+          }
+        },
+        "required": [
+          "announcement",
+          "revision"
+        ]
+      },
+      "AnnouncementListMetaDto": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "number"
+          },
+          "pageSize": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "page",
+          "pageSize",
+          "total"
+        ]
+      },
+      "AnnouncementListResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnnouncementRecordDto"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/AnnouncementListMetaDto"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ]
+      },
+      "AnnouncementDetailResponseDto": {
+        "type": "object",
+        "properties": {
+          "announcement": {
+            "$ref": "#/components/schemas/AnnouncementRecordDto"
+          },
+          "currentRevision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AnnouncementRevisionRecordDto"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "required": [
+          "announcement",
+          "currentRevision"
         ]
       },
       "UpdateAnnouncementDto": {
@@ -4578,9 +5164,519 @@
           "deliveryMode"
         ]
       },
+      "AnnouncementPublicationRecordDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "announcementId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revisionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sequence": {
+            "type": "number"
+          },
+          "deliveryMode": {
+            "type": "string",
+            "enum": [
+              "BROADCAST",
+              "SILENT"
+            ]
+          },
+          "recipientCount": {
+            "type": "number"
+          },
+          "publishedByMemberId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "announcementId",
+          "revisionId",
+          "sequence",
+          "deliveryMode",
+          "recipientCount",
+          "publishedByMemberId",
+          "publishedAt"
+        ]
+      },
+      "AnnouncementPublicationResponseDto": {
+        "type": "object",
+        "properties": {
+          "announcement": {
+            "$ref": "#/components/schemas/AnnouncementRecordDto"
+          },
+          "publication": {
+            "$ref": "#/components/schemas/AnnouncementPublicationRecordDto"
+          }
+        },
+        "required": [
+          "announcement",
+          "publication"
+        ]
+      },
+      "AnnouncementOnlyResponseDto": {
+        "type": "object",
+        "properties": {
+          "announcement": {
+            "$ref": "#/components/schemas/AnnouncementRecordDto"
+          }
+        },
+        "required": [
+          "announcement"
+        ]
+      },
+      "LandingContentRecordDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "draftRevisionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "publishedRevisionId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "draftRevisionId",
+          "publishedRevisionId",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      "LandingContentResponseDto": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/LandingContentRecordDto"
+          },
+          "draftRevision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LandingRevisionRecordDto"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "publishedRevision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LandingRevisionRecordDto"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "required": [
+          "content",
+          "draftRevision",
+          "publishedRevision"
+        ]
+      },
+      "HeroBlockDto": {
+        "type": "object",
+        "properties": {
+          "eyebrow": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 60
+          },
+          "subtitle": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "primaryCtaLabel": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "primaryCtaHref": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "heroAssetId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        },
+        "required": [
+          "eyebrow",
+          "title",
+          "subtitle",
+          "primaryCtaLabel",
+          "primaryCtaHref"
+        ]
+      },
+      "RecruitmentBlockDto": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 60
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "ctaLabel": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "ctaHref": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "endsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "required": [
+          "enabled",
+          "title",
+          "body",
+          "ctaLabel",
+          "ctaHref"
+        ]
+      },
+      "AnnouncementSectionBlockDto": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "heading": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "maxItems": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 6
+          }
+        },
+        "required": [
+          "enabled",
+          "heading",
+          "maxItems"
+        ]
+      },
+      "FeaturedWorksSectionBlockDto": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "heading": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "maxItems": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 12
+          }
+        },
+        "required": [
+          "enabled",
+          "heading",
+          "maxItems"
+        ]
+      },
+      "FooterLinkDto": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "href": {
+            "type": "string",
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "label",
+          "href"
+        ]
+      },
+      "FooterBlockDto": {
+        "type": "object",
+        "properties": {
+          "contactText": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "links": {
+            "maxItems": 5,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FooterLinkDto"
+            }
+          }
+        },
+        "required": [
+          "contactText",
+          "links"
+        ]
+      },
       "UpdateLandingContentDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "hero": {
+            "$ref": "#/components/schemas/HeroBlockDto"
+          },
+          "recruitment": {
+            "$ref": "#/components/schemas/RecruitmentBlockDto"
+          },
+          "announcementSection": {
+            "$ref": "#/components/schemas/AnnouncementSectionBlockDto"
+          },
+          "featuredWorksSection": {
+            "$ref": "#/components/schemas/FeaturedWorksSectionBlockDto"
+          },
+          "footer": {
+            "$ref": "#/components/schemas/FooterBlockDto"
+          }
+        },
+        "required": [
+          "hero",
+          "recruitment",
+          "announcementSection",
+          "featuredWorksSection",
+          "footer"
+        ]
+      },
+      "LandingFooterLinkRecordDto": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "href"
+        ]
+      },
+      "LandingRevisionRecordDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "landingContentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revisionNumber": {
+            "type": "number"
+          },
+          "heroEyebrow": {
+            "type": "string"
+          },
+          "heroTitle": {
+            "type": "string"
+          },
+          "heroSubtitle": {
+            "type": "string"
+          },
+          "heroPrimaryCtaLabel": {
+            "type": "string"
+          },
+          "heroPrimaryCtaHref": {
+            "type": "string"
+          },
+          "heroAssetId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "recruitmentEnabled": {
+            "type": "boolean"
+          },
+          "recruitmentTitle": {
+            "type": "string"
+          },
+          "recruitmentBody": {
+            "type": "string"
+          },
+          "recruitmentCtaLabel": {
+            "type": "string"
+          },
+          "recruitmentCtaHref": {
+            "type": "string"
+          },
+          "recruitmentStartsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "recruitmentEndsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "announcementSectionEnabled": {
+            "type": "boolean"
+          },
+          "announcementSectionHeading": {
+            "type": "string"
+          },
+          "announcementSectionMaxItems": {
+            "type": "number"
+          },
+          "featuredWorksSectionEnabled": {
+            "type": "boolean"
+          },
+          "featuredWorksSectionHeading": {
+            "type": "string"
+          },
+          "featuredWorksSectionMaxItems": {
+            "type": "number"
+          },
+          "footerContactText": {
+            "type": "string"
+          },
+          "footerLinks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LandingFooterLinkRecordDto"
+            }
+          },
+          "createdByMemberId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "landingContentId",
+          "revisionNumber",
+          "heroEyebrow",
+          "heroTitle",
+          "heroSubtitle",
+          "heroPrimaryCtaLabel",
+          "heroPrimaryCtaHref",
+          "heroAssetId",
+          "recruitmentEnabled",
+          "recruitmentTitle",
+          "recruitmentBody",
+          "recruitmentCtaLabel",
+          "recruitmentCtaHref",
+          "recruitmentStartsAt",
+          "recruitmentEndsAt",
+          "announcementSectionEnabled",
+          "announcementSectionHeading",
+          "announcementSectionMaxItems",
+          "featuredWorksSectionEnabled",
+          "featuredWorksSectionHeading",
+          "featuredWorksSectionMaxItems",
+          "footerContactText",
+          "footerLinks",
+          "createdByMemberId",
+          "createdAt"
+        ]
+      },
+      "LandingUpdateResponseDto": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/LandingContentRecordDto"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/LandingRevisionRecordDto"
+          }
+        },
+        "required": [
+          "content",
+          "revision"
+        ]
+      },
+      "LandingPublishResponseDto": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/LandingContentRecordDto"
+          },
+          "publishedRevision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LandingRevisionRecordDto"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "required": [
+          "content",
+          "publishedRevision"
+        ]
       }
     }
   }

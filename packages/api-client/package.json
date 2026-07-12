@@ -2,7 +2,7 @@
   "name": "@mediahub/api-client",
   "version": "0.0.1",
   "private": true,
-  "description": "类型化 HTTP 客户端，供 admin-console / mobile-portal / landing 使用（骨架阶段暂为空导出）。",
+  "description": "基于提交的 OpenAPI 生成 paths 的类型化 HTTP 客户端。",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
