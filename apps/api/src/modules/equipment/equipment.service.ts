@@ -20,6 +20,7 @@
 import { Injectable } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { InjectRepository } from "@nestjs/typeorm";
+import { isUUID } from "class-validator";
 import { FindOptionsWhere, IsNull, Repository } from "typeorm";
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
@@ -271,6 +272,18 @@ export class EquipmentService {
     });
     const saved = await this.borrowRecordRepo.save(record);
 
+    // C-4 返修（AUDIT-C4 FAIL 根因）：`assertFileExists()` 只校验存在性，
+    // 从不写 `uploaded_files.entityType`/`entityId`——导致 R9
+    // "对该 borrow_record 有权限的成员可下载" 这条授权分支在生产环境
+    // 永远拿不到匹配行、恒 403。这里在拿到 `saved.id` 后紧邻绑定，只对
+    // UUID 形态的值绑（飞书 `attachment://` 等非本地上传引用不绑，同
+    // `timetable.service.ts` `createSubmission()` 既有写法，保 T30 兼容）。
+    for (const fileId of dto.conditionPhotoAttachment ?? []) {
+      if (isUUID(fileId)) {
+        await this.filesService.bindToEntity(fileId, "borrow_record", saved.id);
+      }
+    }
+
     if (!isHighValue) {
       // 低价值一键借还：设备状态联动 borrowed（各自独立状态机守卫，见文件头注释第1条）。
       await this.applyEquipmentStatusTransition(equipment, "borrowed");
@@ -402,6 +415,15 @@ export class EquipmentService {
     if (dto.conditionPhotoAttachment) record.conditionPhotoAttachment = dto.conditionPhotoAttachment;
     if (dto.signatureAttachment) record.signatureAttachment = dto.signatureAttachment;
     const saved = await this.borrowRecordRepo.save(record);
+
+    // C-4 返修：同 `createBorrowRecord()`，本次提交带的 fileId 紧邻绑定
+    // 到本条 `borrow_record`（领用阶段补传影像的场景，同样需要绑定，
+    // 否则该场景下上传的照片同样是 R9 死链接）。
+    for (const fileId of dto.conditionPhotoAttachment ?? []) {
+      if (isUUID(fileId)) {
+        await this.filesService.bindToEntity(fileId, "borrow_record", saved.id);
+      }
+    }
 
     await this.applyEquipmentStatusTransition(equipment, "borrowed");
 

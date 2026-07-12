@@ -171,6 +171,18 @@ export class TimetableService {
     });
     const savedSubmission = await this.submissionRepo.save(submission);
 
+    // C-4 返修（AUDIT-C4 FAIL 根因）：`assertFileExists()` 只校验存在性，
+    // 从不写 `uploaded_files.entityType`/`entityId`——导致 R9 "课表归属人/
+    // DH+ 可下载关联附件" 这条授权分支在生产环境永远拿不到匹配行、恒
+    // 403。这里在拿到 `savedSubmission.id` 后紧邻绑定，只对 UUID 形态的
+    // 值绑（同上方"非 UUID 原样放行"判断一致，飞书 `attachment://` 引用
+    // 不绑，保 T30 兼容）。
+    for (const fileId of dto.rawImageAttachment ?? []) {
+      if (isUUID(fileId)) {
+        await this.filesService.bindToEntity(fileId, "timetable_submission", savedSubmission.id);
+      }
+    }
+
     const slots: TimetableSlotView[] = [];
     for (const slotDto of dto.slots ?? []) {
       const slot = this.slotRepo.create({

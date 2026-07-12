@@ -10,6 +10,7 @@
 // 反向耦合。
 import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
+import { isUUID } from "class-validator";
 import { And, IsNull, LessThanOrEqual, MoreThanOrEqual, Repository } from "typeorm";
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
@@ -196,6 +197,27 @@ export class ContributionService {
         criteria: dto.criteria ?? null,
       }),
     );
+
+    // C-4 返修（AUDIT-C4 FAIL 根因）：存在性校验从不写
+    // `uploaded_files.entityType`/`entityId`——导致 R9 "徽章图标任意已登录
+    // 成员可见" 这条授权分支在生产环境永远拿不到匹配行、恒 403。这里在拿
+    // 到 `saved.id` 后紧邻绑定。本模块既有架构边界是"直接注入仓储读取，
+    // 不导入/调用其余模块的 service"（见文件头 import 处注释），故不注入
+    // `FilesService` 只为调用 `bindToEntity()`，改为对已注入的
+    // `uploadedFileRepo` 直接做等价的字段回填——只对 UUID 形态的值绑（同
+    // `equipment.service.ts`/`timetable.service.ts` 既有写法，DTO 层
+    // `iconAttachment` 只声明 `@IsString()`，非本地上传引用的值不绑）。
+    for (const fileId of dto.iconAttachment ?? []) {
+      if (isUUID(fileId)) {
+        const fileRow = await this.uploadedFileRepo.findOneBy({ id: fileId });
+        if (fileRow) {
+          fileRow.entityType = "badge";
+          fileRow.entityId = saved.id;
+          await this.uploadedFileRepo.save(fileRow);
+        }
+      }
+    }
+
     return { badge: toBadgeView(saved) };
   }
 
