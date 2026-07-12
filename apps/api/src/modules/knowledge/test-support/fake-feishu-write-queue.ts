@@ -42,5 +42,3 @@ export class FakeFeishuWriteQueue implements FeishuWriteQueueService {
     };
   }
 }
-
-/** 供测试断言"积压阈值"取值与生产实现（`feishu-write-queue.constants.ts`）一致。 */

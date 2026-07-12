@@ -53,7 +53,7 @@ export class BullMqFeishuWriteQueueService implements FeishuWriteQueueService {
   }
 }
 
-/** 《接口》§3.7 行2 机械判据："触发限流"= 入队时刻等待任务数已达限速窗口配额。 */
+/** 《接口》§3.7 行2 机械判据：入队前 waiting > 0、active > 0 或 rate-limit TTL > 0 即为积压。 */
 export function isFeishuWriteBacklogged(result: FeishuWriteEnqueueResult): boolean {
   return result.backlogged;
 }
