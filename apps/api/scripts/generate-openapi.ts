@@ -29,6 +29,9 @@
 //
 // 用法：
 //   node scripts/generate-openapi.js
+//   node scripts/generate-openapi.js write --output <path>
+//   node scripts/generate-openapi.js check --output <path>
+// `--output` 供测试/工具隔离生成文件；省略时仍使用既定 apps/api/openapi.json。
 // 环境变量（沿用 docs/15 §5 门禁标准三件套）：
 //   DATABASE_URL / REDIS_URL / JWT_SECRET
 "use strict";
@@ -41,7 +44,18 @@ import { writeFileSync, readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { AppModule } from "../src/app.module";
 
-const OUTPUT_PATH = path.join(__dirname, "..", "openapi.json");
+const DEFAULT_OUTPUT_PATH = path.join(__dirname, "..", "openapi.json");
+
+function parseOutputPath(args: string[]): string {
+  const outputFlagIndex = args.indexOf("--output");
+  if (outputFlagIndex === -1) return DEFAULT_OUTPUT_PATH;
+
+  const requestedPath = args[outputFlagIndex + 1];
+  if (!requestedPath) {
+    throw new Error("--output 必须跟随文件路径");
+  }
+  return path.resolve(process.cwd(), requestedPath);
+}
 
 /**
  * 固定 operationId 工厂——`${ControllerName}_${methodName}`，与
@@ -86,7 +100,9 @@ function stableStringify(document: OpenAPIObject): string {
 }
 
 async function main(): Promise<void> {
-  const mode = process.argv[2] ?? "write";
+  const args = process.argv.slice(2);
+  const mode = args[0] === "check" ? "check" : "write";
+  const outputPath = parseOutputPath(args);
   const document = await generate();
   const serialized = stableStringify(document);
 
@@ -94,24 +110,26 @@ async function main(): Promise<void> {
     // 重生成零 diff 检查（CI/gates 用，卡文§1 第3条）：与已提交
     // `openapi.json` 逐字节比较，任何 diff（含新增/删除端点、字段变化、
     // operationId 变化）都判定为契约漂移，exit 1 阻断。
-    if (!existsSync(OUTPUT_PATH)) {
-      console.error(`[generate-openapi] 基线文件不存在：${OUTPUT_PATH}`);
-      process.exit(1);
+    if (!existsSync(outputPath)) {
+      console.error(`[generate-openapi] 基线文件不存在：${outputPath}`);
+      process.exitCode = 1;
+      return;
     }
-    const existing = readFileSync(OUTPUT_PATH, "utf8");
+    const existing = readFileSync(outputPath, "utf8");
     if (existing !== serialized) {
       console.error(
         "[generate-openapi] ❌ 重新生成的 OpenAPI 与已提交基线不一致（契约漂移）。" +
           "请本地运行 `node scripts/generate-openapi.js` 重新生成并提交 openapi.json。",
       );
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     }
     console.log("[generate-openapi] ✅ 零 diff：当前 openapi.json 与源码生成结果一致。");
-    process.exit(0);
+    return;
   }
 
-  writeFileSync(OUTPUT_PATH, serialized, "utf8");
-  console.log(`[generate-openapi] 已写入 ${OUTPUT_PATH}（${Object.keys(document.paths ?? {}).length} 个 path）`);
+  writeFileSync(outputPath, serialized, "utf8");
+  console.log(`[generate-openapi] 已写入 ${outputPath}（${Object.keys(document.paths ?? {}).length} 个 path）`);
 
   // 重复 operationId 检测（卡文验收④）：同一 operationId 出现在多个
   // path+method 组合视为契约生成错误（消费方生成 TS client 时会互相覆盖），
@@ -134,13 +152,10 @@ async function main(): Promise<void> {
     for (const [opId, locations] of duplicates) {
       console.error(`  - ${opId}: ${locations.join(", ")}`);
     }
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   console.log(`[generate-openapi] ✅ operationId 唯一性检查通过（共 ${seen.size} 个唯一 operationId）。`);
-  // AppModule includes long-lived infrastructure clients whose underlying handles are not
-  // all owned by Nest's shutdown hooks. The synchronous file write and uniqueness checks
-  // are complete here, so terminate deterministically just like `check` mode above.
-  process.exit(0);
 }
 
 main().catch((err) => {

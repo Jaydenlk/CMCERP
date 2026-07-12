@@ -9,6 +9,8 @@
 //   node scripts/generate-openapi.js         — 生成并写入 apps/api/openapi.json
 //   node scripts/generate-openapi.js check    — 重新生成后与已提交 openapi.json
 //                                                比较，diff 则 exit 1（CI/gates 用）
+//   node scripts/generate-openapi.js write --output <path>
+//                                           — 写入显式路径（测试/工具隔离用）
 "use strict";
 /* eslint-disable @typescript-eslint/no-require-imports -- 纯 Node CommonJS
    CLI 入口（非应用源码），需运行时动态 require 完成 ts-node 注册，同
