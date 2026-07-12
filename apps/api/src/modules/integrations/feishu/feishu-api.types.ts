@@ -110,7 +110,14 @@ function errorClassification(
   }
   if (code === 1770021) return { kind: "conflict", retriable: false };
   if (code === 1254291) return { kind: "conflict", retriable: true };
-  if (code === 1255001 || code === 1255002) {
+  if (
+    code === 1254607 ||
+    code === 1255001 ||
+    code === 1255002 ||
+    code === 1255003 ||
+    code === 1255004 ||
+    code === 1255005
+  ) {
     return { kind: "server_error", retriable: true };
   }
   if (status === 401) return { kind: "auth_error", retriable: false };
@@ -245,9 +252,16 @@ export interface FeishuWikiNode {
   readonly parentNodeToken?: string;
 }
 
-export interface FeishuBitablePerson {
+export interface FeishuBitableWritePerson {
+  readonly id: string;
+}
+
+export interface FeishuBitableReadPerson {
   readonly id: string;
   readonly name?: string;
+  readonly enName?: string;
+  readonly email?: string;
+  readonly avatarUrl?: string;
 }
 
 export interface FeishuBitableLink {
@@ -255,24 +269,46 @@ export interface FeishuBitableLink {
   readonly link: string;
 }
 
-export interface FeishuBitableTextFragment {
-  readonly text: string;
-  readonly type?: string;
+export interface FeishuBitableReadMention {
+  readonly id: string;
+  readonly name?: string;
 }
 
-export type FeishuBitableFieldValue =
+export interface FeishuBitableReadTextFragment {
+  readonly text: string;
+  readonly type?: string;
+  readonly link?: string;
+  readonly mention?: FeishuBitableReadMention;
+}
+
+export type FeishuBitableWriteFieldValue =
   | string
   | number
   | boolean
   | null
   | readonly string[]
-  | readonly FeishuBitablePerson[]
-  | FeishuBitableLink
-  | readonly FeishuBitableTextFragment[];
+  | readonly FeishuBitableWritePerson[]
+  | FeishuBitableLink;
 
-export type FeishuBitableFields = Readonly<Record<string, FeishuBitableFieldValue>>;
+export type FeishuBitableReadFieldValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly string[]
+  | readonly FeishuBitableReadPerson[]
+  | FeishuBitableLink
+  | readonly FeishuBitableReadTextFragment[];
+
+export type FeishuBitableWriteFields = Readonly<
+  Record<string, FeishuBitableWriteFieldValue>
+>;
+
+export type FeishuBitableReadFields = Readonly<
+  Record<string, FeishuBitableReadFieldValue>
+>;
 
 export interface FeishuBitableRecord {
   readonly recordId: string;
-  readonly fields: FeishuBitableFields;
+  readonly fields: FeishuBitableReadFields;
 }

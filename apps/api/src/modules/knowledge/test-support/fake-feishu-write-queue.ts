@@ -13,7 +13,6 @@
 import { randomUUID } from "node:crypto";
 import { FeishuWriteQueueService } from "../queue/feishu-write-queue.interface";
 import {
-  FEISHU_WRITE_BACKLOG_THRESHOLD,
   FeishuCreateDocJobData,
   FeishuWriteEnqueueResult,
 } from "../queue/feishu-write-queue.constants";
@@ -22,6 +21,8 @@ export class FakeFeishuWriteQueue implements FeishuWriteQueueService {
   enqueuedJobs: FeishuCreateDocJobData[] = [];
   /** 测试可直接设置，模拟"当前队列已有 N 个等待任务"（积压场景）。 */
   simulatedWaitingCount = 0;
+  simulatedActiveCount = 0;
+  simulatedRateLimitTtl = 0;
   /** 测试可设为 true，模拟入队本身失败（如 Redis 基础设施故障）。 */
   shouldThrowOnEnqueue = false;
 
@@ -34,9 +35,12 @@ export class FakeFeishuWriteQueue implements FeishuWriteQueueService {
       queued: true,
       jobId: randomUUID(),
       waitingCount: this.simulatedWaitingCount + 1,
+      backlogged:
+        this.simulatedWaitingCount > 0 ||
+        this.simulatedActiveCount > 0 ||
+        this.simulatedRateLimitTtl > 0,
     };
   }
 }
 
 /** 供测试断言"积压阈值"取值与生产实现（`feishu-write-queue.constants.ts`）一致。 */
-export { FEISHU_WRITE_BACKLOG_THRESHOLD };

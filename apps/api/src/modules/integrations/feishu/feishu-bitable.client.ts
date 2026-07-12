@@ -1,12 +1,15 @@
 import { FeishuAuthClient } from "./feishu-auth.client";
 import {
   authenticatedRequest,
-  FeishuBitableFields,
-  FeishuBitableFieldValue,
   FeishuBitableLink,
-  FeishuBitablePerson,
+  FeishuBitableReadFieldValue,
+  FeishuBitableReadFields,
+  FeishuBitableReadMention,
+  FeishuBitableReadPerson,
   FeishuBitableRecord,
-  FeishuBitableTextFragment,
+  FeishuBitableReadTextFragment,
+  FeishuBitableWriteFields,
+  FeishuBitableWriteFieldValue,
   FeishuJsonValue,
   FeishuJsonObject,
   invalidResponse,
@@ -56,69 +59,92 @@ export interface FeishuBitableCreateInput {
   readonly appToken: string;
   readonly tableId: string;
   readonly clientToken: string;
-  readonly fields: FeishuBitableFields;
+  readonly fields: FeishuBitableWriteFields;
 }
 
 export interface FeishuBitableUpdateInput {
   readonly appToken: string;
   readonly tableId: string;
   readonly recordId: string;
-  readonly fields: FeishuBitableFields;
+  readonly fields: FeishuBitableWriteFields;
 }
 
-function hasOnlyKeys(
+function optionalString(
   record: Record<string, unknown>,
-  allowed: readonly string[],
-): boolean {
-  return Object.keys(record).every((key) => allowed.includes(key));
+  key: string,
+): string | undefined {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw invalidResponse();
+  return value;
 }
 
-function person(value: unknown): FeishuBitablePerson | undefined {
-  if (!isRecord(value) || !hasOnlyKeys(value, ["id", "name"])) return undefined;
-  if (typeof value.id !== "string" || value.id.length === 0) return undefined;
-  if (value.name !== undefined && typeof value.name !== "string") return undefined;
-  return { id: value.id, ...(value.name === undefined ? {} : { name: value.name }) };
+function isReadPerson(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && typeof value.id === "string" && value.id.length > 0;
 }
 
-function textFragment(value: unknown): FeishuBitableTextFragment | undefined {
-  if (!isRecord(value) || !hasOnlyKeys(value, ["text", "type"])) return undefined;
-  if (typeof value.text !== "string") return undefined;
-  if (value.type !== undefined && typeof value.type !== "string") return undefined;
-  return { text: value.text, ...(value.type === undefined ? {} : { type: value.type }) };
+function readPerson(value: Record<string, unknown>): FeishuBitableReadPerson {
+  return {
+    id: requiredString(value, "id"),
+    ...(optionalString(value, "name") === undefined ? {} : { name: optionalString(value, "name") }),
+    ...(optionalString(value, "en_name") === undefined ? {} : { enName: optionalString(value, "en_name") }),
+    ...(optionalString(value, "email") === undefined ? {} : { email: optionalString(value, "email") }),
+    ...(optionalString(value, "avatar_url") === undefined
+      ? {}
+      : { avatarUrl: optionalString(value, "avatar_url") }),
+  };
 }
 
-function link(value: unknown): FeishuBitableLink | undefined {
-  if (!isRecord(value) || !hasOnlyKeys(value, ["text", "link"])) return undefined;
-  if (typeof value.text !== "string" || typeof value.link !== "string") return undefined;
+function readLink(value: unknown): FeishuBitableLink | undefined {
+  if (!isRecord(value) || typeof value.text !== "string" || typeof value.link !== "string") {
+    return undefined;
+  }
   return { text: value.text, link: value.link };
 }
 
-function fieldValue(value: unknown): FeishuBitableFieldValue {
+function isReadTextFragment(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && typeof value.text === "string";
+}
+
+function readMention(value: unknown): FeishuBitableReadMention | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw invalidResponse();
+  return {
+    id: requiredString(value, "id"),
+    ...(optionalString(value, "name") === undefined ? {} : { name: optionalString(value, "name") }),
+  };
+}
+
+function readTextFragment(value: Record<string, unknown>): FeishuBitableReadTextFragment {
+  const mention = readMention(value.mention);
+  return {
+    text: requiredString(value, "text"),
+    ...(optionalString(value, "type") === undefined ? {} : { type: optionalString(value, "type") }),
+    ...(optionalString(value, "link") === undefined ? {} : { link: optionalString(value, "link") }),
+    ...(mention === undefined ? {} : { mention }),
+  };
+}
+
+function readFieldValue(value: unknown): FeishuBitableReadFieldValue {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
     return Object.freeze([...value]);
   }
   if (Array.isArray(value)) {
-    const people = value.map(person);
-    if (people.every((item) => item !== undefined)) {
-      return Object.freeze(people);
-    }
-    const fragments = value.map(textFragment);
-    if (fragments.every((item) => item !== undefined)) {
-      return Object.freeze(fragments);
-    }
+    if (value.every(isReadPerson)) return Object.freeze(value.map(readPerson));
+    if (value.every(isReadTextFragment)) return Object.freeze(value.map(readTextFragment));
     throw invalidResponse();
   }
-  const hyperlink = link(value);
+  const hyperlink = readLink(value);
   if (hyperlink) return hyperlink;
   throw invalidResponse();
 }
 
-function parseFields(value: unknown): FeishuBitableFields {
+function parseFields(value: unknown): FeishuBitableReadFields {
   if (!isRecord(value)) throw invalidResponse();
-  const fields: Record<string, FeishuBitableFieldValue> = {};
-  for (const [name, rawValue] of Object.entries(value)) fields[name] = fieldValue(rawValue);
+  const fields: Record<string, FeishuBitableReadFieldValue> = {};
+  for (const [name, rawValue] of Object.entries(value)) fields[name] = readFieldValue(rawValue);
   return fields;
 }
 
@@ -130,7 +156,7 @@ function parseRecord(value: unknown): FeishuBitableRecord {
   };
 }
 
-function serializeFieldValue(value: FeishuBitableFieldValue): FeishuJsonValue {
+function serializeFieldValue(value: FeishuBitableWriteFieldValue): FeishuJsonValue {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
     if (!Number.isFinite(value)) throw new Error("Bitable numeric field must be finite");
@@ -138,28 +164,17 @@ function serializeFieldValue(value: FeishuBitableFieldValue): FeishuJsonValue {
   }
   if (Array.isArray(value)) {
     if (value.every((item) => typeof item === "string")) return [...value];
-    const people = value.map(person);
-    if (people.every((item) => item !== undefined)) {
-      return people.map((item) => ({
-        id: item.id,
-        ...(item.name === undefined ? {} : { name: item.name }),
-      }));
-    }
-    const fragments = value.map(textFragment);
-    if (fragments.every((item) => item !== undefined)) {
-      return fragments.map((item) => ({
-        text: item.text,
-        ...(item.type === undefined ? {} : { type: item.type }),
-      }));
+    if (value.every(isReadPerson)) {
+      return value.map((item) => ({ id: requiredString(item, "id") }));
     }
     throw new Error("Unsupported Bitable array field shape");
   }
-  const hyperlink = link(value);
+  const hyperlink = readLink(value);
   if (hyperlink) return { text: hyperlink.text, link: hyperlink.link };
   throw new Error("Unsupported Bitable field shape");
 }
 
-function fieldsBody(fields: FeishuBitableFields): FeishuJsonObject {
+function fieldsBody(fields: FeishuBitableWriteFields): FeishuJsonObject {
   const serialized: Record<string, FeishuJsonValue> = {};
   for (const [name, value] of Object.entries(fields)) {
     serialized[name] = serializeFieldValue(value);

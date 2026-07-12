@@ -57,15 +57,23 @@ function sendJson(
 class ProtocolSimulator {
   private readonly responders: Responder[] = [];
   readonly requests: RecordedRequest[] = [];
+  private firstError?: unknown;
+  private closed = false;
   private readonly server = createServer(async (request, response) => {
-    const recorded = await readRequest(request);
-    this.requests.push(recorded);
-    const responder = this.responders.shift();
-    if (!responder) {
-      sendJson(response, 500, { code: 99999, msg: "unexpected request" });
-      return;
+    try {
+      const recorded = await readRequest(request);
+      this.requests.push(recorded);
+      const responder = this.responders.shift();
+      if (!responder) throw new Error(`Unexpected protocol request: ${recorded.method} ${recorded.url}`);
+      await responder(recorded, response);
+    } catch (error) {
+      this.firstError ??= error;
+      if (!response.headersSent) {
+        sendJson(response, 500, { code: 99999, msg: "protocol simulator assertion failed" });
+      } else {
+        response.destroy();
+      }
     }
-    await responder(recorded, response);
   });
 
   enqueue(responder: Responder): void {
@@ -79,10 +87,16 @@ class ProtocolSimulator {
   }
 
   async close(): Promise<void> {
-    await new Promise<void>((resolve, reject) =>
-      this.server.close((error) => (error ? reject(error) : resolve())),
-    );
-    expect(this.responders).toHaveLength(0);
+    if (!this.closed) {
+      this.closed = true;
+      await new Promise<void>((resolve, reject) =>
+        this.server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+    if (this.firstError) throw this.firstError;
+    if (this.responders.length > 0) {
+      throw new Error(`Protocol simulator has ${this.responders.length} unconsumed responders`);
+    }
   }
 }
 
@@ -123,13 +137,13 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       appId: "cli_app",
       appSecret: "app-secret",
       now,
-      timeoutMs: 1000,
+      timeoutMs: 5000,
     });
     return {
       auth,
-      wiki: new FeishuWikiClient({ baseUrl, auth, timeoutMs: 1000 }),
-      docx: new FeishuDocxClient({ baseUrl, auth, timeoutMs: 1000 }),
-      bitable: new FeishuBitableClient({ baseUrl, auth, timeoutMs: 1000 }),
+      wiki: new FeishuWikiClient({ baseUrl, auth, timeoutMs: 5000 }),
+      docx: new FeishuDocxClient({ baseUrl, auth, timeoutMs: 5000 }),
+      bitable: new FeishuBitableClient({ baseUrl, auth, timeoutMs: 5000 }),
     };
   }
 
@@ -392,7 +406,21 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
             record_id: "rec-a",
             fields: {
               "ERP ID": [{ text: "task-a", type: "text" }],
-              Assignee: [{ id: "ou-a", name: "Alice" }],
+              Assignee: [{
+                id: "ou-a",
+                name: "Alice",
+                en_name: "alice",
+                email: "alice@example.test",
+                avatar_url: "https://example.test/alice.png",
+                ignored_vendor_key: "ignored",
+              }],
+              Notes: [{
+                text: "@Alice please review",
+                type: "mention",
+                link: "https://example.test/mention",
+                mention: { id: "ou-a", name: "Alice", ignored: true },
+                ignored_vendor_key: "ignored",
+              }],
               Document: { text: "Task A", link: "https://example.test/task-a" },
             },
           }],
@@ -419,7 +447,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         fields: {
           "ERP ID": "task-c",
           Version: 1,
-          Assignee: [{ id: "ou-c", name: "Carol" }],
+          Assignee: [{ id: "ou-c" }],
           Document: { text: "Task C", link: "https://example.test/task-c" },
         },
       });
@@ -432,7 +460,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
             fields: {
               "ERP ID": "task-c",
               Version: 1,
-              Assignee: [{ id: "ou-c", name: "Carol" }],
+              Assignee: [{ id: "ou-c", name: "Carol", email: "carol@example.test" }],
               Document: { text: "Task C", link: "https://example.test/task-c" },
             },
           },
@@ -445,7 +473,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         "/open-apis/bitable/v1/apps/app-a/tables/tbl-a/records/rec-c?ignore_consistency_check=false",
       );
       expect(request.body).toEqual({
-        fields: { Version: 2, Assignee: [{ id: "ou-d", name: "David" }] },
+        fields: { Version: 2, Assignee: [{ id: "ou-d" }] },
       });
       sendJson(response, 200, {
         code: 0,
@@ -464,9 +492,29 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     });
     const { bitable } = clients();
 
-    await expect(
-      bitable.searchAllRecords({ appToken: "app-a", tableId: "tbl-a", fieldNames: ["ERP ID"] }),
-    ).resolves.toHaveLength(2);
+    const searched = await bitable.searchAllRecords({
+      appToken: "app-a",
+      tableId: "tbl-a",
+      fieldNames: ["ERP ID"],
+    });
+    expect(searched).toHaveLength(2);
+    expect(searched[0].fields.Assignee).toEqual([
+      {
+        id: "ou-a",
+        name: "Alice",
+        enName: "alice",
+        email: "alice@example.test",
+        avatarUrl: "https://example.test/alice.png",
+      },
+    ]);
+    expect(searched[0].fields.Notes).toEqual([
+      {
+        text: "@Alice please review",
+        type: "mention",
+        link: "https://example.test/mention",
+        mention: { id: "ou-a", name: "Alice" },
+      },
+    ]);
     await expect(
       bitable.createRecord({
         appToken: "app-a",
@@ -475,14 +523,14 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         fields: {
           "ERP ID": "task-c",
           Version: 1,
-          Assignee: [{ id: "ou-c", name: "Carol" }],
+          Assignee: [{ id: "ou-c" }],
           Document: { text: "Task C", link: "https://example.test/task-c" },
         },
       }),
     ).resolves.toMatchObject({
       recordId: "rec-c",
       fields: {
-        Assignee: [{ id: "ou-c", name: "Carol" }],
+        Assignee: [{ id: "ou-c", name: "Carol", email: "carol@example.test" }],
         Document: { text: "Task C", link: "https://example.test/task-c" },
       },
     });
@@ -491,7 +539,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         appToken: "app-a",
         tableId: "tbl-a",
         recordId: "rec-c",
-        fields: { Version: 2, Assignee: [{ id: "ou-d", name: "David" }] },
+        fields: { Version: 2, Assignee: [{ id: "ou-d" }] },
       }),
     ).resolves.toMatchObject({
       recordId: "rec-c",
@@ -557,6 +605,34 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     });
   });
 
+  it("surfaces the original wire assertion instead of disguising it as a network error", async () => {
+    const broken = new ProtocolSimulator();
+    const brokenBaseUrl = await broken.start();
+    broken.enqueue((_request, response) => {
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        tenant_access_token: "broken-token",
+        expire: 7200,
+      });
+    });
+    broken.enqueue((request) => {
+      expect(request.url).toBe("wire assertion sentinel");
+    });
+    const auth = new FeishuAuthClient({
+      baseUrl: brokenBaseUrl,
+      appId: "cli_app",
+      appSecret: "app-secret",
+      timeoutMs: 5000,
+    });
+    const docx = new FeishuDocxClient({ baseUrl: brokenBaseUrl, auth, timeoutMs: 5000 });
+
+    await expect(docx.getDocument("doccn-a")).rejects.toMatchObject({
+      kind: "server_error",
+    });
+    await expect(broken.close()).rejects.toThrow("wire assertion sentinel");
+  });
+
   it.each([
     [400, 99991400, "rate_limited", true],
     [400, 1254290, "rate_limited", true],
@@ -564,6 +640,10 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     [200, 1254291, "conflict", true],
     [400, 1255001, "server_error", true],
     [400, 1255002, "server_error", true],
+    [200, 1255003, "server_error", true],
+    [200, 1255004, "server_error", true],
+    [200, 1255005, "server_error", true],
+    [200, 1254607, "server_error", true],
   ] as const)(
     "classifies HTTP %s with Feishu business code %s",
     async (status, code, kind, retriable) => {

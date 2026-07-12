@@ -9,8 +9,8 @@ import { Injectable } from "@nestjs/common";
 import { InjectQueue } from "@nestjs/bullmq";
 import { FeishuWriteQueueService } from "./feishu-write-queue.interface";
 import {
-  FEISHU_WRITE_BACKLOG_THRESHOLD,
   FEISHU_WRITE_QUEUE_NAME,
+  FEISHU_WRITE_RATE_LIMIT,
   FeishuCreateDocJobData,
   FeishuWriteEnqueueResult,
 } from "./feishu-write-queue.constants";
@@ -19,6 +19,8 @@ export const FEISHU_CREATE_DOC_JOB_NAME = "create-doc";
 
 export interface FeishuQueuePort {
   getWaitingCount(): Promise<number>;
+  getActiveCount(): Promise<number>;
+  getRateLimitTtl(maxJobs?: number): Promise<number>;
   add(
     name: string,
     data: FeishuCreateDocJobData,
@@ -34,7 +36,11 @@ export class BullMqFeishuWriteQueueService implements FeishuWriteQueueService {
   ) {}
 
   async enqueueCreateDoc(data: FeishuCreateDocJobData): Promise<FeishuWriteEnqueueResult> {
-    const waitingCount = await this.queue.getWaitingCount();
+    const [waitingCount, activeCount, rateLimitTtl] = await Promise.all([
+      this.queue.getWaitingCount(),
+      this.queue.getActiveCount(),
+      this.queue.getRateLimitTtl(FEISHU_WRITE_RATE_LIMIT.max),
+    ]);
     const job = await this.queue.add(FEISHU_CREATE_DOC_JOB_NAME, data, {
       jobId: data.knowledgeItemId,
     });
@@ -42,11 +48,12 @@ export class BullMqFeishuWriteQueueService implements FeishuWriteQueueService {
       queued: true,
       jobId: job.id ?? "",
       waitingCount: waitingCount + 1,
+      backlogged: waitingCount > 0 || activeCount > 0 || rateLimitTtl > 0,
     };
   }
 }
 
 /** 《接口》§3.7 行2 机械判据："触发限流"= 入队时刻等待任务数已达限速窗口配额。 */
 export function isFeishuWriteBacklogged(result: FeishuWriteEnqueueResult): boolean {
-  return result.waitingCount >= FEISHU_WRITE_BACKLOG_THRESHOLD;
+  return result.backlogged;
 }

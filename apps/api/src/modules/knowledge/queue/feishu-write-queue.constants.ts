@@ -16,14 +16,6 @@ export const FEISHU_WRITE_QUEUE_NAME = "feishu-writes";
 /** 《架构》§17.2 机械判据：compound 文档 job 每秒最多一个。 */
 export const FEISHU_WRITE_RATE_LIMIT = { max: 1, duration: 1000 } as const;
 
-/**
- * 判定"队列积压"的阈值（《接口》§3.7 `POST /knowledge/items` 行"飞书写接口
- * 触发限流 → RATE_LIMITED，请求进入 BullMQ 队列排队，不报错（响应中返回
- * queued: true）"）——`waitingCount` 已包含本任务；当前窗口可承载 `max` 个
- * job，因此只有达到 `max + 1` 时才表示至少一个 job 必须等待下一窗口。
- */
-export const FEISHU_WRITE_BACKLOG_THRESHOLD = FEISHU_WRITE_RATE_LIMIT.max + 1;
-
 /** `FeishuWriteQueueService` 抽象接口的 DI token（供测试注入 fake 实现）。 */
 export const FEISHU_WRITE_QUEUE_SERVICE = "FEISHU_WRITE_QUEUE_SERVICE";
 
@@ -45,4 +37,6 @@ export interface FeishuWriteEnqueueResult {
   jobId: string;
   /** 入队时刻队列内等待中的任务数（含本任务），供上游判断是否要提示"排队中"。 */
   waitingCount: number;
+  /** 入队前 BullMQ 已有 waiting/active/rate-limit TTL 任一成立。 */
+  readonly backlogged: boolean;
 }
