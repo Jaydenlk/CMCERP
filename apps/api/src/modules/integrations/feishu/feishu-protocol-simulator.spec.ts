@@ -59,11 +59,9 @@ function sendJson(
 }
 
 class ProtocolSimulator {
-  private static readonly usedPorts = new Set<number>();
   private readonly responders: Responder[] = [];
   readonly requests: RecordedRequest[] = [];
   private firstError?: unknown;
-  private closed = false;
   private readonly requestsBySocket = new Map<Socket, number>();
   private readonly server = createServer(async (request, response) => {
     this.requestsBySocket.set(
@@ -100,33 +98,35 @@ class ProtocolSimulator {
   }
 
   async start(): Promise<URL> {
-    while (true) {
-      await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
-      const address = this.server.address() as AddressInfo;
-      if (!ProtocolSimulator.usedPorts.has(address.port)) {
-        ProtocolSimulator.usedPorts.add(address.port);
-        return new URL(`http://127.0.0.1:${address.port}/open-apis/`);
-      }
-      await new Promise<void>((resolve, reject) =>
-        this.server.close((error) => (error ? reject(error) : resolve())),
-      );
+    await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
+    const address = this.server.address() as AddressInfo;
+    return new URL(`http://127.0.0.1:${address.port}/open-apis/`);
+  }
+
+  reset(): void {
+    this.firstError = undefined;
+    this.responders.length = 0;
+    this.requests.length = 0;
+    this.requestsBySocket.clear();
+  }
+
+  assertDrained(): void {
+    const firstError = this.firstError;
+    const remainingResponders = this.responders.length;
+    this.firstError = undefined;
+    this.responders.length = 0;
+    if (firstError) throw firstError;
+    if (remainingResponders > 0) {
+      throw new Error(`Protocol simulator has ${remainingResponders} unconsumed responders`);
     }
   }
 
   async close(): Promise<void> {
-    if (!this.closed) {
-      this.closed = true;
-      const closed = new Promise<void>((resolve, reject) =>
-        this.server.close((error) => (error ? reject(error) : resolve())),
-      );
-      this.server.closeIdleConnections();
-      await closed;
-      this.server.closeAllConnections();
-    }
-    if (this.firstError) throw this.firstError;
-    if (this.responders.length > 0) {
-      throw new Error(`Protocol simulator has ${this.responders.length} unconsumed responders`);
-    }
+    const closed = new Promise<void>((resolve, reject) =>
+      this.server.close((error) => (error ? reject(error) : resolve())),
+    );
+    this.server.closeIdleConnections();
+    await closed;
   }
 }
 
@@ -134,12 +134,20 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
   let simulator: ProtocolSimulator;
   let baseUrl: URL;
 
-  beforeEach(async () => {
+  beforeAll(async () => {
     simulator = new ProtocolSimulator();
     baseUrl = await simulator.start();
   });
 
-  afterEach(async () => {
+  beforeEach(() => {
+    simulator.reset();
+  });
+
+  afterEach(() => {
+    simulator.assertDrained();
+  });
+
+  afterAll(async () => {
     await simulator.close();
   });
 
@@ -638,31 +646,22 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
   });
 
   it("surfaces the original wire assertion instead of disguising it as a network error", async () => {
-    const broken = new ProtocolSimulator();
-    const brokenBaseUrl = await broken.start();
-    broken.enqueue((_request, response) => {
-      sendJson(response, 200, {
-        code: 0,
-        msg: "success",
-        tenant_access_token: "broken-token",
-        expire: 7200,
-      });
-    });
-    broken.enqueue((request) => {
+    enqueueToken("broken-token");
+    simulator.enqueue((request) => {
       expect(request.url).toBe("wire assertion sentinel");
     });
     const auth = new FeishuAuthClient({
-      baseUrl: brokenBaseUrl,
+      baseUrl,
       appId: "cli_app",
       appSecret: "app-secret",
       timeoutMs: 5000,
     });
-    const docx = new FeishuDocxClient({ baseUrl: brokenBaseUrl, auth, timeoutMs: 5000 });
+    const docx = new FeishuDocxClient({ baseUrl, auth, timeoutMs: 5000 });
 
     await expect(docx.getDocument("doccn-a")).rejects.toMatchObject({
       kind: "server_error",
     });
-    await expect(broken.close()).rejects.toThrow("wire assertion sentinel");
+    expect(() => simulator.assertDrained()).toThrow("wire assertion sentinel");
   });
 
   it.each([
