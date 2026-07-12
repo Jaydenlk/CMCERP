@@ -62,7 +62,7 @@ describe("K-1 OpenAPI breaking-diff probes", () => {
         {
           type: "object",
           properties: {
-            label: { type: "string" },
+            label: { type: "string", enum: ["alpha", "beta"] },
             next: { $ref: "#/components/schemas/RecursiveNode" },
           },
         },
@@ -100,6 +100,15 @@ describe("K-1 OpenAPI breaking-diff probes", () => {
         },
       },
     };
+  }
+
+  function recursiveNodeObjectSchema(document: OpenAPIObject): SchemaObject {
+    const node = componentSchema(document, "RecursiveNode");
+    const objectBranch = node.allOf?.[0];
+    if (!objectBranch || "$ref" in objectBranch || !objectBranch.properties) {
+      throw new Error("RecursiveNode object branch missing");
+    }
+    return objectBranch;
   }
 
   it("blocks deletion of a success response field", () => {
@@ -146,11 +155,7 @@ describe("K-1 OpenAPI breaking-diff probes", () => {
 
   it("blocks a type change through arrays and combination schemas", () => {
     const result = runProbe((document) => {
-      const node = componentSchema(document, "RecursiveNode");
-      const objectBranch = node.allOf?.[0];
-      if (!objectBranch || "$ref" in objectBranch || !objectBranch.properties) {
-        throw new Error("RecursiveNode object branch missing");
-      }
+      const objectBranch = recursiveNodeObjectSchema(document);
       objectBranch.properties.label = { type: "number" };
     }, addRecursiveCombinationProbe);
 
@@ -166,5 +171,29 @@ describe("K-1 OpenAPI breaking-diff probes", () => {
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("未检测到破坏性契约变更");
+  });
+
+  it("blocks optional to required through recursive schema branches", () => {
+    const result = runProbe((document) => {
+      recursiveNodeObjectSchema(document).required = ["label"];
+    }, addRecursiveCombinationProbe);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "GET /recursive-probe response[200].oneOf[0].data[].anyOf[0].allOf[0].label: optional → required",
+    );
+  });
+
+  it("blocks enum value deletion through recursive schema branches", () => {
+    const result = runProbe((document) => {
+      const label = recursiveNodeObjectSchema(document).properties?.label;
+      if (!label || "$ref" in label) throw new Error("RecursiveNode label schema missing");
+      label.enum = ["alpha"];
+    }, addRecursiveCombinationProbe);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      'GET /recursive-probe response[200].oneOf[0].data[].anyOf[0].allOf[0].label: 删除枚举值 "beta"',
+    );
   });
 });
