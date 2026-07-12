@@ -110,7 +110,7 @@ function makeKnowledgeItem(overrides: Partial<KnowledgeItem> = {}): KnowledgeIte
     title: "测试SOP",
     category: null,
     tags: null,
-    feishuDocId: "mockdoc_seed",
+    feishuDocId: "doccn_seed",
     contentSummary: null,
     publishStatus: "published",
     isImportant: false,
@@ -254,6 +254,9 @@ describe("KnowledgeController (e2e-lite)", () => {
       expect(res.body.data.publishStatus).toBe("published");
       expect(harness.queue.enqueuedJobs).toHaveLength(1);
       expect(harness.queue.enqueuedJobs[0].knowledgeItemId).toBe(res.body.data.id);
+      expect(harness.queue.enqueuedJobs[0].clientToken).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
     });
 
     it("重要文档创建后 pending_review", async () => {

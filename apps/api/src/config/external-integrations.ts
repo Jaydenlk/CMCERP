@@ -11,6 +11,7 @@ export interface ExternalIntegrationsConfig {
   readonly feishu: {
     readonly appId: string;
     readonly appSecret: string;
+    readonly baseUrl: URL;
     readonly wikiSpaceId: string;
     readonly taskFolderNodeToken: string;
     readonly bitableAppToken: string;
@@ -30,6 +31,7 @@ export interface ExternalIntegrationsConfig {
 const VERIFIED_GLM_BASE_URL = new URL(
   "https://open.bigmodel.cn/api/paas/v4/",
 ).toString();
+const VERIFIED_FEISHU_BASE_URL = "https://open.feishu.cn/open-apis/";
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();
@@ -69,6 +71,33 @@ function httpUrl(env: NodeJS.ProcessEnv, name: string): URL {
   return parsed;
 }
 
+function feishuBaseUrl(env: NodeJS.ProcessEnv): string {
+  const parsed = httpUrl(env, "FEISHU_BASE_URL");
+  const href = parsed.toString();
+  if (href === VERIFIED_FEISHU_BASE_URL) return href;
+  if (env.NODE_ENV !== "test") {
+    throw new Error(
+      "外部集成配置 FEISHU_BASE_URL 在非测试环境只允许已验证的飞书开放平台端点",
+    );
+  }
+  const port = Number(parsed.port);
+  if (
+    parsed.protocol !== "http:" ||
+    parsed.hostname !== "127.0.0.1" ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    parsed.pathname !== "/open-apis/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new Error(
+      "外部集成配置 FEISHU_BASE_URL 在测试环境只允许本地临时端口 /open-apis/ 模拟器",
+    );
+  }
+  return href;
+}
+
 export function resolveGlmIntegrationConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ExternalGlmConfig {
@@ -100,6 +129,23 @@ export function resolveGlmIntegrationConfig(
   });
 }
 
+export function resolveFeishuIntegrationConfig(
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const baseUrlHref = feishuBaseUrl(env);
+  return Object.freeze({
+    appId: required(env, "FEISHU_APP_ID"),
+    appSecret: required(env, "FEISHU_APP_SECRET"),
+    get baseUrl(): URL {
+      return new URL(baseUrlHref);
+    },
+    wikiSpaceId: required(env, "FEISHU_WIKI_SPACE_ID"),
+    taskFolderNodeToken: required(env, "FEISHU_TASK_FOLDER_NODE_TOKEN"),
+    bitableAppToken: required(env, "FEISHU_BITABLE_APP_TOKEN"),
+    bitableTableId: required(env, "FEISHU_BITABLE_TABLE_ID"),
+  });
+}
+
 export function resolveExternalIntegrationsConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ExternalIntegrationsConfig {
@@ -108,14 +154,7 @@ export function resolveExternalIntegrationsConfig(
 
   return Object.freeze({
     glm: resolveGlmIntegrationConfig(env),
-    feishu: Object.freeze({
-      appId: required(env, "FEISHU_APP_ID"),
-      appSecret: required(env, "FEISHU_APP_SECRET"),
-      wikiSpaceId: required(env, "FEISHU_WIKI_SPACE_ID"),
-      taskFolderNodeToken: required(env, "FEISHU_TASK_FOLDER_NODE_TOKEN"),
-      bitableAppToken: required(env, "FEISHU_BITABLE_APP_TOKEN"),
-      bitableTableId: required(env, "FEISHU_BITABLE_TABLE_ID"),
-    }),
+    feishu: resolveFeishuIntegrationConfig(env),
     resend: Object.freeze({
       apiKey: required(env, "RESEND_API_KEY"),
       fromEmail: required(env, "RESEND_FROM_EMAIL"),

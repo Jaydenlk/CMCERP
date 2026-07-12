@@ -1,7 +1,7 @@
 // `knowledge/` 模块核心业务逻辑 — 《接口》§3.7 全部七个端点。
 //
 // 红线核对（《任务卡》T24"禁止触碰清单"逐条对应实现位置）：
-// 1. "创建服务必须封装为单一原子方法，调用方无需感知先建空文档再逐块写入
+// 1. "创建服务必须封装为单一原子方法，调用方无需感知 Wiki origin Docx 创建与正文写入
 //    两步过程"——`createItem()` 对外只是一次调用：先在同一次方法调用内
 //    完成 DB 行落库（`feishuDocId=null` 起始），随即把"建空文档+写入分块"
 //    整体作为**一个**队列任务入队（`feishuWriteQueue.enqueueCreateDoc()`），
@@ -19,6 +19,7 @@
 //    此处是反过来：不留"系统内已有记录但飞书从未真正入队"的悬空态），见
 //    `createItem()` 内 try/catch 回滚逻辑。
 import { Inject, Injectable } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, Repository } from "typeorm";
 import { Member } from "../org/entities/member.entity";
@@ -123,7 +124,7 @@ export class KnowledgeService {
   // ---------------------------------------------------------------------
 
   /**
-   * 单一原子方法：调用方（Controller）无需感知"先建空文档、再逐块写入"两步
+   * 单一原子方法：调用方（Controller）无需感知"Wiki origin Docx 创建、正文 children 写入"两步
    * 过程（《架构》§3.1 第4点）。内部顺序：
    *   1. 计算初始 `publishStatus`（普通文档直接 `published`；重要文档
    *      `pending_review`，PRD §4.7 文档发布控制）。
@@ -170,6 +171,7 @@ export class KnowledgeService {
         knowledgeItemId: created.id,
         title: created.title,
         blocks: created.contentSummary ? [created.contentSummary] : [],
+        clientToken: randomUUID(),
       });
     } catch (error) {
       // 补偿：飞书入队本身失败（如 Redis 基础设施故障），回滚已写入的行，

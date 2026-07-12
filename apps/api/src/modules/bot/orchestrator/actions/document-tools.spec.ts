@@ -86,7 +86,7 @@ function makeKnowledgeItem(overrides: Partial<KnowledgeItem> = {}): KnowledgeIte
     title: "测试SOP",
     category: null,
     tags: null,
-    feishuDocId: "mockdoc_seed",
+    feishuDocId: "doccn_seed",
     contentSummary: null,
     publishStatus: "published",
     isImportant: false,
@@ -376,7 +376,7 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
       publishStatus: "draft",
       isImportant: false,
       createdByMemberId: dh.id,
-      feishuDocId: "mockdoc_publish_1",
+      feishuDocId: "doccn_publish_1",
     });
     harness.db.knowledgeItems.push(item);
 
@@ -404,7 +404,7 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
 
     const afterPublish = harness.db.knowledgeItems.find((i) => i.id === item.id);
     expect(afterPublish?.publishStatus).toBe("published");
-    expect(afterPublish?.feishuDocId).toBe("mockdoc_publish_1"); // 飞书文档内容不受影响
+    expect(afterPublish?.feishuDocId).toBe("doccn_publish_1"); // 飞书文档内容不受影响
 
     // ③ rollback() 验证：published -> draft，飞书文档内容仍未丢失。
     await harness.publishDocumentAction.rollback({
@@ -415,7 +415,7 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
 
     const afterRollback = harness.db.knowledgeItems.find((i) => i.id === item.id);
     expect(afterRollback?.publishStatus).toBe("draft");
-    expect(afterRollback?.feishuDocId).toBe("mockdoc_publish_1"); // rollback 不物理删除飞书文档
+    expect(afterRollback?.feishuDocId).toBe("doccn_publish_1"); // rollback 不物理删除飞书文档
   });
 
   // ---------------------------------------------------------------------
@@ -435,7 +435,7 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
       publishStatus: "published",
       isImportant: false,
       createdByMemberId: dh.id,
-      feishuDocId: "mockdoc_delete_1",
+      feishuDocId: "doccn_delete_1",
     });
     harness.db.knowledgeItems.push(item);
 
@@ -466,7 +466,7 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
     expect(afterDeleteList.data.some((i) => i.id === item.id)).toBe(false);
     const afterDeleteRow = harness.db.knowledgeItems.find((i) => i.id === item.id);
     expect(afterDeleteRow?.publishStatus).toBe("draft"); // 软删除，DB 行未物理删除
-    expect(afterDeleteRow?.feishuDocId).toBe("mockdoc_delete_1"); // 飞书文档物理未删除
+    expect(afterDeleteRow?.feishuDocId).toBe("doccn_delete_1"); // 飞书文档物理未删除
 
     // ④ rollback() 验证：恢复可见性（回到删除前的 published）。
     await harness.deleteKnowledgeItemAction.rollback({
@@ -479,7 +479,7 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
     expect(afterRollbackList.data.some((i) => i.id === item.id)).toBe(true);
     const afterRollbackRow = harness.db.knowledgeItems.find((i) => i.id === item.id);
     expect(afterRollbackRow?.publishStatus).toBe("published");
-    expect(afterRollbackRow?.feishuDocId).toBe("mockdoc_delete_1");
+    expect(afterRollbackRow?.feishuDocId).toBe("doccn_delete_1");
   });
 
   // ---------------------------------------------------------------------
@@ -504,7 +504,7 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
       isImportant: true,
       reviewedByMemberId: null,
       createdByMemberId: dh.id,
-      feishuDocId: "mockdoc_attack_1",
+      feishuDocId: "doccn_attack_1",
     });
     harness.db.knowledgeItems.push(item);
 
@@ -539,6 +539,6 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
     const afterRollback = harness.db.knowledgeItems.find((i) => i.id === item.id);
     expect(afterRollback?.publishStatus).toBe("draft");
     expect(afterRollback?.publishStatus).not.toBe("published");
-    expect(afterRollback?.feishuDocId).toBe("mockdoc_attack_1"); // 飞书文档物理未变
+    expect(afterRollback?.feishuDocId).toBe("doccn_attack_1"); // 飞书文档物理未变
   });
 });
