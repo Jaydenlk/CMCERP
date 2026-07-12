@@ -217,13 +217,13 @@ export async function authenticatedRequest(
     }
 
     const payload = await parseJson(response);
-    if (response.status === 401 && attempt === 0) {
+    const code = upstreamCode(payload);
+    const classification = errorClassification(response.status, code);
+    if (response.status === 401 && classification.kind === "auth_error" && attempt === 0) {
       options.auth.invalidateTenantAccessToken(token);
       continue;
     }
-    const code = upstreamCode(payload);
     if (!response.ok || code !== 0) {
-      const classification = errorClassification(response.status, code);
       throw new FeishuApiError(
         classification.kind,
         classification.retriable,

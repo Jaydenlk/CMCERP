@@ -236,6 +236,31 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     });
   });
 
+  it.each([
+    [99991400, "rate_limited", true],
+    [1254290, "rate_limited", true],
+    [1770021, "conflict", false],
+  ] as const)(
+    "does not refresh the token when a 401 carries exact business code %s",
+    async (code, kind, retriable) => {
+      enqueueToken("valid-token");
+      simulator.enqueue((_request, response) => {
+        sendJson(response, 401, { code, msg: "exact business error" });
+      });
+      const { wiki } = clients();
+
+      await expect(
+        wiki.getNode({ token: "node-a", objectType: "docx" }),
+      ).rejects.toMatchObject({ kind, status: 401, code, retriable });
+      expect(simulator.requests).toHaveLength(2);
+      expect(
+        simulator.requests.filter((request) =>
+          request.url.includes("tenant_access_token/internal"),
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
   it("stops after one 401 refresh and returns a typed auth error", async () => {
     enqueueToken("stale-token");
     simulator.enqueue((_request, response) => {
