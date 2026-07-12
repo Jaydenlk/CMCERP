@@ -71,14 +71,17 @@ function loadJson(filePath) {
 /** 解析 `$ref` 指向的 schema（仅处理本仓库生成物里唯一出现的
  * `#/components/schemas/<Name>` 形式，不支持外部 $ref）。 */
 function resolveSchema(doc, schema) {
-  if (!schema) return schema;
-  if (schema.$ref && typeof schema.$ref === "string") {
-    const m = schema.$ref.match(/^#\/components\/schemas\/(.+)$/);
-    if (m && doc.components?.schemas?.[m[1]]) {
-      return doc.components.schemas[m[1]];
-    }
+  let resolved = schema;
+  const visitedRefs = new Set();
+  while (resolved?.$ref && typeof resolved.$ref === "string") {
+    if (visitedRefs.has(resolved.$ref)) break;
+    visitedRefs.add(resolved.$ref);
+    const m = resolved.$ref.match(/^#\/components\/schemas\/(.+)$/);
+    const target = m ? doc.components?.schemas?.[m[1]] : undefined;
+    if (!target) break;
+    resolved = target;
   }
-  return schema;
+  return resolved;
 }
 
 function schemaShapeSignature(doc, schema) {
@@ -96,66 +99,121 @@ function typeSignatureEqual(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** 比较同一个 schema（已解析 $ref）在新旧两版之间的 properties/required 差异。
- * 返回 breaking 发现列表（字符串数组）。`context` 用于报错信息前缀。 */
-function diffSchemaShape(oldDoc, newDoc, oldSchema, newSchema, context) {
+/** 递归比较同一个 schema 在新旧两版之间的形状差异。
+ * 本地 `$ref` 会解析到 components；properties、array items 与组合 schema
+ * 会继续下钻。`activePairs` 只记录当前递归栈上的旧/新节点对，既防止
+ * self-ref/互相引用挂死，也允许同一 component 在不同 operation 下分别报告。 */
+function diffSchemaShape(oldDoc, newDoc, oldSchema, newSchema, context, activePairs = []) {
   const findings = [];
   const oldResolved = resolveSchema(oldDoc, oldSchema);
   const newResolved = resolveSchema(newDoc, newSchema);
   if (!oldResolved || !newResolved) return findings;
 
-  const oldProps = oldResolved.properties ?? {};
-  const newProps = newResolved.properties ?? {};
-  const oldRequired = new Set(oldResolved.required ?? []);
-  const newRequired = new Set(newResolved.required ?? []);
-
-  // 1. 枚举值删除（顶层 schema 本身就是枚举，如 query 参数 schema）。
-  if (Array.isArray(oldResolved.enum)) {
-    const newEnumSet = new Set(Array.isArray(newResolved.enum) ? newResolved.enum : []);
-    for (const v of oldResolved.enum) {
-      if (!newEnumSet.has(v)) {
-        findings.push(`${context}: 删除枚举值 "${v}"`);
-      }
-    }
+  if (activePairs.some(([oldNode, newNode]) => oldNode === oldResolved && newNode === newResolved)) {
+    return findings;
   }
+  activePairs.push([oldResolved, newResolved]);
 
-  for (const propName of Object.keys(oldProps)) {
-    const propContext = `${context}.${propName}`;
-    if (!(propName in newProps)) {
-      findings.push(`${propContext}: 字段被删除`);
-      continue;
-    }
-    const oldPropSchema = oldProps[propName];
-    const newPropSchema = newProps[propName];
-
-    // 2. 枚举值删除（属性级）。
-    const oldEnum = resolveSchema(oldDoc, oldPropSchema)?.enum;
-    const newEnum = resolveSchema(newDoc, newPropSchema)?.enum;
-    if (Array.isArray(oldEnum)) {
-      const newEnumSet = new Set(Array.isArray(newEnum) ? newEnum : []);
-      for (const v of oldEnum) {
+  try {
+    // 1. 枚举值删除（schema 本身或递归到的属性/分支 schema）。
+    if (Array.isArray(oldResolved.enum)) {
+      const newEnumSet = new Set(Array.isArray(newResolved.enum) ? newResolved.enum : []);
+      for (const v of oldResolved.enum) {
         if (!newEnumSet.has(v)) {
-          findings.push(`${propContext}: 删除枚举值 "${v}"`);
+          findings.push(`${context}: 删除枚举值 "${v}"`);
         }
       }
     }
 
-    // 3. 类型变化。
-    const oldSig = schemaShapeSignature(oldDoc, oldPropSchema);
-    const newSig = schemaShapeSignature(newDoc, newPropSchema);
+    // 2. 当前节点类型变化。若节点形状已不兼容，不再用旧结构下钻，避免
+    // 把一次 object→scalar 变化重复报告成每个旧属性都被删除。
+    const oldSig = schemaShapeSignature(oldDoc, oldResolved);
+    const newSig = schemaShapeSignature(newDoc, newResolved);
     if (!typeSignatureEqual(oldSig, newSig)) {
       findings.push(
-        `${propContext}: 类型变化（${JSON.stringify(oldSig)} → ${JSON.stringify(newSig)}）`,
+        `${context}: 类型变化（${JSON.stringify(oldSig)} → ${JSON.stringify(newSig)}）`,
+      );
+      return findings;
+    }
+
+    // 3. object properties：字段删除、optional→required，并递归共同属性。
+    const oldProps = oldResolved.properties ?? {};
+    const newProps = newResolved.properties ?? {};
+    const oldRequired = new Set(oldResolved.required ?? []);
+    const newRequired = new Set(newResolved.required ?? []);
+
+    for (const propName of Object.keys(oldProps)) {
+      const propContext = `${context}.${propName}`;
+      if (!(propName in newProps)) {
+        findings.push(`${propContext}: 字段被删除`);
+        continue;
+      }
+      if (!oldRequired.has(propName) && newRequired.has(propName)) {
+        findings.push(`${propContext}: optional → required`);
+      }
+      findings.push(
+        ...diffSchemaShape(
+          oldDoc,
+          newDoc,
+          oldProps[propName],
+          newProps[propName],
+          propContext,
+          activePairs,
+        ),
       );
     }
 
-    // 4. optional → required。
-    if (!oldRequired.has(propName) && newRequired.has(propName)) {
-      findings.push(`${propContext}: optional → required`);
+    // 4. array items。
+    if (oldResolved.type === "array" && oldResolved.items) {
+      if (!newResolved.items) {
+        findings.push(`${context}[]: 字段被删除`);
+      } else {
+        findings.push(
+          ...diffSchemaShape(
+            oldDoc,
+            newDoc,
+            oldResolved.items,
+            newResolved.items,
+            `${context}[]`,
+            activePairs,
+          ),
+        );
+      }
     }
-  }
 
-  return findings;
+    // 5. OpenAPI 组合 schema。已有分支按索引递归；旧分支消失或组合关键字
+    // 改变属于旧契约形状丢失。新增分支不在 K-1 既有阻断规则内，继续放行。
+    for (const keyword of ["oneOf", "anyOf", "allOf"]) {
+      const oldBranches = oldResolved[keyword];
+      if (!Array.isArray(oldBranches)) continue;
+      const newBranches = newResolved[keyword];
+      if (!Array.isArray(newBranches)) {
+        findings.push(`${context}: 类型变化（${keyword} → missing）`);
+        continue;
+      }
+      for (let i = 0; i < oldBranches.length; i += 1) {
+        const branchContext = `${context}.${keyword}[${i}]`;
+        if (!newBranches[i]) {
+          findings.push(`${branchContext}: 组合分支被删除`);
+          continue;
+        }
+        findings.push(
+          ...diffSchemaShape(
+            oldDoc,
+            newDoc,
+            oldBranches[i],
+            newBranches[i],
+            branchContext,
+            activePairs,
+          ),
+        );
+      }
+    }
+
+    return findings;
+  } finally {
+    activePairs.pop();
+  }
 }
 
 function diffOperationResponses(oldDoc, newDoc, oldOp, newOp, context) {
