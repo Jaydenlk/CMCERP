@@ -336,6 +336,31 @@ describe("K-1 OpenAPI breaking-diff probes", () => {
     });
   });
 
+  it("accepts the conventional literal argument separator forwarded by pnpm", () => {
+    const direct = spawnSync(process.execPath, [diffScript, "--base-ref", "HEAD"], {
+      cwd: apiRoot,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    const separated = spawnSync(process.execPath, [diffScript, "--", "--base-ref", "HEAD"], {
+      cwd: apiRoot,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+
+    expect({
+      directStatus: direct.status,
+      separatedStatus: separated.status,
+      separatedStdout: separated.stdout,
+      separatedStderr: separated.stderr,
+    }).toEqual({
+      directStatus: 0,
+      separatedStatus: 0,
+      separatedStdout: direct.stdout,
+      separatedStderr: direct.stderr,
+    });
+  });
+
   it("compares an explicitly supplied base ref with the committed PR head", () => {
     const repo = path.join(tempDir, "repo");
     const scriptDir = path.join(repo, "apps", "api", "scripts");

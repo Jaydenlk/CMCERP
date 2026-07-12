@@ -45,15 +45,16 @@ const USAGE =
   "用法: openapi-breaking-diff.mjs [--base-ref <ref> | --old <path> --new <path>]";
 
 function parseArgs(argv) {
+  const args = argv[0] === "--" ? argv.slice(1) : argv;
   const opts = { old: null, new: null, baseRef: null };
   const seen = new Set();
-  for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i];
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
     if (!["--old", "--new", "--base-ref"].includes(flag) || seen.has(flag)) {
       throw new Error(`未知或重复参数: ${flag ?? "<missing>"}`);
     }
     seen.add(flag);
-    const value = argv[++i];
+    const value = args[++i];
     if (!value || value.startsWith("--")) throw new Error(`${flag} 缺少值`);
     if (flag === "--old") opts.old = value;
     else if (flag === "--new") opts.new = value;
