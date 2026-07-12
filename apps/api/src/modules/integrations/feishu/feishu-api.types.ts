@@ -96,14 +96,30 @@ export function requireUuidV4(clientToken: string): string {
   return clientToken.toLowerCase();
 }
 
-function errorKind(status: number): FeishuErrorKind {
-  if (status === 401) return "auth_error";
-  if (status === 403) return "forbidden";
-  if (status === 404) return "not_found";
-  if (status === 409) return "conflict";
-  if (status === 429) return "rate_limited";
-  if (status >= 500) return "server_error";
-  return "upstream_error";
+interface FeishuErrorClassification {
+  readonly kind: FeishuErrorKind;
+  readonly retriable: boolean;
+}
+
+function errorClassification(
+  status: number,
+  code: number | undefined,
+): FeishuErrorClassification {
+  if (code === 99991400 || code === 1254290) {
+    return { kind: "rate_limited", retriable: true };
+  }
+  if (code === 1770021) return { kind: "conflict", retriable: false };
+  if (code === 1254291) return { kind: "conflict", retriable: true };
+  if (code === 1255001 || code === 1255002) {
+    return { kind: "server_error", retriable: true };
+  }
+  if (status === 401) return { kind: "auth_error", retriable: false };
+  if (status === 403) return { kind: "forbidden", retriable: false };
+  if (status === 404) return { kind: "not_found", retriable: false };
+  if (status === 409) return { kind: "conflict", retriable: false };
+  if (status === 429) return { kind: "rate_limited", retriable: true };
+  if (status >= 500) return { kind: "server_error", retriable: true };
+  return { kind: "upstream_error", retriable: false };
 }
 
 function safeRequestId(headers: Headers): string | undefined {
@@ -111,9 +127,13 @@ function safeRequestId(headers: Headers): string | undefined {
 }
 
 function safeRetryAfter(headers: Headers): number | undefined {
-  const value = headers.get("retry-after");
-  if (!value || !/^\d+$/.test(value)) return undefined;
-  return Number(value);
+  for (const name of ["retry-after", "x-ogw-ratelimit-reset"] as const) {
+    const value = headers.get(name);
+    if (!value || !/^\d{1,5}$/.test(value)) continue;
+    const seconds = Number(value);
+    if (seconds <= 86_400) return seconds;
+  }
+  return undefined;
 }
 
 async function parseJson(response: Response): Promise<unknown> {
@@ -196,10 +216,10 @@ export async function authenticatedRequest(
     }
     const code = upstreamCode(payload);
     if (!response.ok || code !== 0) {
-      const kind = errorKind(response.status);
+      const classification = errorClassification(response.status, code);
       throw new FeishuApiError(
-        kind,
-        kind === "rate_limited" || kind === "server_error",
+        classification.kind,
+        classification.retriable,
         response.status,
         code,
         safeRequestId(response.headers),
@@ -225,12 +245,30 @@ export interface FeishuWikiNode {
   readonly parentNodeToken?: string;
 }
 
+export interface FeishuBitablePerson {
+  readonly id: string;
+  readonly name?: string;
+}
+
+export interface FeishuBitableLink {
+  readonly text: string;
+  readonly link: string;
+}
+
+export interface FeishuBitableTextFragment {
+  readonly text: string;
+  readonly type?: string;
+}
+
 export type FeishuBitableFieldValue =
   | string
   | number
   | boolean
   | null
-  | readonly string[];
+  | readonly string[]
+  | readonly FeishuBitablePerson[]
+  | FeishuBitableLink
+  | readonly FeishuBitableTextFragment[];
 
 export type FeishuBitableFields = Readonly<Record<string, FeishuBitableFieldValue>>;
 

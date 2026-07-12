@@ -9,7 +9,7 @@ import { FeishuCreateDocJobData, FeishuWriteEnqueueResult } from "./feishu-write
 
 export interface FeishuWriteQueueService {
   /**
-   * 入队一次"创建飞书文档"任务（内部先建空文档、再逐块写入两步，由
+   * 入队一次"创建飞书文档"任务（内部创建 Wiki origin Docx、再写正文 children，由
    * Worker/Processor 侧执行，见 `feishu-write.processor.ts`）。
    * 本方法只负责入队，**不等待**任务被处理完成——`queue.add()` 本身不会
    * 因限流而报错或阻塞（BullMQ 限速在 Worker 消费侧生效，非生产侧），

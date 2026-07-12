@@ -2,7 +2,12 @@ import {
   BullMqFeishuWriteQueueService,
   FEISHU_CREATE_DOC_JOB_NAME,
   type FeishuQueuePort,
+  isFeishuWriteBacklogged,
 } from "./feishu-write-queue.service";
+import {
+  FEISHU_WRITE_BACKLOG_THRESHOLD,
+  FEISHU_WRITE_RATE_LIMIT,
+} from "./feishu-write-queue.constants";
 
 describe("BullMqFeishuWriteQueueService", () => {
   it("persists the client token and deduplicates jobs by knowledge item ID", async () => {
@@ -38,5 +43,15 @@ describe("BullMqFeishuWriteQueueService", () => {
         options: { jobId: "knowledge-a" },
       },
     ]);
+  });
+
+  it("limits compound Feishu document jobs to one per second", () => {
+    expect(FEISHU_WRITE_RATE_LIMIT).toEqual({ max: 1, duration: 1000 });
+  });
+
+  it("reports backlog only when a job waits beyond the current one-job window", () => {
+    expect(FEISHU_WRITE_BACKLOG_THRESHOLD).toBe(2);
+    expect(isFeishuWriteBacklogged({ queued: true, jobId: "first", waitingCount: 1 })).toBe(false);
+    expect(isFeishuWriteBacklogged({ queued: true, jobId: "second", waitingCount: 2 })).toBe(true);
   });
 });

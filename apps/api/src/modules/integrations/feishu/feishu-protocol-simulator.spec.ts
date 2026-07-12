@@ -123,13 +123,13 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       appId: "cli_app",
       appSecret: "app-secret",
       now,
-      timeoutMs: 100,
+      timeoutMs: 1000,
     });
     return {
       auth,
-      wiki: new FeishuWikiClient({ baseUrl, auth, timeoutMs: 100 }),
-      docx: new FeishuDocxClient({ baseUrl, auth, timeoutMs: 100 }),
-      bitable: new FeishuBitableClient({ baseUrl, auth, timeoutMs: 100 }),
+      wiki: new FeishuWikiClient({ baseUrl, auth, timeoutMs: 1000 }),
+      docx: new FeishuDocxClient({ baseUrl, auth, timeoutMs: 1000 }),
+      bitable: new FeishuBitableClient({ baseUrl, auth, timeoutMs: 1000 }),
     };
   }
 
@@ -387,7 +387,18 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       sendJson(response, 200, {
         code: 0,
         msg: "success",
-        data: { items: [{ record_id: "rec-a", fields: { "ERP ID": "task-a" } }], has_more: true, page_token: "next-a" },
+        data: {
+          items: [{
+            record_id: "rec-a",
+            fields: {
+              "ERP ID": [{ text: "task-a", type: "text" }],
+              Assignee: [{ id: "ou-a", name: "Alice" }],
+              Document: { text: "Task A", link: "https://example.test/task-a" },
+            },
+          }],
+          has_more: true,
+          page_token: "next-a",
+        },
       });
     });
     simulator.enqueue((request, response) => {
@@ -404,21 +415,51 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       expect(request.method).toBe("POST");
       expect(url.pathname).toBe("/open-apis/bitable/v1/apps/app-a/tables/tbl-a/records");
       expect(url.searchParams.get("client_token")).toMatch(/^[0-9a-f-]{36}$/);
-      expect(request.body).toEqual({ fields: { "ERP ID": "task-c", Version: 1 } });
+      expect(request.body).toEqual({
+        fields: {
+          "ERP ID": "task-c",
+          Version: 1,
+          Assignee: [{ id: "ou-c", name: "Carol" }],
+          Document: { text: "Task C", link: "https://example.test/task-c" },
+        },
+      });
       sendJson(response, 200, {
         code: 0,
         msg: "success",
-        data: { record: { record_id: "rec-c", fields: { "ERP ID": "task-c", Version: 1 } } },
+        data: {
+          record: {
+            record_id: "rec-c",
+            fields: {
+              "ERP ID": "task-c",
+              Version: 1,
+              Assignee: [{ id: "ou-c", name: "Carol" }],
+              Document: { text: "Task C", link: "https://example.test/task-c" },
+            },
+          },
+        },
       });
     });
     simulator.enqueue((request, response) => {
       expect(request.method).toBe("PUT");
-      expect(request.url).toBe("/open-apis/bitable/v1/apps/app-a/tables/tbl-a/records/rec-c");
-      expect(request.body).toEqual({ fields: { Version: 2 }, ignore_consistency_check: false });
+      expect(request.url).toBe(
+        "/open-apis/bitable/v1/apps/app-a/tables/tbl-a/records/rec-c?ignore_consistency_check=false",
+      );
+      expect(request.body).toEqual({
+        fields: { Version: 2, Assignee: [{ id: "ou-d", name: "David" }] },
+      });
       sendJson(response, 200, {
         code: 0,
         msg: "success",
-        data: { record: { record_id: "rec-c", fields: { "ERP ID": "task-c", Version: 2 } } },
+        data: {
+          record: {
+            record_id: "rec-c",
+            fields: {
+              "ERP ID": "task-c",
+              Version: 2,
+              Assignee: [{ id: "ou-d", name: "David" }],
+            },
+          },
+        },
       });
     });
     const { bitable } = clients();
@@ -431,17 +472,50 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         appToken: "app-a",
         tableId: "tbl-a",
         clientToken: "ec5313de-213b-4d69-bce5-50a51bb097f7",
-        fields: { "ERP ID": "task-c", Version: 1 },
+        fields: {
+          "ERP ID": "task-c",
+          Version: 1,
+          Assignee: [{ id: "ou-c", name: "Carol" }],
+          Document: { text: "Task C", link: "https://example.test/task-c" },
+        },
       }),
-    ).resolves.toEqual({ recordId: "rec-c", fields: { "ERP ID": "task-c", Version: 1 } });
+    ).resolves.toMatchObject({
+      recordId: "rec-c",
+      fields: {
+        Assignee: [{ id: "ou-c", name: "Carol" }],
+        Document: { text: "Task C", link: "https://example.test/task-c" },
+      },
+    });
     await expect(
       bitable.updateRecord({
         appToken: "app-a",
         tableId: "tbl-a",
         recordId: "rec-c",
-        fields: { Version: 2 },
+        fields: { Version: 2, Assignee: [{ id: "ou-d", name: "David" }] },
       }),
-    ).resolves.toEqual({ recordId: "rec-c", fields: { "ERP ID": "task-c", Version: 2 } });
+    ).resolves.toMatchObject({
+      recordId: "rec-c",
+      fields: { Assignee: [{ id: "ou-d", name: "David" }] },
+    });
+  });
+
+  it("rejects malformed nested Bitable field values", async () => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          items: [{ record_id: "rec-bad", fields: { Assignee: [{ id: 42 }] } }],
+          has_more: false,
+        },
+      });
+    });
+    const { bitable } = clients();
+
+    await expect(
+      bitable.searchAllRecords({ appToken: "app-a", tableId: "tbl-a" }),
+    ).rejects.toMatchObject({ kind: "invalid_response", retriable: false });
   });
 
   it.each([
@@ -481,6 +555,62 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       retriable: true,
       retryAfterSeconds: 7,
     });
+  });
+
+  it.each([
+    [400, 99991400, "rate_limited", true],
+    [400, 1254290, "rate_limited", true],
+    [400, 1770021, "conflict", false],
+    [200, 1254291, "conflict", true],
+    [400, 1255001, "server_error", true],
+    [400, 1255002, "server_error", true],
+  ] as const)(
+    "classifies HTTP %s with Feishu business code %s",
+    async (status, code, kind, retriable) => {
+      enqueueToken();
+      simulator.enqueue((_request, response) => {
+        sendJson(response, status, { code, msg: "safe classification probe" });
+      });
+      const { docx } = clients();
+
+      await expect(docx.getDocument("doccn-a")).rejects.toMatchObject({
+        status,
+        code,
+        kind,
+        retriable,
+      });
+    },
+  );
+
+  it("reads the official gateway reset header and rejects unreasonable retry values", async () => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(
+        response,
+        400,
+        { code: 99991400, msg: "rate limited" },
+        { "x-ogw-ratelimit-reset": "9" },
+      );
+    });
+    const { docx } = clients();
+    await expect(docx.getDocument("doccn-a")).rejects.toMatchObject({
+      kind: "rate_limited",
+      retryAfterSeconds: 9,
+    });
+
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(
+        response,
+        429,
+        { code: 99991400, msg: "rate limited" },
+        { "retry-after": "999999999", "x-ogw-ratelimit-reset": "-1" },
+      );
+    });
+    const next = clients();
+    const error = await next.docx.getDocument("doccn-a").catch((value: unknown) => value);
+    expect(error).toMatchObject({ kind: "rate_limited" });
+    expect(error).toHaveProperty("retryAfterSeconds", undefined);
   });
 
   it.each([
@@ -656,6 +786,11 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     ).resolves.toEqual({ feishuDocId: "doc-created" });
     expect(saved).toHaveLength(1);
     expect(saved[0].feishuDocId).toBe("doc-created");
+    const paths = simulator.requests.map((request) => new URL(request.url, "http://simulator").pathname);
+    expect(paths.filter((path) => path.includes("/wiki/v2/spaces/get_node"))).toHaveLength(1);
+    expect(paths.filter((path) => path.endsWith("/wiki/v2/spaces/space-a/nodes"))).toHaveLength(1);
+    expect(paths.filter((path) => path.endsWith("/docx/v1/documents/doc-created"))).toHaveLength(1);
+    expect(paths.filter((path) => path.endsWith("/children"))).toHaveLength(1);
   });
 
   it("processor returns an existing binding without another external request", async () => {

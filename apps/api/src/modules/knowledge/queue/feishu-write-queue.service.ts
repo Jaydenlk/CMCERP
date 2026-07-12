@@ -1,6 +1,6 @@
 // `FeishuWriteQueueService` 的 BullMQ 真实实现——生产者侧只负责 `queue.add()`
 // 入队，消费侧限速由 `feishu-write.processor.ts` 的 `@Processor`
-// `limiter: { max: 3, duration: 1000 }` 承载（《架构》§17.2）。
+// `limiter: { max: 1, duration: 1000 }` 承载 compound job 限速（《架构》§17.2）。
 //
 // 判据落实：`queue.add()` 调用本身不会因为限流而抛错/阻塞（限流只影响
 // Worker 何时取任务处理），故本服务天然满足"飞书写接口触发限流 →
