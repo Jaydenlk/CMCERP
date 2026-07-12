@@ -18,17 +18,24 @@ describe("K-1 OpenAPI breaking-diff probes", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function runProbe(mutate: (document: OpenAPIObject) => void): ReturnType<typeof spawnSync> {
+  function runProbe(
+    mutate: (document: OpenAPIObject) => void,
+    arrange?: (document: OpenAPIObject) => void,
+  ): ReturnType<typeof spawnSync> {
     const oldPath = path.join(tempDir, "old.json");
     const newPath = path.join(tempDir, "new.json");
     const original = readFileSync(baselinePath, "utf8");
+    const baseline = JSON.parse(original) as OpenAPIObject;
     const changed = JSON.parse(original) as OpenAPIObject;
+    arrange?.(baseline);
+    arrange?.(changed);
     mutate(changed);
-    writeFileSync(oldPath, original, "utf8");
+    writeFileSync(oldPath, `${JSON.stringify(baseline, null, 2)}\n`, "utf8");
     writeFileSync(newPath, `${JSON.stringify(changed, null, 2)}\n`, "utf8");
     return spawnSync(process.execPath, [diffScript, "--old", oldPath, "--new", newPath], {
       cwd: apiRoot,
       encoding: "utf8",
+      timeout: 10_000,
     });
   }
 
@@ -46,6 +53,53 @@ describe("K-1 OpenAPI breaking-diff probes", () => {
       throw new Error(`${name} schema missing from generated OpenAPI`);
     }
     return schema;
+  }
+
+  function addRecursiveCombinationProbe(document: OpenAPIObject): void {
+    if (!document.components?.schemas) throw new Error("OpenAPI components missing");
+    document.components.schemas.RecursiveNode = {
+      allOf: [
+        {
+          type: "object",
+          properties: {
+            label: { type: "string" },
+            next: { $ref: "#/components/schemas/RecursiveNode" },
+          },
+        },
+      ],
+    };
+    document.components.schemas.RecursiveEnvelope = {
+      oneOf: [
+        {
+          type: "object",
+          properties: {
+            data: {
+              type: "array",
+              items: {
+                anyOf: [
+                  { $ref: "#/components/schemas/RecursiveNode" },
+                  { type: "string" },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    };
+    document.paths["/recursive-probe"] = {
+      get: {
+        responses: {
+          "200": {
+            description: "recursive probe",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/RecursiveEnvelope" },
+              },
+            },
+          },
+        },
+      },
+    };
   }
 
   it("blocks deletion of a success response field", () => {
@@ -88,5 +142,29 @@ describe("K-1 OpenAPI breaking-diff probes", () => {
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("response[201].revision.title: 类型变化");
+  });
+
+  it("blocks a type change through arrays and combination schemas", () => {
+    const result = runProbe((document) => {
+      const node = componentSchema(document, "RecursiveNode");
+      const objectBranch = node.allOf?.[0];
+      if (!objectBranch || "$ref" in objectBranch || !objectBranch.properties) {
+        throw new Error("RecursiveNode object branch missing");
+      }
+      objectBranch.properties.label = { type: "number" };
+    }, addRecursiveCombinationProbe);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "GET /recursive-probe response[200].oneOf[0].data[].anyOf[0].allOf[0].label: 类型变化",
+    );
+  });
+
+  it("does not hang on unchanged circular references", () => {
+    const result = runProbe(() => undefined, addRecursiveCombinationProbe);
+
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("未检测到破坏性契约变更");
   });
 });
