@@ -1,5 +1,5 @@
 import { createServer, IncomingMessage, ServerResponse } from "node:http";
-import { AddressInfo } from "node:net";
+import { AddressInfo, Socket } from "node:net";
 import { FeishuAuthClient } from "./feishu-auth.client";
 import { FeishuApiError } from "./feishu-api.types";
 import { FeishuBitableClient } from "./feishu-bitable.client";
@@ -50,16 +50,26 @@ function sendJson(
   body: unknown,
   headers: Readonly<Record<string, string>> = {},
 ): void {
-  response.writeHead(status, { "content-type": "application/json", ...headers });
+  response.writeHead(status, {
+    "content-type": "application/json",
+    ...headers,
+    connection: "close",
+  });
   response.end(JSON.stringify(body));
 }
 
 class ProtocolSimulator {
+  private static readonly usedPorts = new Set<number>();
   private readonly responders: Responder[] = [];
   readonly requests: RecordedRequest[] = [];
   private firstError?: unknown;
   private closed = false;
+  private readonly requestsBySocket = new Map<Socket, number>();
   private readonly server = createServer(async (request, response) => {
+    this.requestsBySocket.set(
+      request.socket,
+      (this.requestsBySocket.get(request.socket) ?? 0) + 1,
+    );
     try {
       const recorded = await readRequest(request);
       this.requests.push(recorded);
@@ -76,22 +86,42 @@ class ProtocolSimulator {
     }
   });
 
+  constructor() {
+    this.server.maxRequestsPerSocket = 1;
+    this.server.keepAliveTimeout = 1;
+  }
+
+  get maximumRequestsPerSocket(): number {
+    return Math.max(0, ...this.requestsBySocket.values());
+  }
+
   enqueue(responder: Responder): void {
     this.responders.push(responder);
   }
 
   async start(): Promise<URL> {
-    await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
-    const address = this.server.address() as AddressInfo;
-    return new URL(`http://127.0.0.1:${address.port}/open-apis/`);
+    while (true) {
+      await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
+      const address = this.server.address() as AddressInfo;
+      if (!ProtocolSimulator.usedPorts.has(address.port)) {
+        ProtocolSimulator.usedPorts.add(address.port);
+        return new URL(`http://127.0.0.1:${address.port}/open-apis/`);
+      }
+      await new Promise<void>((resolve, reject) =>
+        this.server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
   }
 
   async close(): Promise<void> {
     if (!this.closed) {
       this.closed = true;
-      await new Promise<void>((resolve, reject) =>
+      const closed = new Promise<void>((resolve, reject) =>
         this.server.close((error) => (error ? reject(error) : resolve())),
       );
+      this.server.closeIdleConnections();
+      await closed;
+      this.server.closeAllConnections();
     }
     if (this.firstError) throw this.firstError;
     if (this.responders.length > 0) {
@@ -418,7 +448,8 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
                 text: "@Alice please review",
                 type: "mention",
                 link: "https://example.test/mention",
-                mention: { id: "ou-a", name: "Alice", ignored: true },
+                token: "ou-a",
+                mentionType: "User",
                 ignored_vendor_key: "ignored",
               }],
               Document: { text: "Task A", link: "https://example.test/task-a" },
@@ -512,7 +543,8 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         text: "@Alice please review",
         type: "mention",
         link: "https://example.test/mention",
-        mention: { id: "ou-a", name: "Alice" },
+        token: "ou-a",
+        mentionType: "User",
       },
     ]);
     await expect(
@@ -699,7 +731,10 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
   ])("rejects %s without echoing the response", async (_name, body) => {
     enqueueToken();
     simulator.enqueue((_request, response) => {
-      response.writeHead(200, { "content-type": "application/json" });
+      response.writeHead(200, {
+        "content-type": "application/json",
+        connection: "close",
+      });
       response.end(body);
     });
     const { docx } = clients();
@@ -901,5 +936,22 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       }),
     ).resolves.toEqual({ feishuDocId: "doc-existing" });
     expect(simulator.requests).toHaveLength(0);
+  });
+
+  it("uses at most one request per simulator socket", async () => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          document: { document_id: "doc-socket", revision_id: 1, title: "Socket" },
+        },
+      });
+    });
+    const { docx } = clients();
+
+    await docx.getDocument("doc-socket");
+    expect(simulator.maximumRequestsPerSocket).toBe(1);
   });
 });

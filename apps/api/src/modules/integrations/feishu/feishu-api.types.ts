@@ -269,16 +269,12 @@ export interface FeishuBitableLink {
   readonly link: string;
 }
 
-export interface FeishuBitableReadMention {
-  readonly id: string;
-  readonly name?: string;
-}
-
 export interface FeishuBitableReadTextFragment {
   readonly text: string;
   readonly type?: string;
+  readonly token?: string;
   readonly link?: string;
-  readonly mention?: FeishuBitableReadMention;
+  readonly mentionType?: string;
 }
 
 export type FeishuBitableWriteFieldValue =

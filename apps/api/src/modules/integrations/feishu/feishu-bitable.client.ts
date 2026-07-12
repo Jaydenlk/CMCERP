@@ -4,7 +4,6 @@ import {
   FeishuBitableLink,
   FeishuBitableReadFieldValue,
   FeishuBitableReadFields,
-  FeishuBitableReadMention,
   FeishuBitableReadPerson,
   FeishuBitableRecord,
   FeishuBitableReadTextFragment,
@@ -106,22 +105,15 @@ function isReadTextFragment(value: unknown): value is Record<string, unknown> {
   return isRecord(value) && typeof value.text === "string";
 }
 
-function readMention(value: unknown): FeishuBitableReadMention | undefined {
-  if (value === undefined) return undefined;
-  if (!isRecord(value)) throw invalidResponse();
-  return {
-    id: requiredString(value, "id"),
-    ...(optionalString(value, "name") === undefined ? {} : { name: optionalString(value, "name") }),
-  };
-}
-
 function readTextFragment(value: Record<string, unknown>): FeishuBitableReadTextFragment {
-  const mention = readMention(value.mention);
   return {
     text: requiredString(value, "text"),
     ...(optionalString(value, "type") === undefined ? {} : { type: optionalString(value, "type") }),
+    ...(optionalString(value, "token") === undefined ? {} : { token: optionalString(value, "token") }),
     ...(optionalString(value, "link") === undefined ? {} : { link: optionalString(value, "link") }),
-    ...(mention === undefined ? {} : { mention }),
+    ...(optionalString(value, "mentionType") === undefined
+      ? {}
+      : { mentionType: optionalString(value, "mentionType") }),
   };
 }
 
