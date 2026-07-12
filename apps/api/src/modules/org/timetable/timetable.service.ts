@@ -19,6 +19,7 @@
 //    `false` 的安全默认桩，见该工具函数文件头注释）。
 import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
+import { isUUID } from "class-validator";
 import { FindOptionsWhere, IsNull, Repository } from "typeorm";
 import { Member } from "../entities/member.entity";
 import { RoleAssignment } from "../entities/role-assignment.entity";
@@ -39,6 +40,7 @@ import {
   isTimetableSubmissionUnconfirmed,
 } from "./timetable-confirm-status.state-machine";
 import { isMemberInProjectLeaderGroup } from "./project-leader-delegate.util";
+import { FilesService } from "../../files/files.service";
 import {
   forbiddenRole,
   forbiddenVisibility,
@@ -104,6 +106,9 @@ export class TimetableService {
     private readonly slotRepo: Repository<TimetableSlot>,
     @InjectRepository(ProjectMember)
     private readonly projectMemberRepo: Repository<ProjectMember>,
+    // C-4（docs/17 §2 波C）"四附件接线"：`rawImageAttachment` 引用的 fileId
+    // 存在性校验，见 `createSubmission()`。
+    private readonly filesService: FilesService,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -116,6 +121,22 @@ export class TimetableService {
   ): Promise<{ submission: TimetableSubmissionView; slots: TimetableSlotView[] }> {
     if (dto.submitChannel === "bot_ocr" && !dto.rawImageAttachment?.length) {
       throw validationFailed("发张课表截图给 Bot 才能识别");
+    }
+    // C-4（docs/17 §2 波C）"四附件接线"：`rawImageAttachment` 数组元素可以是
+    // `POST /files` 返回的 fileId（本地上传引用）。仅对"看起来像 fileId"的
+    // UUID 形态值做存在性校验——本字段还有一条并存的既有入口（T30
+    // `submit_timetable_ocr` Bot 工具，见
+    // `../../bot/orchestrator/actions/submit-timetable-ocr.action.ts`），其
+    // `rawImageAttachment` 是飞书 IM 附件引用字符串（如
+    // `"attachment://xxx"`），并非本地上传 fileId，本卡范围不含"打通 Bot
+    // 收图路径接入 C-4 本地存储"（未在《任务卡》范围内），故非 UUID 形态的
+    // 历史/IM 附件引用值原样放行，不因新校验破坏既有能力（同
+    // `../../dashboard/dashboard.service.ts` `isUUID()` 先判形态再决定处理
+    // 方式的既有写法）。
+    for (const fileId of dto.rawImageAttachment ?? []) {
+      if (isUUID(fileId)) {
+        await this.filesService.assertFileExists(fileId);
+      }
     }
     for (const slot of dto.slots ?? []) {
       if (slot.endHour <= slot.startHour) {
@@ -149,6 +170,18 @@ export class TimetableService {
       correctionNote: null,
     });
     const savedSubmission = await this.submissionRepo.save(submission);
+
+    // C-4 返修（AUDIT-C4 FAIL 根因）：`assertFileExists()` 只校验存在性，
+    // 从不写 `uploaded_files.entityType`/`entityId`——导致 R9 "课表归属人/
+    // DH+ 可下载关联附件" 这条授权分支在生产环境永远拿不到匹配行、恒
+    // 403。这里在拿到 `savedSubmission.id` 后紧邻绑定，只对 UUID 形态的
+    // 值绑（同上方"非 UUID 原样放行"判断一致，飞书 `attachment://` 引用
+    // 不绑，保 T30 兼容）。
+    for (const fileId of dto.rawImageAttachment ?? []) {
+      if (isUUID(fileId)) {
+        await this.filesService.bindToEntity(fileId, "timetable_submission", savedSubmission.id);
+      }
+    }
 
     const slots: TimetableSlotView[] = [];
     for (const slotDto of dto.slots ?? []) {

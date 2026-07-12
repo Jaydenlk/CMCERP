@@ -66,6 +66,7 @@ import { RecruitmentModule } from "./modules/recruitment/recruitment.module";
 import { BotModule } from "./modules/bot/bot.module";
 import { DelegationModule } from "./modules/bot/delegation/delegation.module";
 import { AnnouncementModule } from "./modules/announcement/announcement.module";
+import { FilesModule } from "./modules/files/files.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -157,6 +158,10 @@ const persistenceImports = isPersistenceConfigured
       // 派工要求真机验收（真 boot 后 401/403/201/BROADCAST 受众冻结），提前
       // 接线自证真实 DI 装配，不留给未来集成阶段收口。
       AnnouncementModule,
+      // C-4（本地磁盘上传域，docs/17 §2 波C）：leader 派工要求本卡自证真实
+      // DI 装配，同 T18/T25/T26/T39/T48a 先例，提前接线而非留给合并阶段
+      // 收口。
+      FilesModule,
     ]
   : [];
 

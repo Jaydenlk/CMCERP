@@ -14,6 +14,11 @@ dist/
 build/
 out/
 
+# 本地上传落盘目录（C-4，默认相对路径 `./uploads`，生产走 docker 卷挂载，
+# 不应入库；见 `apps/api/src/modules/files/files.constants.ts`）
+/uploads/
+/apps/api/uploads/
+
 # test / coverage
 coverage/
 

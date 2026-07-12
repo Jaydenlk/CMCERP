@@ -12,6 +12,9 @@ import { ContributionLedgerEntry } from "../entities/contribution-ledger-entry.e
 import { ContributionWeightConfig } from "../entities/contribution-weight-config.entity";
 import { Badge } from "../entities/badge.entity";
 import { MemberBadge } from "../entities/member-badge.entity";
+// C-4（docs/17 §2 波C）补充：`ContributionService` 现注入 `UploadedFile`
+// 仓储（`iconAttachment` fileId 存在性校验）。
+import { UploadedFile } from "../../files/entities/uploaded-file.entity";
 
 function matchesOperator(value: unknown, expected: FindOperator<unknown>): boolean {
   if (expected.type === "isNull") return value === null;
@@ -48,6 +51,8 @@ export class FakeContributionDb {
   weightConfigs: ContributionWeightConfig[] = [];
   badges: Badge[] = [];
   memberBadges: MemberBadge[] = [];
+  // C-4 补充。
+  uploadedFiles: UploadedFile[] = [];
 }
 
 export interface FakeRepo<T> {

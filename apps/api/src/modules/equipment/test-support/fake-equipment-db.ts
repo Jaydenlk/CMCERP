@@ -24,6 +24,12 @@ import { TaskType } from "../../task/entities/task-type.entity";
 import { NotificationRule } from "../../notification/entities/notification-rule.entity";
 import { NotificationRecord } from "../../notification/entities/notification-record.entity";
 import { EscalationRecord } from "../../notification/entities/escalation-record.entity";
+// C-4（docs/17 §2 波C）补充：`EquipmentService` 现注入真实 `FilesService`
+// （`conditionPhotoAttachment` fileId 存在性校验），`FilesService` 自身需要
+// `UploadedFile`/`TimetableSubmission` 仓储（后者供其下载权限判断分支使用，
+// 本 harness 覆盖的 equipment 业务路径不触达该分支，空表即可满足 DI）。
+import { UploadedFile } from "../../files/entities/uploaded-file.entity";
+import { TimetableSubmission } from "../../org/timetable/entities/timetable-submission.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -53,6 +59,9 @@ export class FakeEquipmentDb {
   notificationRules: NotificationRule[] = [];
   notificationRecords: NotificationRecord[] = [];
   escalationRecords: EscalationRecord[] = [];
+  // C-4 补充：`FilesService` 完整依赖面所需的空表。
+  uploadedFiles: UploadedFile[] = [];
+  timetableSubmissions: TimetableSubmission[] = [];
 }
 
 export interface FakeRepo<T> {

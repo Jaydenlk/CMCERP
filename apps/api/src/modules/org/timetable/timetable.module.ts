@@ -27,6 +27,7 @@ import { TimetableSubmission } from "./entities/timetable-submission.entity";
 // `isMemberInProjectLeaderGroup()` 联表查询使用（见 `timetable.service.ts`
 // 文件头注释第3条）。
 import { ProjectMember } from "../../project/entities/project-member.entity";
+import { FilesModule } from "../../files/files.module";
 import { TimetableController } from "./timetable.controller";
 import { TimetableService } from "./timetable.service";
 
@@ -40,6 +41,9 @@ import { TimetableService } from "./timetable.service";
       TimetableSubmission,
       ProjectMember,
     ]),
+    // C-4（docs/17 §2 波C）"四附件接线"：`rawImageAttachment` 引用的 fileId
+    // 存在性校验复用 `FilesService.assertFileExists()`。
+    FilesModule,
   ],
   controllers: [TimetableController],
   providers: [TimetableService],

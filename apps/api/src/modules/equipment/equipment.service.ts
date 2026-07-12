@@ -20,6 +20,7 @@
 import { Injectable } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { InjectRepository } from "@nestjs/typeorm";
+import { isUUID } from "class-validator";
 import { FindOptionsWhere, IsNull, Repository } from "typeorm";
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
@@ -37,6 +38,7 @@ import {
   IllegalBorrowRecordStatusTransitionError,
 } from "./borrow-record-state-machine";
 import { detectBorrowConflict } from "./conflict-detector";
+import { FilesService } from "../files/files.service";
 import { UpdateEquipmentCategoryDto } from "./dto/update-equipment-category.dto";
 import { CreateEquipmentCategoryDto } from "./dto/create-equipment-category.dto";
 import { CreateEquipmentDto } from "./dto/create-equipment.dto";
@@ -78,6 +80,9 @@ export class EquipmentService {
     @InjectRepository(BorrowRecord)
     private readonly borrowRecordRepo: Repository<BorrowRecord>,
     private readonly approvalService: ApprovalService,
+    // C-4（docs/17 §2 波C）"四附件接线"：`conditionPhotoAttachment` 引用的
+    // fileId 存在性校验，见 `createBorrowRecord()`/`pickupBorrowRecord()`。
+    private readonly filesService: FilesService,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -229,6 +234,13 @@ export class EquipmentService {
       }
     }
 
+    // C-4（docs/17 §2 波C）"四附件接线"：`conditionPhotoAttachment` 数组元素
+    // 如今是 `POST /files` 返回的 fileId（本地上传引用），逐个校验存在性——
+    // 不存在的 fileId（如伪造/拼错）一律拒绝，不静默接受悬空引用。
+    for (const fileId of dto.conditionPhotoAttachment ?? []) {
+      await this.filesService.assertFileExists(fileId);
+    }
+
     // 红线：冲突检测必须在提交申请前触发（《架构》§5 危险区不变量）。
     const existing = await this.borrowRecordRepo.find({
       where: { equipmentId: dto.equipmentId },
@@ -259,6 +271,18 @@ export class EquipmentService {
       overdueReminderSentAt: null,
     });
     const saved = await this.borrowRecordRepo.save(record);
+
+    // C-4 返修（AUDIT-C4 FAIL 根因）：`assertFileExists()` 只校验存在性，
+    // 从不写 `uploaded_files.entityType`/`entityId`——导致 R9
+    // "对该 borrow_record 有权限的成员可下载" 这条授权分支在生产环境
+    // 永远拿不到匹配行、恒 403。这里在拿到 `saved.id` 后紧邻绑定，只对
+    // UUID 形态的值绑（飞书 `attachment://` 等非本地上传引用不绑，同
+    // `timetable.service.ts` `createSubmission()` 既有写法，保 T30 兼容）。
+    for (const fileId of dto.conditionPhotoAttachment ?? []) {
+      if (isUUID(fileId)) {
+        await this.filesService.bindToEntity(fileId, "borrow_record", saved.id);
+      }
+    }
 
     if (!isHighValue) {
       // 低价值一键借还：设备状态联动 borrowed（各自独立状态机守卫，见文件头注释第1条）。
@@ -380,11 +404,26 @@ export class EquipmentService {
       }
     }
 
+    // C-4（docs/17 §2 波C）"四附件接线"：同 `createBorrowRecord()`，本次提交
+    // 的 fileId 逐个校验存在性。
+    for (const fileId of dto.conditionPhotoAttachment ?? []) {
+      await this.filesService.assertFileExists(fileId);
+    }
+
     record.status = "picked_up";
     record.pickedUpAt = new Date();
     if (dto.conditionPhotoAttachment) record.conditionPhotoAttachment = dto.conditionPhotoAttachment;
     if (dto.signatureAttachment) record.signatureAttachment = dto.signatureAttachment;
     const saved = await this.borrowRecordRepo.save(record);
+
+    // C-4 返修：同 `createBorrowRecord()`，本次提交带的 fileId 紧邻绑定
+    // 到本条 `borrow_record`（领用阶段补传影像的场景，同样需要绑定，
+    // 否则该场景下上传的照片同样是 R9 死链接）。
+    for (const fileId of dto.conditionPhotoAttachment ?? []) {
+      if (isUUID(fileId)) {
+        await this.filesService.bindToEntity(fileId, "borrow_record", saved.id);
+      }
+    }
 
     await this.applyEquipmentStatusTransition(equipment, "borrowed");
 

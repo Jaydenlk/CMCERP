@@ -63,6 +63,7 @@ import { Announcement } from "./modules/announcement/entities/announcement.entit
 import { AnnouncementRevision } from "./modules/announcement/entities/announcement-revision.entity";
 import { AnnouncementPublication } from "./modules/announcement/entities/announcement-publication.entity";
 import { AnnouncementRecipient } from "./modules/announcement/entities/announcement-recipient.entity";
+import { UploadedFile } from "./modules/files/entities/uploaded-file.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -131,4 +132,6 @@ export const ALL_ENTITIES = [
   AnnouncementRevision,
   AnnouncementPublication,
   AnnouncementRecipient,
+  // C-4 新增（本地磁盘上传域，docs/17 §2 波C）：
+  UploadedFile,
 ] as const;

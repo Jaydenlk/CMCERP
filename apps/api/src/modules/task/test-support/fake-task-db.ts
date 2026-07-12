@@ -20,6 +20,11 @@ import { ImAccountBinding } from "../../org/entities/im-account-binding.entity";
 import { NotificationRule } from "../../notification/entities/notification-rule.entity";
 import { NotificationRecord } from "../../notification/entities/notification-record.entity";
 import { EscalationRecord } from "../../notification/entities/escalation-record.entity";
+// C-4（docs/17 §2 波C）补充：`TimetableService`/`EquipmentService` 现均可能
+// 注入真实 `FilesService`（fileId 存在性校验），供需要装配二者之一的消费方
+// （如 `timetable-handoff-tools.spec.ts`）复用同一份 fake 表，不逐处新建。
+import { BorrowRecord } from "../../equipment/entities/borrow-record.entity";
+import { UploadedFile } from "../../files/entities/uploaded-file.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -56,6 +61,11 @@ export class FakeTaskDb {
   notificationRules: NotificationRule[] = [];
   notificationRecords: NotificationRecord[] = [];
   escalationRecords: EscalationRecord[] = [];
+  // C-4 补充：`FilesService` 完整依赖面所需的表（仅供需要装配
+  // `TimetableService`/`EquipmentService` 的消费方使用，其余既有消费方不受
+  // 影响——新增字段默认空数组）。
+  borrowRecords: BorrowRecord[] = [];
+  uploadedFiles: UploadedFile[] = [];
 
   private claimMutex: Promise<unknown> = Promise.resolve();
 

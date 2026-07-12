@@ -28,18 +28,25 @@ import { TimetableSlot } from "./entities/timetable-slot.entity";
 import { TimetableSubmission } from "./entities/timetable-submission.entity";
 import { ProjectMember } from "../../project/entities/project-member.entity";
 import {
+  FakeBorrowRecordRepo,
   FakeMemberRepo,
   FakeProjectMemberRepo,
   FakeRoleAssignmentRepo,
   FakeTimetableDb,
   FakeTimetableSlotRepo,
   FakeTimetableSubmissionRepo,
+  FakeUploadedFileRepo,
 } from "./test-support/fake-timetable-db";
 
 import { VisibilityGuard } from "../../privacy/guards/visibility.guard";
 import { JwtStrategy } from "../../auth/strategies/jwt.strategy";
 import { TokenBlacklistService } from "../../auth/token-blacklist.service";
 import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../../auth/auth.constants";
+// C-4（docs/17 §2 波C）补充：`TimetableService` 现注入真实 `FilesService`
+// （`rawImageAttachment` fileId 存在性校验）。
+import { FilesService } from "../../files/files.service";
+import { UploadedFile } from "../../files/entities/uploaded-file.entity";
+import { BorrowRecord } from "../../equipment/entities/borrow-record.entity";
 
 const TEST_JWT_SECRET = "timetable-spec-test-secret-not-for-production-32c";
 
@@ -67,6 +74,9 @@ async function buildTestHarness(): Promise<TestHarness> {
       VisibilityGuard,
       JwtStrategy,
       TokenBlacklistService,
+      // C-4 补充：真实 `FilesService`（不 mock，`assertFileExists()` 的存在性
+      // 校验逻辑本身就是本卡待验证的行为）。
+      FilesService,
       { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
       { provide: REDIS_CLIENT, useValue: redis },
       // Member/RoleAssignment 复用同一对实例，供 `TimetableService` 与
@@ -76,6 +86,9 @@ async function buildTestHarness(): Promise<TestHarness> {
       { provide: getRepositoryToken(TimetableSubmission), useValue: new FakeTimetableSubmissionRepo(db) },
       { provide: getRepositoryToken(TimetableSlot), useValue: new FakeTimetableSlotRepo(db) },
       { provide: getRepositoryToken(ProjectMember), useValue: new FakeProjectMemberRepo(db) },
+      // C-4 补充：`FilesService` 完整依赖面。
+      { provide: getRepositoryToken(UploadedFile), useValue: new FakeUploadedFileRepo(db) },
+      { provide: getRepositoryToken(BorrowRecord), useValue: new FakeBorrowRecordRepo(db) },
     ],
   }).compile();
 
@@ -191,6 +204,22 @@ describe("org/timetable 模块（《接口》§3.1.1 全部 4 端点）", () => 
       harness = await buildTestHarness();
       const self = makeMember();
       harness.db.members.push(self);
+      // C-4（docs/17 §2 波C）"四附件接线"：`rawImageAttachment` 数组元素现在
+      // 必须是真实存在的 `uploaded_files.id`（`FilesService.assertFileExists()`
+      // 校验，见 `timetable.service.ts` `createSubmission()`），不能再用任意
+      // URL 字符串占位。
+      const uploadedImage = {
+        id: randomUUID(),
+        objectKey: randomUUID(),
+        originalName: "timetable.png",
+        mimeType: "image/png",
+        sizeBytes: 2048,
+        uploaderMemberId: self.id,
+        entityType: null,
+        entityId: null,
+        createdAt: new Date(),
+      } as UploadedFile;
+      harness.db.uploadedFiles.push(uploadedImage);
 
       const token = await issueToken(harness.jwtService, self.id);
       const res = await request(harness.app.getHttpServer())
@@ -199,7 +228,7 @@ describe("org/timetable 模块（《接口》§3.1.1 全部 4 端点）", () => 
         .send({
           memberId: self.id,
           submitChannel: "bot_ocr",
-          rawImageAttachment: ["https://example.test/a.png"],
+          rawImageAttachment: [uploadedImage.id],
           slots: [{ weekday: "mon", startHour: 8, endHour: 10, busyType: "class", label: "高数" }],
         })
         .expect(201);
@@ -210,6 +239,48 @@ describe("org/timetable 模块（《接口》§3.1.1 全部 4 端点）", () => 
       expect(res.body.slots).toHaveLength(1);
       expect(res.body.slots[0].unconfirmed).toBe(true);
       expect(harness.db.submissions).toHaveLength(1);
+    });
+
+    it("[异常，C-4 新增校验] rawImageAttachment 引用不存在的 fileId → 404 NOT_FOUND", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          memberId: self.id,
+          submitChannel: "bot_ocr",
+          rawImageAttachment: [randomUUID()],
+        });
+
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe("NOT_FOUND");
+    });
+
+    it("[回归防护] 非 UUID 形态的 rawImageAttachment（如 Bot IM 附件引用 attachment://xxx）不触发 fileId 存在性校验，原样放行", async () => {
+      // 与 `submit_timetable_ocr` Bot 工具（T30，见
+      // `../../bot/orchestrator/actions/submit-timetable-ocr.action.ts`）共用
+      // 同一 `createSubmission()`；该工具的 `rawImageAttachment` 是飞书 IM
+      // 附件引用字符串，非本地上传 fileId，C-4 新增的存在性校验不得破坏这条
+      // 既有能力（见 `timetable.service.ts` `createSubmission()` 头部注释）。
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          memberId: self.id,
+          submitChannel: "bot_ocr",
+          rawImageAttachment: ["attachment://fake-1"],
+        });
+
+      expect(res.status).toBe(201);
     });
 
     it("[正常] 部长（DH+）为任意成员代填课表成功", async () => {
