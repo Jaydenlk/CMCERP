@@ -7,6 +7,9 @@
     "lint": "eslint .",
     "start": "node dist/main.js",
     "test": "node scripts/run-tests.mjs",
+    "openapi:generate": "node scripts/generate-openapi.js write",
+    "openapi:check": "node scripts/generate-openapi.js check",
+    "openapi:breaking": "node scripts/openapi-breaking-diff.mjs",
     "migration:run": "node scripts/migrate.js run",
     "migration:revert": "node scripts/migrate.js revert",
     "migration:show": "node scripts/migrate.js show"

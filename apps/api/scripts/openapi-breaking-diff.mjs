@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // openapi-breaking-diff.mjs — K-1 PR breaking-diff 阻断脚本（docs/17 §2 契约 K）。
 //
-// 目的：比较两版 OpenAPI 文档（默认：git HEAD 版 apps/api/openapi.json
-// vs 当前工作区版 apps/api/openapi.json），检测"破坏性变更"；发现即
+// 目的：比较两版 OpenAPI 文档。本地无参数模式比较 git HEAD 与当前工作区；
+// PR/CI 必须显式传 `--base-ref <target-ref>`，从它与 HEAD 的 merge-base
+// 读取旧版，再与当前工作区（已提交 PR 中即 HEAD）比较。发现破坏变更即
 // exit 1 阻断 PR/门禁。非破坏性变更（新增端点、新增可选字段等）放行。
 //
 // 判定为 breaking 的变更类型（卡文§1 第4条逐条落实）：
@@ -22,8 +23,9 @@
 //
 // 用法：
 //   node scripts/openapi-breaking-diff.mjs
-//     — 默认比较 `git show HEAD:apps/api/openapi.json`（旧版）
-//       与工作区当前 `apps/api/openapi.json`（新版）。
+//     — 仅供本地未提交改动：比较 HEAD 与工作区当前文件。
+//   node scripts/openapi-breaking-diff.mjs --base-ref <target-ref>
+//     — PR/CI：比较 merge-base 基线与当前工作区/HEAD。
 //   node scripts/openapi-breaking-diff.mjs --old <path> --new <path>
 //     — 显式指定两个 OpenAPI JSON 文件路径做比较（用于自证测试/CI 自定义场景）。
 //
@@ -39,11 +41,27 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PATH = path.join(__dirname, "..", "openapi.json");
 const REPO_ROOT = path.join(__dirname, "..", "..", "..");
 
+const USAGE =
+  "用法: openapi-breaking-diff.mjs [--base-ref <ref> | --old <path> --new <path>]";
+
 function parseArgs(argv) {
-  const opts = { old: null, new: null };
+  const opts = { old: null, new: null, baseRef: null };
+  const seen = new Set();
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--old") opts.old = argv[++i];
-    else if (argv[i] === "--new") opts.new = argv[++i];
+    const flag = argv[i];
+    if (!["--old", "--new", "--base-ref"].includes(flag) || seen.has(flag)) {
+      throw new Error(`未知或重复参数: ${flag ?? "<missing>"}`);
+    }
+    seen.add(flag);
+    const value = argv[++i];
+    if (!value || value.startsWith("--")) throw new Error(`${flag} 缺少值`);
+    if (flag === "--old") opts.old = value;
+    else if (flag === "--new") opts.new = value;
+    else opts.baseRef = value;
+  }
+  if (Boolean(opts.old) !== Boolean(opts.new)) throw new Error("--old 与 --new 必须成对提供");
+  if (opts.baseRef && (opts.old || opts.new)) {
+    throw new Error("--base-ref 不能与 --old/--new 混用");
   }
   return opts;
 }
@@ -84,6 +102,21 @@ function resolveSchema(doc, schema) {
   return resolved;
 }
 
+function loadOldFromBaseRef(baseRef, relativeToRepoRoot) {
+  const mergeBase = execFileSync("git", ["merge-base", baseRef, "HEAD"], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  if (!mergeBase) throw new Error(`无法计算 ${baseRef} 与 HEAD 的 merge-base`);
+  const out = execFileSync("git", ["show", `${mergeBase}:${relativeToRepoRoot}`], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return JSON.parse(out);
+}
+
 function schemaShapeSignature(doc, schema) {
   const resolved = resolveSchema(doc, schema);
   if (!resolved) return null;
@@ -97,6 +130,28 @@ function schemaShapeSignature(doc, schema) {
 
 function typeSignatureEqual(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function maximumBranchMatching(oldBranches, newBranches, isCompatible) {
+  const matchedNewToOld = new Map();
+  function augment(oldIndex, visitedNew) {
+    for (let newIndex = 0; newIndex < newBranches.length; newIndex += 1) {
+      if (visitedNew.has(newIndex) || !isCompatible(oldIndex, newIndex)) continue;
+      visitedNew.add(newIndex);
+      const previousOld = matchedNewToOld.get(newIndex);
+      if (previousOld === undefined || augment(previousOld, visitedNew)) {
+        matchedNewToOld.set(newIndex, oldIndex);
+        return true;
+      }
+    }
+    return false;
+  }
+  for (let oldIndex = 0; oldIndex < oldBranches.length; oldIndex += 1) {
+    augment(oldIndex, new Set());
+  }
+  const oldToNew = new Map();
+  for (const [newIndex, oldIndex] of matchedNewToOld) oldToNew.set(oldIndex, newIndex);
+  return { oldToNew, matchedNewToOld };
 }
 
 /** 递归比较同一个 schema 在新旧两版之间的形状差异。
@@ -181,8 +236,9 @@ function diffSchemaShape(oldDoc, newDoc, oldSchema, newSchema, context, activePa
       }
     }
 
-    // 5. OpenAPI 组合 schema。已有分支按索引递归；旧分支消失或组合关键字
-    // 改变属于旧契约形状丢失。新增分支不在 K-1 既有阻断规则内，继续放行。
+    // 5. 组合 schema 的分支是无序集合。用方向性 schema 兼容关系做最大
+    // 二分匹配，避免等价重排误报。anyOf 新增分支扩大集合，放行；allOf
+    // 新增约束会收紧，oneOf 新增分支可能因 exclusivity 收紧，保守阻断。
     for (const keyword of ["oneOf", "anyOf", "allOf"]) {
       const oldBranches = oldResolved[keyword];
       if (!Array.isArray(oldBranches)) continue;
@@ -191,22 +247,45 @@ function diffSchemaShape(oldDoc, newDoc, oldSchema, newSchema, context, activePa
         findings.push(`${context}: 类型变化（${keyword} → missing）`);
         continue;
       }
-      for (let i = 0; i < oldBranches.length; i += 1) {
-        const branchContext = `${context}.${keyword}[${i}]`;
-        if (!newBranches[i]) {
-          findings.push(`${branchContext}: 组合分支被删除`);
-          continue;
+      const compatibilityCache = new Map();
+      const branchDiff = (oldIndex, newIndex) => {
+        const key = `${oldIndex}:${newIndex}`;
+        if (!compatibilityCache.has(key)) {
+          compatibilityCache.set(
+            key,
+            diffSchemaShape(
+              oldDoc,
+              newDoc,
+              oldBranches[oldIndex],
+              newBranches[newIndex],
+              `${context}.${keyword}[${oldIndex}]`,
+              activePairs,
+            ),
+          );
         }
-        findings.push(
-          ...diffSchemaShape(
-            oldDoc,
-            newDoc,
-            oldBranches[i],
-            newBranches[i],
-            branchContext,
-            activePairs,
-          ),
-        );
+        return compatibilityCache.get(key);
+      };
+      const { oldToNew, matchedNewToOld } = maximumBranchMatching(
+        oldBranches,
+        newBranches,
+        (oldIndex, newIndex) => branchDiff(oldIndex, newIndex).length === 0,
+      );
+      for (let oldIndex = 0; oldIndex < oldBranches.length; oldIndex += 1) {
+        if (oldToNew.has(oldIndex)) continue;
+        const fallbackNewIndex = newBranches.length > 0 ? Math.min(oldIndex, newBranches.length - 1) : -1;
+        const fallbackDiff =
+          fallbackNewIndex >= 0 ? branchDiff(oldIndex, fallbackNewIndex) : [];
+        findings.push(...fallbackDiff);
+        if (fallbackNewIndex < 0 || fallbackDiff.length === 0) {
+          findings.push(`${context}.${keyword}[${oldIndex}]: 组合分支被删除或不兼容`);
+        }
+      }
+      if (keyword !== "anyOf") {
+        for (let newIndex = 0; newIndex < newBranches.length; newIndex += 1) {
+          if (!matchedNewToOld.has(newIndex)) {
+            findings.push(`${context}: ${keyword} 新增组合分支[${newIndex}]（保守视为收紧）`);
+          }
+        }
       }
     }
 
@@ -235,7 +314,17 @@ function diffOperationResponses(oldDoc, newDoc, oldOp, newOp, context) {
       }
       continue;
     }
-    // 响应体 schema 字段级 diff（只在两边都声明了 content.application/json.schema 时比较）。
+    // status 保留时，既有 content/media type/schema 也不得退化消失。
+    const oldContent = oldResponses[code]?.content ?? {};
+    const newContent = newResponses[code]?.content ?? {};
+    for (const [mediaType, oldMedia] of Object.entries(oldContent)) {
+      const oldMediaSchema = oldMedia?.schema;
+      if (!oldMediaSchema) continue;
+      if (!newContent[mediaType]?.schema) {
+        findings.push(`${context} response[${code}]: ${mediaType} 响应 schema 被删除`);
+      }
+    }
+    // 双方均保留 application/json schema 时继续做字段级递归 diff。
     const oldContentSchema =
       oldResponses[code]?.content?.["application/json"]?.schema;
     const newContentSchema =
@@ -317,24 +406,41 @@ function diffDocuments(oldDoc, newDoc) {
 }
 
 function main() {
-  const opts = parseArgs(process.argv.slice(2));
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(`[openapi-breaking-diff] 参数错误：${error.message}`);
+    console.error(USAGE);
+    process.exitCode = 2;
+    return;
+  }
 
   let oldDoc;
   let newDoc;
-  if (opts.old && opts.new) {
-    oldDoc = loadJson(opts.old);
-    newDoc = loadJson(opts.new);
-  } else {
-    const relPath = path.relative(REPO_ROOT, DEFAULT_PATH).split(path.sep).join("/");
-    oldDoc = loadOldFromGitHead(relPath);
-    newDoc = loadJson(DEFAULT_PATH);
+  try {
+    if (opts.old && opts.new) {
+      oldDoc = loadJson(opts.old);
+      newDoc = loadJson(opts.new);
+    } else {
+      const relPath = path.relative(REPO_ROOT, DEFAULT_PATH).split(path.sep).join("/");
+      oldDoc = opts.baseRef
+        ? loadOldFromBaseRef(opts.baseRef, relPath)
+        : loadOldFromGitHead(relPath);
+      newDoc = loadJson(DEFAULT_PATH);
+    }
+  } catch (error) {
+    console.error(`[openapi-breaking-diff] 无法读取比较基线：${error.message}`);
+    process.exitCode = 2;
+    return;
   }
 
   if (!oldDoc) {
     console.log(
       "[openapi-breaking-diff] 未找到旧版基线（HEAD 中不存在 openapi.json 或首次建立基线），跳过 breaking 检测。",
     );
-    process.exit(0);
+    process.exitCode = 0;
+    return;
   }
 
   const findings = diffDocuments(oldDoc, newDoc);
@@ -347,11 +453,12 @@ function main() {
     console.error(
       "[openapi-breaking-diff] 若确认是有意的破坏性变更：需同提交改完所有消费者并经 leader 批准（docs/14 §6 K-1 阻断规则），不得静默放行。",
     );
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   console.log("[openapi-breaking-diff] ✅ 未检测到破坏性契约变更。");
-  process.exit(0);
+  process.exitCode = 0;
 }
 
 main();
