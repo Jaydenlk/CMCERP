@@ -1,0 +1,340 @@
+import "reflect-metadata";
+import { randomUUID } from "node:crypto";
+import { INestApplication } from "@nestjs/common";
+import { JwtModule, JwtService } from "@nestjs/jwt";
+import { PassportModule } from "@nestjs/passport";
+import { DocumentBuilder, OpenAPIObject, SwaggerModule } from "@nestjs/swagger";
+import { Test } from "@nestjs/testing";
+import { getRepositoryToken } from "@nestjs/typeorm";
+import RedisMock from "ioredis-mock";
+import OpenAPIResponseValidator from "openapi-response-validator";
+import request from "supertest";
+
+import { AnnouncementController } from "../modules/announcement/announcement.controller";
+import { AnnouncementService } from "../modules/announcement/announcement.service";
+import { Announcement } from "../modules/announcement/entities/announcement.entity";
+import { AnnouncementPublication } from "../modules/announcement/entities/announcement-publication.entity";
+import { AnnouncementRecipient } from "../modules/announcement/entities/announcement-recipient.entity";
+import { AnnouncementRevision } from "../modules/announcement/entities/announcement-revision.entity";
+import {
+  FakeAnnouncementDb,
+  makeFakeRepo as makeFakeAnnouncementRepo,
+} from "../modules/announcement/test-support/fake-announcement-db";
+import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../modules/auth/auth.constants";
+import { JwtStrategy } from "../modules/auth/strategies/jwt.strategy";
+import { TokenBlacklistService } from "../modules/auth/token-blacklist.service";
+import { FilesService } from "../modules/files/files.service";
+import { LandingController } from "../modules/landing/landing.controller";
+import { LandingService } from "../modules/landing/landing.service";
+import { LandingContent } from "../modules/landing/entities/landing-content.entity";
+import { LandingRevision } from "../modules/landing/entities/landing-revision.entity";
+import {
+  FakeLandingDb,
+  makeFakeRepo as makeFakeLandingRepo,
+} from "../modules/landing/test-support/fake-landing-db";
+import { Member } from "../modules/org/entities/member.entity";
+import { RoleAssignment } from "../modules/org/entities/role-assignment.entity";
+import { VisibilityGuard } from "../modules/privacy/guards/visibility.guard";
+
+const TEST_JWT_SECRET = "k2-provider-contract-test-secret-not-for-production";
+const API_PREFIX = "api/v1";
+
+type HttpMethod = "get" | "post" | "patch";
+type ValidatorSchema = ConstructorParameters<
+  typeof OpenAPIResponseValidator
+>[0]["responses"][string]["schema"];
+
+interface ContractHarness<TDb> {
+  app: INestApplication;
+  db: TDb;
+  jwtService: JwtService;
+  document: OpenAPIObject;
+}
+
+function createOpenApiDocument(app: INestApplication): OpenAPIObject {
+  return SwaggerModule.createDocument(
+    app,
+    new DocumentBuilder().setTitle("K-2 provider contracts").setVersion("1").build(),
+    {
+      operationIdFactory: (controllerKey, methodKey) => `${controllerKey}_${methodKey}`,
+    },
+  );
+}
+
+function assertResponseMatchesOpenApi(
+  document: OpenAPIObject,
+  path: string,
+  method: HttpMethod,
+  status: number,
+  body: object,
+): void {
+  const operation = document.paths[path]?.[method];
+  expect(operation).toBeDefined();
+
+  const response = operation?.responses[String(status)];
+  expect(response).toBeDefined();
+  if (!response || "$ref" in response) {
+    throw new Error(`Expected inline OpenAPI response for ${method.toUpperCase()} ${path} ${status}`);
+  }
+
+  const schema = response.content?.["application/json"]?.schema;
+  expect(schema).toBeDefined();
+  if (!schema) {
+    throw new Error(`Missing application/json response schema for ${method.toUpperCase()} ${path} ${status}`);
+  }
+
+  const validator = new OpenAPIResponseValidator({
+    responses: { [String(status)]: { schema: schema as ValidatorSchema } },
+    components: document.components,
+  });
+  expect(validator.validateResponse(String(status), body)).toBeUndefined();
+}
+
+async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
+  return jwtService.signAsync({ sub: memberId }, { jwtid: randomUUID() });
+}
+
+function makeMember(overrides: Partial<Member> = {}): Member {
+  const id = overrides.id ?? randomUUID();
+  return {
+    id,
+    name: "K2契约测试成员",
+    studentId: `K2-${id.slice(0, 8)}`,
+    grade: "2024",
+    major: null,
+    phone: `139${id.replace(/-/g, "").slice(0, 8)}`,
+    email: null,
+    department: "photo",
+    baseRole: "staff",
+    status: "active",
+    authProvider: "invite_code",
+    passwordHash: null,
+    departedAt: null,
+    retentionArchivedAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    ...overrides,
+  } as Member;
+}
+
+async function buildAnnouncementHarness(): Promise<ContractHarness<FakeAnnouncementDb>> {
+  const db = new FakeAnnouncementDb();
+  const redis = new RedisMock();
+  const moduleRef = await Test.createTestingModule({
+    imports: [
+      PassportModule,
+      JwtModule.register({ secret: TEST_JWT_SECRET, signOptions: { expiresIn: "1h" } }),
+    ],
+    controllers: [AnnouncementController],
+    providers: [
+      AnnouncementService,
+      VisibilityGuard,
+      JwtStrategy,
+      TokenBlacklistService,
+      { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
+      { provide: REDIS_CLIENT, useValue: redis },
+      { provide: getRepositoryToken(Member), useValue: makeFakeAnnouncementRepo(db, db.members) },
+      {
+        provide: getRepositoryToken(RoleAssignment),
+        useValue: makeFakeAnnouncementRepo(db, db.roleAssignments),
+      },
+      {
+        provide: getRepositoryToken(Announcement),
+        useValue: makeFakeAnnouncementRepo(db, db.announcements),
+      },
+      {
+        provide: getRepositoryToken(AnnouncementRevision),
+        useValue: makeFakeAnnouncementRepo(db, db.announcementRevisions),
+      },
+      {
+        provide: getRepositoryToken(AnnouncementPublication),
+        useValue: makeFakeAnnouncementRepo(db, db.announcementPublications),
+      },
+      {
+        provide: getRepositoryToken(AnnouncementRecipient),
+        useValue: makeFakeAnnouncementRepo(db, db.announcementRecipients),
+      },
+    ],
+  }).compile();
+
+  const app = moduleRef.createNestApplication();
+  app.setGlobalPrefix(API_PREFIX);
+  await app.init();
+  return {
+    app,
+    db,
+    jwtService: moduleRef.get(JwtService),
+    document: createOpenApiDocument(app),
+  };
+}
+
+async function buildLandingHarness(): Promise<ContractHarness<FakeLandingDb>> {
+  const db = new FakeLandingDb();
+  const redis = new RedisMock();
+  const moduleRef = await Test.createTestingModule({
+    imports: [
+      PassportModule,
+      JwtModule.register({ secret: TEST_JWT_SECRET, signOptions: { expiresIn: "1h" } }),
+    ],
+    controllers: [LandingController],
+    providers: [
+      LandingService,
+      VisibilityGuard,
+      JwtStrategy,
+      TokenBlacklistService,
+      { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
+      { provide: REDIS_CLIENT, useValue: redis },
+      { provide: getRepositoryToken(Member), useValue: makeFakeLandingRepo(db.members) },
+      { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeLandingRepo(db.roleAssignments) },
+      { provide: getRepositoryToken(LandingContent), useValue: makeFakeLandingRepo(db.landingContents) },
+      { provide: getRepositoryToken(LandingRevision), useValue: makeFakeLandingRepo(db.landingRevisions) },
+      { provide: FilesService, useValue: { assertFileExists: async (): Promise<void> => undefined } },
+    ],
+  }).compile();
+
+  const app = moduleRef.createNestApplication();
+  app.setGlobalPrefix(API_PREFIX);
+  await app.init();
+  return {
+    app,
+    db,
+    jwtService: moduleRef.get(JwtService),
+    document: createOpenApiDocument(app),
+  };
+}
+
+const VALID_ANNOUNCEMENT = {
+  title: "K-2 契约公告",
+  bodyMarkdown: "由真实 AnnouncementService 产生响应。",
+  audienceKind: "ALL_MEMBERS",
+};
+
+const VALID_LANDING = {
+  hero: {
+    eyebrow: "本周精选",
+    title: "光影记录社",
+    subtitle: "记录校园每一个值得留下的瞬间",
+    primaryCtaLabel: "了解更多",
+    primaryCtaHref: "/about",
+    heroAssetId: null,
+  },
+  recruitment: {
+    enabled: true,
+    title: "招新进行中",
+    body: "欢迎加入我们，一起记录精彩瞬间。",
+    ctaLabel: "立即报名",
+    ctaHref: "/recruitment",
+    startsAt: null,
+    endsAt: null,
+  },
+  announcementSection: { enabled: true, heading: "最新公告", maxItems: 3 },
+  featuredWorksSection: { enabled: true, heading: "精选作品", maxItems: 6 },
+  footer: {
+    contactText: "联系我们：contact@example.com",
+    links: [{ label: "官网", href: "https://example.com" }],
+  },
+};
+
+describe("K-2 announcement/landing provider contracts", () => {
+  let announcement: ContractHarness<FakeAnnouncementDb>;
+  let landing: ContractHarness<FakeLandingDb>;
+  let announcementChair: Member;
+  let announcementStaff: Member;
+  let landingChair: Member;
+
+  beforeAll(async () => {
+    announcement = await buildAnnouncementHarness();
+    landing = await buildLandingHarness();
+    announcementChair = makeMember({ baseRole: "chair" });
+    announcementStaff = makeMember({ baseRole: "staff" });
+    landingChair = makeMember({ baseRole: "chair" });
+    announcement.db.members.push(announcementChair, announcementStaff);
+    landing.db.members.push(landingChair);
+  });
+
+  afterAll(async () => {
+    await Promise.all([announcement.app.close(), landing.app.close()]);
+  });
+
+  it("validates an announcement create success response against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(announcement.jwtService, announcementChair.id);
+    const response = await request(announcement.app.getHttpServer() as never)
+      .post(`/${API_PREFIX}/announcements`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(VALID_ANNOUNCEMENT)
+      .expect(201);
+
+    assertResponseMatchesOpenApi(
+      announcement.document,
+      "/api/v1/announcements",
+      "post",
+      201,
+      response.body,
+    );
+  });
+
+  it("validates the announcement paginated list response against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(announcement.jwtService, announcementChair.id);
+    const response = await request(announcement.app.getHttpServer() as never)
+      .get(`/${API_PREFIX}/announcements?page=1&pageSize=10`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(response.body.meta).toEqual({ page: 1, pageSize: 10, total: 1 });
+    assertResponseMatchesOpenApi(
+      announcement.document,
+      "/api/v1/announcements",
+      "get",
+      200,
+      response.body,
+    );
+  });
+
+  it("validates an announcement forbidden envelope against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(announcement.jwtService, announcementStaff.id);
+    const response = await request(announcement.app.getHttpServer() as never)
+      .post(`/${API_PREFIX}/announcements`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(VALID_ANNOUNCEMENT)
+      .expect(403);
+
+    expect(response.body.error.code).toBe("FORBIDDEN_ROLE");
+    assertResponseMatchesOpenApi(
+      announcement.document,
+      "/api/v1/announcements",
+      "post",
+      403,
+      response.body,
+    );
+  });
+
+  it("validates a landing success response against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(landing.jwtService, landingChair.id);
+    const response = await request(landing.app.getHttpServer() as never)
+      .patch(`/${API_PREFIX}/landing`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(VALID_LANDING)
+      .expect(200);
+
+    assertResponseMatchesOpenApi(landing.document, "/api/v1/landing", "patch", 200, response.body);
+  });
+
+  it("validates a landing get response against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(landing.jwtService, landingChair.id);
+    const response = await request(landing.app.getHttpServer() as never)
+      .get(`/${API_PREFIX}/landing`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    assertResponseMatchesOpenApi(landing.document, "/api/v1/landing", "get", 200, response.body);
+  });
+
+  it("validates an unauthenticated envelope against Nest-generated OpenAPI", async () => {
+    const response = await request(landing.app.getHttpServer() as never)
+      .get(`/${API_PREFIX}/landing`)
+      .expect(401);
+
+    expect(response.body.error.code).toBe("UNAUTHENTICATED");
+    assertResponseMatchesOpenApi(landing.document, "/api/v1/landing", "get", 401, response.body);
+  });
+});
