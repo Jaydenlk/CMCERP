@@ -71,23 +71,24 @@ async function generate(): Promise<OpenAPIObject> {
     logger: false,
   });
 
-  // 与 `main.ts` 保持一致的全局前缀（生成的 path 必须反映真实可调用路径，
-  // 否则基线与真实 API 表面不符——`health` 同 `main.ts` 排除，非业务契约）。
-  app.setGlobalPrefix("api/v1", { exclude: ["health"] });
+  try {
+    // 与 `main.ts` 保持一致的全局前缀（生成的 path 必须反映真实可调用路径，
+    // 否则基线与真实 API 表面不符——`health` 同 `main.ts` 排除，非业务契约）。
+    app.setGlobalPrefix("api/v1", { exclude: ["health"] });
 
-  const config = new DocumentBuilder()
-    .setTitle("MediaHub API")
-    .setDescription("CMC_ERP MediaHub 后端 OpenAPI 基线（K-1，docs/17 契约 K，从现有 controller/DTO 生成，非手写）")
-    .setVersion("1.0.0")
-    .addBearerAuth()
-    .build();
+    const config = new DocumentBuilder()
+      .setTitle("MediaHub API")
+      .setDescription("CMC_ERP MediaHub 后端 OpenAPI 基线（K-1，docs/17 契约 K，从现有 controller/DTO 生成，非手写）")
+      .setVersion("1.0.0")
+      .addBearerAuth()
+      .build();
 
-  const document = SwaggerModule.createDocument(app, config, {
-    operationIdFactory,
-  });
-
-  await app.close();
-  return document;
+    return SwaggerModule.createDocument(app, config, {
+      operationIdFactory,
+    });
+  } finally {
+    await app.close();
+  }
 }
 
 function stableStringify(document: OpenAPIObject): string {
