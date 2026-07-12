@@ -36,6 +36,8 @@ export interface FeishuCreateDocJobData {
   knowledgeItemId: string;
   title: string;
   blocks: string[];
+  /** 首次入队时生成并持久化在 BullMQ job data 中；重试必须复用。 */
+  clientToken: string;
 }
 
 export interface FeishuWriteEnqueueResult {

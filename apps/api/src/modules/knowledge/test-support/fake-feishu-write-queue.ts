@@ -33,7 +33,7 @@ export class FakeFeishuWriteQueue implements FeishuWriteQueueService {
     return {
       queued: true,
       jobId: randomUUID(),
-      waitingCount: this.simulatedWaitingCount,
+      waitingCount: this.simulatedWaitingCount + 1,
     };
   }
 }

@@ -19,6 +19,7 @@
 //    此处是反过来：不留"系统内已有记录但飞书从未真正入队"的悬空态），见
 //    `createItem()` 内 try/catch 回滚逻辑。
 import { Inject, Injectable } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, Repository } from "typeorm";
 import { Member } from "../org/entities/member.entity";
@@ -170,6 +171,7 @@ export class KnowledgeService {
         knowledgeItemId: created.id,
         title: created.title,
         blocks: created.contentSummary ? [created.contentSummary] : [],
+        clientToken: randomUUID(),
       });
     } catch (error) {
       // 补偿：飞书入队本身失败（如 Redis 基础设施故障），回滚已写入的行，

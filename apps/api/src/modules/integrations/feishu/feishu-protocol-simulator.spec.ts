@@ -1,0 +1,690 @@
+import { createServer, IncomingMessage, ServerResponse } from "node:http";
+import { AddressInfo } from "node:net";
+import { FeishuAuthClient } from "./feishu-auth.client";
+import { FeishuApiError } from "./feishu-api.types";
+import { FeishuBitableClient } from "./feishu-bitable.client";
+import { FeishuDocxClient } from "./feishu-docx.client";
+import { FeishuWikiClient } from "./feishu-wiki.client";
+import { FeishuWriteProcessor } from "../../knowledge/queue/feishu-write.processor";
+import { KnowledgeItem } from "../../knowledge/entities/knowledge-item.entity";
+
+interface RecordedRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly authorization?: string;
+  readonly contentType?: string;
+  readonly body: unknown;
+}
+
+type Responder = (
+  request: RecordedRequest,
+  response: ServerResponse,
+) => void | Promise<void>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function readRequest(request: IncomingMessage): Promise<RecordedRequest> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString("utf8");
+  let body: unknown = undefined;
+  if (raw) {
+    body = JSON.parse(raw) as unknown;
+  }
+  return {
+    method: request.method ?? "",
+    url: request.url ?? "",
+    authorization: request.headers.authorization,
+    contentType: request.headers["content-type"],
+    body,
+  };
+}
+
+function sendJson(
+  response: ServerResponse,
+  status: number,
+  body: unknown,
+  headers: Readonly<Record<string, string>> = {},
+): void {
+  response.writeHead(status, { "content-type": "application/json", ...headers });
+  response.end(JSON.stringify(body));
+}
+
+class ProtocolSimulator {
+  private readonly responders: Responder[] = [];
+  readonly requests: RecordedRequest[] = [];
+  private readonly server = createServer(async (request, response) => {
+    const recorded = await readRequest(request);
+    this.requests.push(recorded);
+    const responder = this.responders.shift();
+    if (!responder) {
+      sendJson(response, 500, { code: 99999, msg: "unexpected request" });
+      return;
+    }
+    await responder(recorded, response);
+  });
+
+  enqueue(responder: Responder): void {
+    this.responders.push(responder);
+  }
+
+  async start(): Promise<URL> {
+    await new Promise<void>((resolve) => this.server.listen(0, "127.0.0.1", resolve));
+    const address = this.server.address() as AddressInfo;
+    return new URL(`http://127.0.0.1:${address.port}/open-apis/`);
+  }
+
+  async close(): Promise<void> {
+    await new Promise<void>((resolve, reject) =>
+      this.server.close((error) => (error ? reject(error) : resolve())),
+    );
+    expect(this.responders).toHaveLength(0);
+  }
+}
+
+describe("Feishu protocol clients over a real local HTTP socket", () => {
+  let simulator: ProtocolSimulator;
+  let baseUrl: URL;
+
+  beforeEach(async () => {
+    simulator = new ProtocolSimulator();
+    baseUrl = await simulator.start();
+  });
+
+  afterEach(async () => {
+    await simulator.close();
+  });
+
+  function enqueueToken(token = "tenant-token", expire = 7200): void {
+    simulator.enqueue((request, response) => {
+      expect(request).toEqual({
+        method: "POST",
+        url: "/open-apis/auth/v3/tenant_access_token/internal",
+        authorization: undefined,
+        contentType: "application/json",
+        body: { app_id: "cli_app", app_secret: "app-secret" },
+      });
+      sendJson(response, 200, { code: 0, msg: "success", tenant_access_token: token, expire });
+    });
+  }
+
+  function clients(now: () => number = () => 1_000_000): {
+    auth: FeishuAuthClient;
+    wiki: FeishuWikiClient;
+    docx: FeishuDocxClient;
+    bitable: FeishuBitableClient;
+  } {
+    const auth = new FeishuAuthClient({
+      baseUrl,
+      appId: "cli_app",
+      appSecret: "app-secret",
+      now,
+      timeoutMs: 100,
+    });
+    return {
+      auth,
+      wiki: new FeishuWikiClient({ baseUrl, auth, timeoutMs: 100 }),
+      docx: new FeishuDocxClient({ baseUrl, auth, timeoutMs: 100 }),
+      bitable: new FeishuBitableClient({ baseUrl, auth, timeoutMs: 100 }),
+    };
+  }
+
+  it("caches the tenant token, refreshes near expiry, and merges concurrent refresh", async () => {
+    let now = 1_000_000;
+    enqueueToken("token-1", 120);
+    const { auth } = clients(() => now);
+
+    const first = await Promise.all([auth.getTenantAccessToken(), auth.getTenantAccessToken()]);
+    expect(first).toEqual(["token-1", "token-1"]);
+    expect(simulator.requests).toHaveLength(1);
+
+    expect(await auth.getTenantAccessToken()).toBe("token-1");
+    now += 61_000;
+    enqueueToken("token-2", 7200);
+    expect(await auth.getTenantAccessToken()).toBe("token-2");
+  });
+
+  it("refreshes once after 401 and then performs the wiki lookup", async () => {
+    enqueueToken("stale-token");
+    simulator.enqueue((request, response) => {
+      expect(request.method).toBe("GET");
+      expect(request.url).toBe("/open-apis/wiki/v2/spaces/get_node?token=node-a&obj_type=docx");
+      expect(request.authorization).toBe("Bearer stale-token");
+      sendJson(response, 401, { code: 99991663, msg: "token invalid" });
+    });
+    enqueueToken("fresh-token");
+    simulator.enqueue((request, response) => {
+      expect(request.authorization).toBe("Bearer fresh-token");
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          node: {
+            node_token: "wikcn-node",
+            obj_token: "doccn-a",
+            obj_type: "docx",
+            space_id: "space-a",
+            parent_node_token: "wikcn-parent",
+          },
+        },
+      });
+    });
+    const { wiki } = clients();
+
+    await expect(wiki.getNode({ token: "node-a", objectType: "docx" })).resolves.toEqual({
+      nodeToken: "wikcn-node",
+      objectToken: "doccn-a",
+      objectType: "docx",
+      spaceId: "space-a",
+      parentNodeToken: "wikcn-parent",
+    });
+  });
+
+  it("stops after one 401 refresh and returns a typed auth error", async () => {
+    enqueueToken("stale-token");
+    simulator.enqueue((_request, response) => {
+      sendJson(response, 401, { code: 99991663, msg: "token invalid" });
+    });
+    enqueueToken("fresh-token");
+    simulator.enqueue((_request, response) => {
+      sendJson(response, 401, { code: 99991663, msg: "still invalid" });
+    });
+    const { wiki } = clients();
+
+    await expect(
+      wiki.getNode({ token: "node-a", objectType: "docx" }),
+    ).rejects.toMatchObject({ kind: "auth_error", status: 401, retriable: false });
+    expect(simulator.requests).toHaveLength(4);
+  });
+
+  it("creates a wiki node with the verified body", async () => {
+    enqueueToken();
+    simulator.enqueue((request, response) => {
+      expect(request.method).toBe("POST");
+      expect(request.url).toBe("/open-apis/wiki/v2/spaces/space-a/nodes");
+      expect(request.authorization).toBe("Bearer tenant-token");
+      expect(request.body).toEqual({
+        parent_node_token: "wikcn-parent",
+        node_type: "origin",
+        obj_type: "docx",
+        title: "Task A",
+      });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { node: { node_token: "wikcn-new", obj_token: "doccn-a", obj_type: "docx" } },
+      });
+    });
+    const { wiki } = clients();
+
+    await expect(
+      wiki.createNode({
+        spaceId: "space-a",
+        parentNodeToken: "wikcn-parent",
+        nodeType: "origin",
+        objectType: "docx",
+        title: "Task A",
+      }),
+    ).resolves.toEqual({ nodeToken: "wikcn-new", objectToken: "doccn-a", objectType: "docx" });
+  });
+
+  it("creates and reads a docx document, including block pagination", async () => {
+    enqueueToken();
+    simulator.enqueue((request, response) => {
+      expect(request.method).toBe("POST");
+      expect(request.url).toBe("/open-apis/docx/v1/documents");
+      expect(request.body).toEqual({ folder_token: "folder-a", title: "Task A" });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { document: { document_id: "doccn-a", revision_id: 1, title: "Task A" } },
+      });
+    });
+    simulator.enqueue((request, response) => {
+      expect(request.method).toBe("GET");
+      expect(request.url).toBe("/open-apis/docx/v1/documents/doccn-a");
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { document: { document_id: "doccn-a", revision_id: 1, title: "Task A" } },
+      });
+    });
+    simulator.enqueue((request, response) => {
+      expect(request.url).toBe("/open-apis/docx/v1/documents/doccn-a/blocks");
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { items: [{ block_id: "blk-a", block_type: 2 }], has_more: true, page_token: "next-a" },
+      });
+    });
+    simulator.enqueue((request, response) => {
+      expect(request.url).toBe("/open-apis/docx/v1/documents/doccn-a/blocks?page_token=next-a");
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { items: [{ block_id: "blk-b", block_type: 2 }], has_more: false },
+      });
+    });
+    const { docx } = clients();
+
+    await expect(docx.createDocument({ folderToken: "folder-a", title: "Task A" })).resolves.toEqual({
+      documentId: "doccn-a",
+      revisionId: 1,
+      title: "Task A",
+    });
+    await expect(docx.getDocument("doccn-a")).resolves.toEqual({
+      documentId: "doccn-a",
+      revisionId: 1,
+      title: "Task A",
+    });
+    await expect(docx.listAllBlocks("doccn-a")).resolves.toEqual([
+      { blockId: "blk-a", blockType: 2 },
+      { blockId: "blk-b", blockType: 2 },
+    ]);
+  });
+
+  it("sends revision and the caller-persisted UUIDv4 client token for batch update", async () => {
+    enqueueToken();
+    simulator.enqueue((request, response) => {
+      expect(request.method).toBe("PATCH");
+      const url = new URL(request.url, "http://simulator");
+      expect(url.pathname).toBe("/open-apis/docx/v1/documents/doccn-a/blocks/batch_update");
+      expect(url.searchParams.get("document_revision_id")).toBe("7");
+      expect(url.searchParams.get("client_token")).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+      expect(request.body).toEqual({ requests: [{ delete_blocks: { start_index: 0, end_index: 1 } }] });
+      sendJson(response, 200, { code: 0, msg: "success", data: { document_revision_id: 8 } });
+    });
+    const { docx } = clients();
+
+    await expect(
+      docx.batchUpdate({
+        documentId: "doccn-a",
+        revisionId: 7,
+        clientToken: "7fec6f14-08a8-4fd3-bf6f-fb0b5d1fbdc9",
+        requests: [{ deleteBlocks: { startIndex: 0, endIndex: 1 } }],
+      }),
+    ).resolves.toEqual({ revisionId: 8 });
+  });
+
+  it("creates initial Docx text children under the page block with a persisted UUIDv4 token", async () => {
+    enqueueToken();
+    simulator.enqueue((request, response) => {
+      expect(request.method).toBe("POST");
+      const url = new URL(request.url, "http://simulator");
+      expect(url.pathname).toBe(
+        "/open-apis/docx/v1/documents/doccn-a/blocks/doccn-a/children",
+      );
+      expect(url.searchParams.get("document_revision_id")).toBe("1");
+      expect(url.searchParams.get("client_token")).toBe(
+        "9f864a29-710c-4cad-b0ae-b92b94f5bdaf",
+      );
+      expect(request.body).toEqual({
+        children: [
+          {
+            block_type: 2,
+            text: {
+              elements: [
+                { text_run: { content: "正文第一段", text_element_style: {} } },
+              ],
+              style: {},
+            },
+          },
+        ],
+        index: 0,
+      });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { document_revision_id: 2, children: [] },
+      });
+    });
+    const { docx } = clients();
+
+    await expect(
+      docx.createTextChildren({
+        documentId: "doccn-a",
+        revisionId: 1,
+        clientToken: "9f864a29-710c-4cad-b0ae-b92b94f5bdaf",
+        blocks: ["正文第一段"],
+      }),
+    ).resolves.toEqual({ revisionId: 2 });
+  });
+
+  it("rejects arbitrary client tokens before making a write request", async () => {
+    const { docx, bitable } = clients();
+
+    await expect(
+      docx.batchUpdate({
+        documentId: "doccn-a",
+        revisionId: 1,
+        clientToken: "business-key-is-not-a-uuid",
+        requests: [],
+      }),
+    ).rejects.toThrow("UUIDv4");
+    await expect(
+      bitable.createRecord({
+        appToken: "app-a",
+        tableId: "tbl-a",
+        clientToken: "also-not-a-uuid",
+        fields: {},
+      }),
+    ).rejects.toThrow("UUIDv4");
+    expect(simulator.requests).toHaveLength(0);
+  });
+
+  it("searches Bitable pages and creates/updates typed records", async () => {
+    enqueueToken();
+    simulator.enqueue((request, response) => {
+      expect(request.method).toBe("POST");
+      expect(request.url).toBe("/open-apis/bitable/v1/apps/app-a/tables/tbl-a/records/search");
+      expect(request.body).toEqual({ field_names: ["ERP ID"] });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { items: [{ record_id: "rec-a", fields: { "ERP ID": "task-a" } }], has_more: true, page_token: "next-a" },
+      });
+    });
+    simulator.enqueue((request, response) => {
+      expect(request.url).toBe("/open-apis/bitable/v1/apps/app-a/tables/tbl-a/records/search?page_token=next-a");
+      expect(request.body).toEqual({ field_names: ["ERP ID"] });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { items: [{ record_id: "rec-b", fields: { "ERP ID": "task-b" } }], has_more: false },
+      });
+    });
+    simulator.enqueue((request, response) => {
+      const url = new URL(request.url, "http://simulator");
+      expect(request.method).toBe("POST");
+      expect(url.pathname).toBe("/open-apis/bitable/v1/apps/app-a/tables/tbl-a/records");
+      expect(url.searchParams.get("client_token")).toMatch(/^[0-9a-f-]{36}$/);
+      expect(request.body).toEqual({ fields: { "ERP ID": "task-c", Version: 1 } });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { record: { record_id: "rec-c", fields: { "ERP ID": "task-c", Version: 1 } } },
+      });
+    });
+    simulator.enqueue((request, response) => {
+      expect(request.method).toBe("PUT");
+      expect(request.url).toBe("/open-apis/bitable/v1/apps/app-a/tables/tbl-a/records/rec-c");
+      expect(request.body).toEqual({ fields: { Version: 2 }, ignore_consistency_check: false });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { record: { record_id: "rec-c", fields: { "ERP ID": "task-c", Version: 2 } } },
+      });
+    });
+    const { bitable } = clients();
+
+    await expect(
+      bitable.searchAllRecords({ appToken: "app-a", tableId: "tbl-a", fieldNames: ["ERP ID"] }),
+    ).resolves.toHaveLength(2);
+    await expect(
+      bitable.createRecord({
+        appToken: "app-a",
+        tableId: "tbl-a",
+        clientToken: "ec5313de-213b-4d69-bce5-50a51bb097f7",
+        fields: { "ERP ID": "task-c", Version: 1 },
+      }),
+    ).resolves.toEqual({ recordId: "rec-c", fields: { "ERP ID": "task-c", Version: 1 } });
+    await expect(
+      bitable.updateRecord({
+        appToken: "app-a",
+        tableId: "tbl-a",
+        recordId: "rec-c",
+        fields: { Version: 2 },
+      }),
+    ).resolves.toEqual({ recordId: "rec-c", fields: { "ERP ID": "task-c", Version: 2 } });
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [404, "not_found"],
+    [409, "conflict"],
+    [500, "server_error"],
+  ] as const)("returns a safe typed %s error", async (status, kind) => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(
+        response,
+        status,
+        { code: 1250001, msg: "sensitive upstream body", data: { secret: "must-not-leak" } },
+        { "x-tt-logid": "req-safe-1" },
+      );
+    });
+    const { docx } = clients();
+
+    const error = await docx.getDocument("doccn-a").catch((value: unknown) => value);
+    expect(error).toBeInstanceOf(FeishuApiError);
+    expect(error).toMatchObject({ status, kind, code: 1250001, requestId: "req-safe-1" });
+    expect(String(error)).not.toContain("sensitive upstream body");
+    expect(String(error)).not.toContain("must-not-leak");
+  });
+
+  it("returns a retriable 429 error with Retry-After without sleeping", async () => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(response, 429, { code: 99991400, msg: "rate limited" }, { "retry-after": "7" });
+    });
+    const { docx } = clients();
+
+    await expect(docx.getDocument("doccn-a")).rejects.toMatchObject({
+      kind: "rate_limited",
+      status: 429,
+      retriable: true,
+      retryAfterSeconds: 7,
+    });
+  });
+
+  it.each([
+    ["invalid JSON", "not-json"],
+    ["missing fields", JSON.stringify({ code: 0, msg: "success", data: {} })],
+  ])("rejects %s without echoing the response", async (_name, body) => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(body);
+    });
+    const { docx } = clients();
+
+    const error = await docx.getDocument("doccn-a").catch((value: unknown) => value);
+    expect(error).toMatchObject({ kind: "invalid_response", retriable: false });
+    expect(String(error)).not.toContain(body);
+  });
+
+  it("aborts a timed-out request and returns a safe retriable error", async () => {
+    enqueueToken();
+    simulator.enqueue(async (_request, response) => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      if (!response.destroyed) sendJson(response, 200, { code: 0, data: {} });
+    });
+    const auth = new FeishuAuthClient({
+      baseUrl,
+      appId: "cli_app",
+      appSecret: "app-secret",
+      now: () => 1_000_000,
+      timeoutMs: 30,
+    });
+    const docx = new FeishuDocxClient({ baseUrl, auth, timeoutMs: 30 });
+
+    const error = await docx.getDocument("doccn-a").catch((value: unknown) => value);
+    expect(error).toMatchObject({ kind: "timeout", retriable: true });
+    expect(isRecord(error)).toBe(true);
+  });
+
+  it("honors a caller abort without classifying it as a retriable timeout", async () => {
+    enqueueToken();
+    let markRequestReached: (() => void) | undefined;
+    const requestReached = new Promise<void>((resolve) => {
+      markRequestReached = resolve;
+    });
+    simulator.enqueue(async (_request, response) => {
+      markRequestReached?.();
+      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      if (!response.destroyed) sendJson(response, 200, { code: 0, data: {} });
+    });
+    const { docx } = clients();
+    const controller = new AbortController();
+    const pending = docx.getDocument("doccn-a", controller.signal);
+    await requestReached;
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({
+      kind: "aborted",
+      retriable: false,
+    });
+  });
+
+  it("processor creates a Wiki-owned Docx, writes its body, and persists the binding", async () => {
+    enqueueToken();
+    simulator.enqueue((request, response) => {
+      expect(request).toMatchObject({
+        method: "GET",
+        url: "/open-apis/wiki/v2/spaces/get_node?token=folder-node",
+        authorization: "Bearer tenant-token",
+      });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          node: {
+            node_token: "folder-node",
+            obj_token: "folder-node",
+            obj_type: "wiki",
+            space_id: "space-a",
+            parent_node_token: "root-node",
+          },
+        },
+      });
+    });
+    simulator.enqueue((request, response) => {
+      expect(request.method).toBe("POST");
+      expect(request.url).toBe("/open-apis/wiki/v2/spaces/space-a/nodes");
+      expect(request.body).toEqual({
+        parent_node_token: "folder-node",
+        node_type: "origin",
+        obj_type: "docx",
+        title: "Knowledge A",
+      });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          node: {
+            node_token: "wiki-created",
+            obj_token: "doc-created",
+            obj_type: "docx",
+          },
+        },
+      });
+    });
+    simulator.enqueue((request, response) => {
+      expect(request.url).toBe("/open-apis/docx/v1/documents/doc-created");
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          document: {
+            document_id: "doc-created",
+            revision_id: 1,
+            title: "Knowledge A",
+          },
+        },
+      });
+    });
+    simulator.enqueue((request, response) => {
+      expect(request.method).toBe("POST");
+      expect(request.url).toContain(
+        "/open-apis/docx/v1/documents/doc-created/blocks/doc-created/children?",
+      );
+      expect(request.body).toMatchObject({
+        children: [{ text: { elements: [{ text_run: { content: "正文" } }] } }],
+      });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { document_revision_id: 2 },
+      });
+    });
+    const wired = clients();
+    const item = Object.assign(new KnowledgeItem(), {
+      id: "knowledge-a",
+      title: "Knowledge A",
+      feishuDocId: null,
+    });
+    const saved: KnowledgeItem[] = [];
+    const processor = new FeishuWriteProcessor(
+      {
+        findOneBy: async () => item,
+        save: async (value) => {
+          saved.push(value);
+          return value;
+        },
+      },
+      {
+        getClients: () => ({
+          config: {
+            appId: "cli_app",
+            appSecret: "app-secret",
+            baseUrl,
+            wikiSpaceId: "space-a",
+            taskFolderNodeToken: "folder-node",
+            bitableAppToken: "app-a",
+            bitableTableId: "tbl-a",
+          },
+          wiki: wired.wiki,
+          docx: wired.docx,
+          bitable: wired.bitable,
+        }),
+      },
+    );
+
+    await expect(
+      processor.execute({
+        knowledgeItemId: "knowledge-a",
+        title: "Knowledge A",
+        blocks: ["正文"],
+        clientToken: "1a64b697-93c8-485a-9138-cfdbb4a463be",
+      }),
+    ).resolves.toEqual({ feishuDocId: "doc-created" });
+    expect(saved).toHaveLength(1);
+    expect(saved[0].feishuDocId).toBe("doc-created");
+  });
+
+  it("processor returns an existing binding without another external request", async () => {
+    const item = Object.assign(new KnowledgeItem(), {
+      id: "knowledge-bound",
+      feishuDocId: "doc-existing",
+    });
+    const processor = new FeishuWriteProcessor(
+      {
+        findOneBy: async () => item,
+        save: async () => {
+          throw new Error("save must not run");
+        },
+      },
+      {
+        getClients: () => {
+          throw new Error("external clients must not be resolved");
+        },
+      },
+    );
+
+    await expect(
+      processor.execute({
+        knowledgeItemId: "knowledge-bound",
+        title: "Already bound",
+        blocks: ["must not write"],
+        clientToken: "ca10f03d-5cc0-468f-a19c-f81e338a5b97",
+      }),
+    ).resolves.toEqual({ feishuDocId: "doc-existing" });
+    expect(simulator.requests).toHaveLength(0);
+  });
+});

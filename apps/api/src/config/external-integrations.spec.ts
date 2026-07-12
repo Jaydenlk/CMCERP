@@ -9,6 +9,7 @@ const VALID_ENV: NodeJS.ProcessEnv = {
   GLM_BASE_URL: "https://open.bigmodel.cn/api/paas/v4/",
   FEISHU_APP_ID: "cli_test",
   FEISHU_APP_SECRET: "feishu-test-secret",
+  FEISHU_BASE_URL: "https://open.feishu.cn/open-apis/",
   FEISHU_WIKI_SPACE_ID: "space_test",
   FEISHU_TASK_FOLDER_NODE_TOKEN: "wiki_test",
   FEISHU_BITABLE_APP_TOKEN: "base_test",
@@ -39,6 +40,7 @@ describe("resolveExternalIntegrationsConfig", () => {
       feishu: {
         appId: "cli_test",
         appSecret: "feishu-test-secret",
+        baseUrl: new URL("https://open.feishu.cn/open-apis/"),
         wikiSpaceId: "space_test",
         taskFolderNodeToken: "wiki_test",
         bitableAppToken: "base_test",
@@ -69,6 +71,54 @@ describe("resolveExternalIntegrationsConfig", () => {
     expect(config.glm.baseUrl).not.toBe(first);
   });
 
+  it("returns a fresh canonical Feishu URL on every read", () => {
+    const config = resolveExternalIntegrationsConfig(VALID_ENV);
+    const first = config.feishu.baseUrl;
+    first.pathname = "/attacker";
+
+    expect(config.feishu.baseUrl.toString()).toBe(
+      "https://open.feishu.cn/open-apis/",
+    );
+    expect(config.feishu.baseUrl).not.toBe(first);
+  });
+
+  it.each([undefined, "development", "production"])(
+    "rejects a non-canonical Feishu endpoint outside test (NODE_ENV=%s)",
+    (nodeEnv) => {
+      expect(() =>
+        resolveExternalIntegrationsConfig(
+          envWith({
+            NODE_ENV: nodeEnv,
+            FEISHU_BASE_URL: "https://example.test/open-apis/",
+          }),
+        ),
+      ).toThrow("FEISHU_BASE_URL");
+    },
+  );
+
+  it("allows only a loopback /open-apis/ simulator endpoint in test", () => {
+    const config = resolveExternalIntegrationsConfig(
+      envWith({
+        NODE_ENV: "test",
+        FEISHU_BASE_URL: "http://127.0.0.1:43121/open-apis/",
+      }),
+    );
+    expect(config.feishu.baseUrl.toString()).toBe(
+      "http://127.0.0.1:43121/open-apis/",
+    );
+
+    expect(() =>
+      resolveExternalIntegrationsConfig(
+        envWith({ NODE_ENV: "test", FEISHU_BASE_URL: "http://example.test/open-apis/" }),
+      ),
+    ).toThrow("FEISHU_BASE_URL");
+    expect(() =>
+      resolveExternalIntegrationsConfig(
+        envWith({ NODE_ENV: "test", FEISHU_BASE_URL: "http://127.0.0.1:43121/" }),
+      ),
+    ).toThrow("FEISHU_BASE_URL");
+  });
+
   it.each([
     "LLM_PROVIDER",
     "GLM_MODEL",
@@ -77,6 +127,7 @@ describe("resolveExternalIntegrationsConfig", () => {
     "GLM_BASE_URL",
     "FEISHU_APP_ID",
     "FEISHU_APP_SECRET",
+    "FEISHU_BASE_URL",
     "FEISHU_WIKI_SPACE_ID",
     "FEISHU_TASK_FOLDER_NODE_TOKEN",
     "FEISHU_BITABLE_APP_TOKEN",

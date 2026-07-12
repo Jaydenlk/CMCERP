@@ -7,7 +7,6 @@
 // 请求进入 BullMQ 队列排队，不报错"（《接口》§3.7 行2）。
 import { Injectable } from "@nestjs/common";
 import { InjectQueue } from "@nestjs/bullmq";
-import { Queue } from "bullmq";
 import { FeishuWriteQueueService } from "./feishu-write-queue.interface";
 import {
   FEISHU_WRITE_BACKLOG_THRESHOLD,
@@ -18,20 +17,31 @@ import {
 
 export const FEISHU_CREATE_DOC_JOB_NAME = "create-doc";
 
+export interface FeishuQueuePort {
+  getWaitingCount(): Promise<number>;
+  add(
+    name: string,
+    data: FeishuCreateDocJobData,
+    options: { readonly jobId: string },
+  ): Promise<{ readonly id?: string }>;
+}
+
 @Injectable()
 export class BullMqFeishuWriteQueueService implements FeishuWriteQueueService {
   constructor(
     @InjectQueue(FEISHU_WRITE_QUEUE_NAME)
-    private readonly queue: Queue<FeishuCreateDocJobData>,
+    private readonly queue: FeishuQueuePort,
   ) {}
 
   async enqueueCreateDoc(data: FeishuCreateDocJobData): Promise<FeishuWriteEnqueueResult> {
     const waitingCount = await this.queue.getWaitingCount();
-    const job = await this.queue.add(FEISHU_CREATE_DOC_JOB_NAME, data);
+    const job = await this.queue.add(FEISHU_CREATE_DOC_JOB_NAME, data, {
+      jobId: data.knowledgeItemId,
+    });
     return {
       queued: true,
       jobId: job.id ?? "",
-      waitingCount,
+      waitingCount: waitingCount + 1,
     };
   }
 }

@@ -26,6 +26,7 @@ import { DailyDigestCron } from "./daily-digest/daily-digest.cron";
 import { FEISHU_WRITE_QUEUE_NAME, FEISHU_WRITE_QUEUE_SERVICE } from "./queue/feishu-write-queue.constants";
 import { BullMqFeishuWriteQueueService } from "./queue/feishu-write-queue.service";
 import { FeishuWriteProcessor } from "./queue/feishu-write.processor";
+import { FeishuModule } from "../integrations/feishu/feishu.module";
 
 @Module({
   imports: [
@@ -42,6 +43,7 @@ import { FeishuWriteProcessor } from "./queue/feishu-write.processor";
     ]),
     PrivacyModule,
     LlmModule,
+    FeishuModule,
     BullModule.forRoot({
       connection: { url: process.env.REDIS_URL ?? "redis://localhost:6379" },
     }),
