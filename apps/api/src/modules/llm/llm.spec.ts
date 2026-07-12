@@ -10,6 +10,17 @@ import { ReplayProvider } from "./providers/replay.provider";
 
 const ORIGINAL_ENV = process.env;
 
+function setGlmProviderEnv(
+  endpointMode: "openai" | "anthropic",
+  baseUrl = "https://example.test/api/v4",
+): void {
+  process.env.LLM_PROVIDER = "glm";
+  process.env.GLM_API_KEY = "test-key";
+  process.env.GLM_MODEL = "glm-5.1";
+  process.env.GLM_ENDPOINT_MODE = endpointMode;
+  process.env.GLM_BASE_URL = baseUrl;
+}
+
 describe("LlmService", () => {
   let mockProvider: MockProvider;
   let replayProvider: ReplayProvider;
@@ -172,6 +183,8 @@ describe("MockProvider（通用规则注册框架，不含具体业务规则）"
 describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
   const originalFetch = globalThis.fetch;
 
+  beforeEach(() => setGlmProviderEnv("openai"));
+
   afterEach(() => {
     globalThis.fetch = originalFetch;
     delete process.env.GLM_API_KEY;
@@ -188,7 +201,7 @@ describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
     const provider = new GlmProvider();
     await expect(
       provider.chat([{ role: "user", content: "hi" }]),
-    ).rejects.toThrow(/GLM_API_KEY 为空/);
+    ).rejects.toThrow(/GLM_API_KEY.*为空/);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -295,11 +308,14 @@ describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
 describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthropic 兼容端点，EXT1）", () => {
   const originalFetch = globalThis.fetch;
 
+  beforeEach(() =>
+    setGlmProviderEnv("anthropic", "https://example.test/api/anthropic"),
+  );
+
   afterEach(() => {
     globalThis.fetch = originalFetch;
     delete process.env.GLM_API_KEY;
     delete process.env.GLM_BASE_URL;
-    delete process.env.GLM_ANTHROPIC_BASE_URL;
     delete process.env.GLM_MODEL;
     delete process.env.GLM_ENDPOINT_MODE;
   });
@@ -307,7 +323,6 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
   it("成功场景：打 /v1/messages、头带 x-api-key + anthropic-version，system 单列、messages 数组、max_tokens 必填", async () => {
     process.env.GLM_API_KEY = "test-key";
     process.env.GLM_ENDPOINT_MODE = "anthropic";
-    process.env.GLM_ANTHROPIC_BASE_URL = "https://example.test/api/anthropic"; // 无尾斜杠，验证自动补全
     process.env.GLM_MODEL = "glm-5.1";
 
     const fetchMock = jest.fn().mockResolvedValue({
@@ -362,14 +377,8 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
     expect(body.max_tokens as number).toBeGreaterThan(0);
   });
 
-  it("MT-ext1a 回归：anthropic 模式绝不沿用 GLM_BASE_URL（paas/v4 地址），未设 GLM_ANTHROPIC_BASE_URL 时回退固定 anthropic 端点常量", async () => {
-    process.env.GLM_API_KEY = "test-key";
-    process.env.GLM_ENDPOINT_MODE = "anthropic";
-    // 故意只设 GLM_BASE_URL（典型 .env：openai 模式默认值 paas/v4），不设
-    // GLM_ANTHROPIC_BASE_URL——修复前会错误拼出
-    // "https://example.test/api/paas/v4/v1/messages"（404），修复后必须
-    // 忽略 GLM_BASE_URL、落到 ANTHROPIC_DEFAULT_BASE_URL。
-    process.env.GLM_BASE_URL = "https://example.test/api/paas/v4/";
+  it("anthropic 模式只使用统一 GLM_BASE_URL，不使用硬编码端点", async () => {
+    process.env.GLM_BASE_URL = "https://example.test/unified-anthropic";
     const fetchMock = jest.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -386,55 +395,23 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
     await provider.chat([{ role: "user", content: "hi" }]);
 
     const call = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(call[0]).toBe("https://open.bigmodel.cn/api/anthropic/v1/messages");
-    expect(call[0]).not.toContain("paas/v4");
+    expect(call[0]).toBe("https://example.test/unified-anthropic/v1/messages");
   });
 
-  it("GLM_ANTHROPIC_BASE_URL 显式设置时优先生效（覆盖固定 anthropic 端点常量）", async () => {
-    process.env.GLM_API_KEY = "test-key";
-    process.env.GLM_ENDPOINT_MODE = "anthropic";
-    process.env.GLM_ANTHROPIC_BASE_URL = "https://custom.example/anthropic";
-    process.env.GLM_BASE_URL = "https://example.test/api/paas/v4/";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({
-          model: "glm-5.2",
-          content: [{ type: "text", text: "ok" }],
-        }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  it.each(["GLM_BASE_URL", "GLM_MODEL", "GLM_ENDPOINT_MODE"])(
+    "缺失 %s 时 fail-fast 且不发请求",
+    async (name) => {
+      delete process.env[name];
+      const fetchSpy = jest.fn<typeof fetch>();
+      globalThis.fetch = fetchSpy;
 
-    const provider = new GlmProvider();
-    await provider.chat([{ role: "user", content: "hi" }]);
-
-    const call = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(call[0]).toBe("https://custom.example/anthropic/v1/messages");
-  });
-
-  it("不设置 GLM_ENDPOINT_MODE 时默认走 openai 路径（打 chat/completions，非 v1/messages）", async () => {
-    process.env.GLM_API_KEY = "test-key";
-    process.env.GLM_BASE_URL = "https://example.test/api/v4";
-    const fetchMock = jest.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({
-          model: "glm-5.1",
-          choices: [{ message: { role: "assistant", content: "ok" } }],
-        }),
-      text: () => Promise.resolve(""),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    const provider = new GlmProvider();
-    await provider.chat([{ role: "user", content: "hi" }]);
-
-    const call = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(call[0]).toBe("https://example.test/api/v4/chat/completions");
-  });
+      const provider = new GlmProvider();
+      await expect(
+        provider.chat([{ role: "user", content: "hi" }]),
+      ).rejects.toThrow(name);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it("无 system 消息时请求体不带 system 字段", async () => {
     process.env.GLM_API_KEY = "test-key";
@@ -522,7 +499,7 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
     const provider = new GlmProvider();
     await expect(
       provider.chat([{ role: "user", content: "hi" }]),
-    ).rejects.toThrow(/GLM_API_KEY 为空/);
+    ).rejects.toThrow(/GLM_API_KEY.*为空/);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
@@ -530,11 +507,12 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
 describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_use，实测确认支持）", () => {
   const originalFetch = globalThis.fetch;
 
+  beforeEach(() => setGlmProviderEnv("openai"));
+
   afterEach(() => {
     globalThis.fetch = originalFetch;
     delete process.env.GLM_API_KEY;
     delete process.env.GLM_BASE_URL;
-    delete process.env.GLM_ANTHROPIC_BASE_URL;
     delete process.env.GLM_MODEL;
     delete process.env.GLM_ENDPOINT_MODE;
   });

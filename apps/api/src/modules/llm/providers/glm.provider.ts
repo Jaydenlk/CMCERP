@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { Injectable } from "@nestjs/common";
+import {
+  resolveGlmIntegrationConfig,
+  type ExternalGlmConfig,
+} from "../../../config/external-integrations";
 import { createChatResult } from "../llm.provider.interface";
 import type {
   ChatMessage,
@@ -10,28 +14,10 @@ import type {
   ToolDefinition,
 } from "../llm.provider.interface";
 
-const DEFAULT_BASE_URL = "https://open.bigmodel.cn/api/paas/v4/";
-const DEFAULT_MODEL = "glm-5.1";
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-/**
- * Anthropic 兼容端点（智谱 coding plan 专用，见交付报告"关键决定"一节）：
- * - 部分智谱 GLM Key（如 coding plan 套餐）在标准 `paas/v4`（OpenAI 兼容，
- *   Bearer 鉴权）下实测返回 HTTP 429 `{"code":"1113","message":"余额不足或
- *   无可用资源包"}`，但在本端点（`x-api-key` 鉴权 + Anthropic Messages
- *   请求/响应形态）下可正常调用，实测服务模型为 glm-5.2。
- * - 由 `GLM_ENDPOINT_MODE=anthropic` 显式开启，默认仍是 `openai`
- *   （即上面 `paas/v4` 路径），不改变现有默认行为。
- */
-const ANTHROPIC_DEFAULT_BASE_URL = "https://open.bigmodel.cn/api/anthropic/";
+/** Anthropic Messages wire version；端点本身只来自严格 typed config。 */
 const ANTHROPIC_VERSION = "2023-06-01";
-
-type GlmEndpointMode = "openai" | "anthropic";
-
-function resolveEndpointMode(): GlmEndpointMode {
-  const raw = process.env.GLM_ENDPOINT_MODE;
-  return raw === "anthropic" ? "anthropic" : "openai";
-}
 
 /** OpenAI 兼容 function-calling 的 tool_call 形状（`chat/completions` 响应）。 */
 interface GlmOpenAiToolCall {
@@ -195,10 +181,9 @@ function splitSystemAndTurns(messages: ChatMessage[]): {
  * 4. `fetch` 版本可直接叠加显式超时/`AbortController`（《纪律》§6"网络请求
  *    超时熔断"要求），错误处理与响应结构完全由本文件显式声明、便于审计。
  *
- * `GLM_ENDPOINT_MODE=anthropic`（EXT1 新增，见上方常量注释）：同一份
- * `LlmProvider` 契约、同一个 `name: "glm"`，仅底层 HTTP 请求/响应形态切换
- * 为 Anthropic Messages API；`LLM_PROVIDER=glm` 调用方（`llm.service.ts`/
- * T28 等）无感知，不新增 `LlmProviderName` 取值。
+ * `GLM_ENDPOINT_MODE=anthropic` 时，同一份 `LlmProvider` 契约只切换 wire
+ * protocol；model、key、mode、base URL 均由 `external-integrations` 严格解析，
+ * 缺失或非法值在发起网络请求前失败。
  */
 @Injectable()
 export class GlmProvider implements LlmProvider {
@@ -208,28 +193,17 @@ export class GlmProvider implements LlmProvider {
     messages: ChatMessage[],
     options?: ChatOptions,
   ): Promise<ChatResult> {
-    const apiKey = process.env.GLM_API_KEY;
-    if (apiKey === undefined || apiKey === "") {
-      // 正常路径下 llm.service.ts 会在 GLM_API_KEY 为空时整体降级到
-      // mock，不会走到这里；此处保留显式报错，防止有调用方绕过
-      // LlmService 直接持有 GlmProvider 实例，导致静默使用空 Key 请求。
-      throw new Error(
-        "GlmProvider.chat() 被调用但 GLM_API_KEY 为空：调用方必须经 LlmService 路由，" +
-          "由其负责在 Key 缺失时自动降级为 mock，禁止直接使用 GlmProvider。",
-      );
-    }
-
-    const mode = resolveEndpointMode();
+    const config = resolveGlmIntegrationConfig();
     const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const controller = new AbortController();
     const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      if (mode === "anthropic") {
+      if (config.endpointMode === "anthropic") {
         return await this.chatAnthropic(
           messages,
           options,
-          apiKey,
+          config,
           controller,
           timeoutMs,
         );
@@ -237,7 +211,7 @@ export class GlmProvider implements LlmProvider {
       return await this.chatOpenAi(
         messages,
         options,
-        apiKey,
+        config,
         controller,
         timeoutMs,
       );
@@ -249,14 +223,12 @@ export class GlmProvider implements LlmProvider {
   private async chatOpenAi(
     messages: ChatMessage[],
     options: ChatOptions | undefined,
-    apiKey: string,
+    config: ExternalGlmConfig,
     controller: AbortController,
     timeoutMs: number,
   ): Promise<ChatResult> {
-    const baseUrl = withTrailingSlash(
-      process.env.GLM_BASE_URL ?? DEFAULT_BASE_URL,
-    );
-    const model = options?.model ?? process.env.GLM_MODEL ?? DEFAULT_MODEL;
+    const baseUrl = withTrailingSlash(config.baseUrl.toString());
+    const model = config.model;
     const endpoint = new URL("chat/completions", baseUrl).toString();
 
     const tools = toOpenAiTools(options?.tools);
@@ -267,7 +239,7 @@ export class GlmProvider implements LlmProvider {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${config.apiKey}`,
         },
         body: JSON.stringify({
           model,
@@ -326,20 +298,12 @@ export class GlmProvider implements LlmProvider {
   private async chatAnthropic(
     messages: ChatMessage[],
     options: ChatOptions | undefined,
-    apiKey: string,
+    config: ExternalGlmConfig,
     controller: AbortController,
     timeoutMs: number,
   ): Promise<ChatResult> {
-    // MT-ext1a 修复：anthropic 模式必须用独立的 `GLM_ANTHROPIC_BASE_URL`
-    // （不设置时回退固定的 anthropic 端点常量），绝不沿用 `GLM_BASE_URL`——
-    // 后者是 openai/paas/v4 模式专用配置项（`.env.example` 默认值即为
-    // `https://open.bigmodel.cn/api/paas/v4/`）。此前误共用 `GLM_BASE_URL`
-    // 会导致 anthropic 模式在 `.env` 已配置 paas/v4 地址的常见场景下拼出
-    // `.../paas/v4/v1/messages` 打到错误端点，返回 404（审计 MT-ext1a）。
-    const baseUrl = withTrailingSlash(
-      process.env.GLM_ANTHROPIC_BASE_URL ?? ANTHROPIC_DEFAULT_BASE_URL,
-    );
-    const model = options?.model ?? process.env.GLM_MODEL ?? DEFAULT_MODEL;
+    const baseUrl = withTrailingSlash(config.baseUrl.toString());
+    const model = config.model;
     const endpoint = new URL("v1/messages", baseUrl).toString();
     const { system, turns } = splitSystemAndTurns(messages);
     const tools = toAnthropicTools(options?.tools);
@@ -350,7 +314,7 @@ export class GlmProvider implements LlmProvider {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-api-key": apiKey,
+          "x-api-key": config.apiKey,
           "anthropic-version": ANTHROPIC_VERSION,
         },
         body: JSON.stringify({

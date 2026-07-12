@@ -1,0 +1,147 @@
+import { resolveExternalIntegrationsConfig } from "./external-integrations";
+
+const VALID_ENV: NodeJS.ProcessEnv = {
+  LLM_PROVIDER: "glm",
+  GLM_MODEL: "glm-5.1",
+  GLM_ENDPOINT_MODE: "openai",
+  GLM_API_KEY: "glm-test-secret",
+  GLM_BASE_URL: "https://open.bigmodel.cn/api/coding/paas/v4",
+  FEISHU_APP_ID: "cli_test",
+  FEISHU_APP_SECRET: "feishu-test-secret",
+  FEISHU_WIKI_SPACE_ID: "space_test",
+  FEISHU_TASK_FOLDER_NODE_TOKEN: "wiki_test",
+  FEISHU_BITABLE_APP_TOKEN: "base_test",
+  FEISHU_BITABLE_TABLE_ID: "tbl_test",
+  RESEND_API_KEY: "resend-test-secret",
+  RESEND_FROM_EMAIL: "MediaHub <notify@example.com>",
+  TASK_SYNC_TIMEZONE: "Asia/Shanghai",
+  TASK_SYNC_CRON: "0 3 * * *",
+  TASK_SYNC_RETRY_SECONDS: "60,300,1800",
+};
+
+function envWith(overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return { ...VALID_ENV, ...overrides };
+}
+
+describe("resolveExternalIntegrationsConfig", () => {
+  it("returns the strict typed external integration configuration", () => {
+    const config = resolveExternalIntegrationsConfig(VALID_ENV);
+
+    expect(config).toEqual({
+      glm: {
+        provider: "glm",
+        model: "glm-5.1",
+        endpointMode: "openai",
+        apiKey: "glm-test-secret",
+        baseUrl: new URL("https://open.bigmodel.cn/api/coding/paas/v4"),
+      },
+      feishu: {
+        appId: "cli_test",
+        appSecret: "feishu-test-secret",
+        wikiSpaceId: "space_test",
+        taskFolderNodeToken: "wiki_test",
+        bitableAppToken: "base_test",
+        bitableTableId: "tbl_test",
+      },
+      resend: {
+        apiKey: "resend-test-secret",
+        fromEmail: "MediaHub <notify@example.com>",
+      },
+      sync: {
+        timezone: "Asia/Shanghai",
+        cron: "0 3 * * *",
+        retrySeconds: [60, 300, 1800],
+      },
+    });
+    expect(Object.isFrozen(config)).toBe(true);
+    expect(Object.isFrozen(config.sync.retrySeconds)).toBe(true);
+  });
+
+  it.each([
+    "LLM_PROVIDER",
+    "GLM_MODEL",
+    "GLM_ENDPOINT_MODE",
+    "GLM_API_KEY",
+    "GLM_BASE_URL",
+    "FEISHU_APP_ID",
+    "FEISHU_APP_SECRET",
+    "FEISHU_WIKI_SPACE_ID",
+    "FEISHU_TASK_FOLDER_NODE_TOKEN",
+    "FEISHU_BITABLE_APP_TOKEN",
+    "FEISHU_BITABLE_TABLE_ID",
+    "RESEND_API_KEY",
+    "RESEND_FROM_EMAIL",
+    "TASK_SYNC_TIMEZONE",
+    "TASK_SYNC_CRON",
+    "TASK_SYNC_RETRY_SECONDS",
+  ])("rejects missing or blank %s", (name) => {
+    const missing = envWith({ [name]: undefined });
+    const blank = envWith({ [name]: "   " });
+
+    expect(() => resolveExternalIntegrationsConfig(missing)).toThrow(name);
+    expect(() => resolveExternalIntegrationsConfig(blank)).toThrow(name);
+  });
+
+  it.each([
+    ["LLM_PROVIDER", "openai"],
+    ["GLM_MODEL", "glm-5.2"],
+    ["GLM_ENDPOINT_MODE", "legacy"],
+    ["TASK_SYNC_TIMEZONE", "UTC"],
+    ["TASK_SYNC_CRON", "0 2 * * *"],
+    ["TASK_SYNC_RETRY_SECONDS", "60,300,900"],
+    ["TASK_SYNC_RETRY_SECONDS", "60, 300,1800"],
+  ])("rejects unsupported %s=%s", (name, value) => {
+    expect(() =>
+      resolveExternalIntegrationsConfig(envWith({ [name]: value })),
+    ).toThrow(name);
+  });
+
+  it.each(["not-a-url", "ftp://example.com/api", "//example.com/api"])(
+    "rejects invalid or non-HTTP GLM_BASE_URL %s",
+    (value) => {
+      expect(() =>
+        resolveExternalIntegrationsConfig(envWith({ GLM_BASE_URL: value })),
+      ).toThrow("GLM_BASE_URL");
+    },
+  );
+
+  it("trims non-secret identifiers without changing the strict values", () => {
+    const config = resolveExternalIntegrationsConfig(
+      envWith({
+        GLM_API_KEY: "  glm-test-secret  ",
+        GLM_BASE_URL: "  https://example.test/api  ",
+        FEISHU_WIKI_SPACE_ID: "  space_test  ",
+      }),
+    );
+
+    expect(config.glm.apiKey).toBe("glm-test-secret");
+    expect(config.glm.baseUrl.toString()).toBe("https://example.test/api");
+    expect(config.feishu.wikiSpaceId).toBe("space_test");
+  });
+
+  it("never includes configured secret values in validation errors", () => {
+    const secretValues = [
+      "glm-sensitive-value",
+      "feishu-sensitive-value",
+      "resend-sensitive-value",
+    ];
+    const env = envWith({
+      GLM_API_KEY: secretValues[0],
+      FEISHU_APP_SECRET: secretValues[1],
+      RESEND_API_KEY: secretValues[2],
+      GLM_MODEL: "unsupported-model",
+    });
+
+    let message = "";
+    try {
+      resolveExternalIntegrationsConfig(env);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(message).toContain("GLM_MODEL");
+    for (const secret of secretValues) {
+      expect(message).not.toContain(secret);
+    }
+  });
+});
