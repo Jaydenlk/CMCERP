@@ -13,73 +13,90 @@ import {
   Min,
 } from "class-validator";
 import type { TaskPriority, TaskRequiredSkillTag } from "../entities/task.entity";
+import { ApiPropertyOptional } from "@nestjs/swagger";
 
 const PRIORITIES: TaskPriority[] = ["urgent", "high", "medium", "low"];
 
 export class UpdateTaskDto {
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   title?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   description?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsDateString()
   shootStartAt?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   shootLocation?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   deliverableType?: string;
 
+  @ApiPropertyOptional({ type: Number })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   deliverableCount?: number;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   deliverableFormat?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsDateString()
   deliverableDeadline?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   deliverableUsage?: string;
 
+  @ApiPropertyOptional({ enum: ["urgent", "high", "medium", "low"] })
   @IsOptional()
   @IsIn(PRIORITIES)
   priority?: TaskPriority;
 
+  @ApiPropertyOptional({ type: Number })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
   requiredHeadcount?: number;
 
+  @ApiPropertyOptional({ type: String, isArray: true })
   @IsOptional()
   @IsArray()
   requiredSkillTags?: TaskRequiredSkillTag[];
 
+  @ApiPropertyOptional({ type: String, isArray: true })
   @IsOptional()
   @IsArray()
   requiredEquipmentIds?: string[];
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   requesterContact?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsUrl({ require_tld: false })
   originalVideoUrl?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsUrl({ require_tld: false })
   cloudDriveLink?: string;

@@ -4,23 +4,29 @@
 // `wrapupReportKnowledgeItemId` 只在结项时由 `POST /projects/:id/close` 写入。
 import { IsDateString, IsIn, IsOptional, IsString } from "class-validator";
 import type { ProjectDepartment } from "../entities/project.entity";
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 
 const DEPARTMENTS: ProjectDepartment[] = ["photo", "video", "joint"];
 
 export class CreateProjectDto {
+  @ApiProperty({ type: String })
   @IsString()
   name!: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   goal?: string;
 
+  @ApiProperty({ enum: ["photo", "video", "joint"] })
   @IsIn(DEPARTMENTS)
   department!: ProjectDepartment;
 
+  @ApiProperty({ type: String })
   @IsDateString()
   startAt!: string;
 
+  @ApiProperty({ type: String })
   @IsDateString()
   endAt!: string;
 }

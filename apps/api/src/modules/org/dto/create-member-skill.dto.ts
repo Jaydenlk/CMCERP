@@ -6,6 +6,7 @@ import type {
   SkillProficiency,
 } from "../entities/member-skill.entity";
 import { SKILL_TAGS } from "./skill-tags.const";
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 
 const SKILL_CATEGORIES: SkillCategory[] = [
   "photography",
@@ -15,15 +16,19 @@ const SKILL_CATEGORIES: SkillCategory[] = [
 const PROFICIENCIES: SkillProficiency[] = ["novice", "skilled", "expert"];
 
 export class CreateMemberSkillDto {
+  @ApiProperty({ enum: ["photography", "videography", "postproduction"] })
   @IsIn(SKILL_CATEGORIES)
   skillCategory!: SkillCategory;
 
+  @ApiProperty({ type: String })
   @IsIn(SKILL_TAGS)
   skillTag!: string;
 
+  @ApiProperty({ enum: ["novice", "skilled", "expert"] })
   @IsIn(PROFICIENCIES)
   proficiency!: SkillProficiency;
 
+  @ApiPropertyOptional({ type: String, isArray: true })
   @IsOptional()
   @IsArray()
   equipmentProficiencyTags?: string[];

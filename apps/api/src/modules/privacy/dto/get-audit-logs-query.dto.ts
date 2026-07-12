@@ -9,6 +9,7 @@ import {
   Min,
 } from "class-validator";
 import type { AuditActionType } from "../entities/audit-log.entity";
+import { ApiPropertyOptional } from "@nestjs/swagger";
 
 const ACTION_TYPES: AuditActionType[] = [
   "view_other_member_data",
@@ -18,27 +19,33 @@ const ACTION_TYPES: AuditActionType[] = [
 ];
 
 export class GetAuditLogsQueryDto {
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsUUID()
   actorMemberId?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsUUID()
   targetMemberId?: string;
 
+  @ApiPropertyOptional({ enum: ["view_other_member_data", "export_data", "config_change", "privilege_escalation_query"] })
   @IsOptional()
   @IsIn(ACTION_TYPES)
   actionType?: AuditActionType;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsISO8601()
   from?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsISO8601()
   to?: string;
 
   /** 《接口》§1.6 分页约定：默认 1 */
+  @ApiPropertyOptional({ type: Number })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
@@ -50,6 +57,7 @@ export class GetAuditLogsQueryDto {
    * 强制截断为 100 并在 meta 如实返回，不报错拒绝"，因此本 DTO 不加
    * `@Max(100)`（那会变成拒绝请求），截断逻辑放在 `privacy.service.ts`。
    */
+  @ApiPropertyOptional({ type: Number })
   @IsOptional()
   @Type(() => Number)
   @IsInt()

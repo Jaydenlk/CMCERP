@@ -3,6 +3,7 @@
 // 直接覆盖式更新。
 import { IsIn, IsOptional, IsString, IsUUID } from "class-validator";
 import type { EquipmentStatus } from "../entities/equipment.entity";
+import { ApiPropertyOptional } from "@nestjs/swagger";
 
 const STATUSES: EquipmentStatus[] = [
   "available",
@@ -13,18 +14,22 @@ const STATUSES: EquipmentStatus[] = [
 ];
 
 export class UpdateEquipmentDto {
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   name?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   location?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsUUID()
   responsibleMemberId?: string;
 
+  @ApiPropertyOptional({ enum: ["available", "borrowed", "maintenance", "retired", "reserved"] })
   @IsOptional()
   @IsIn(STATUSES)
   status?: EquipmentStatus;

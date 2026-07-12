@@ -8,18 +8,22 @@
 // （不缩窄文档已写的类型），但服务层 `reviewTask()` 对交付审核场景收到
 // `rejected` 时返回 `VALIDATION_FAILED`，不会尝试迁移一个状态机未定义的弧。
 import { IsBoolean, IsIn, IsOptional, IsString } from "class-validator";
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 
 const DECISIONS = ["approved", "rejected", "rework_required"] as const;
 export type ReviewDecision = (typeof DECISIONS)[number];
 
 export class ReviewTaskDto {
+  @ApiProperty({ enum: DECISIONS })
   @IsIn(DECISIONS)
   decision!: ReviewDecision;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   comment?: string;
 
+  @ApiPropertyOptional({ type: Boolean })
   @IsOptional()
   @IsBoolean()
   extendDeadline?: boolean;

@@ -8,11 +8,13 @@
 // 接口层字面未提及的强制校验。
 import { IsIn, IsInt, IsOptional, IsUUID, Min } from "class-validator";
 import type { TaskAssignmentMethod, TaskAssignmentRole } from "../entities/task-assignment.entity";
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 
 const METHODS: TaskAssignmentMethod[] = ["direct_assign", "square_claim", "assign_confirm"];
 const ROLES: TaskAssignmentRole[] = ["photography", "videography", "both"];
 
 export class DispatchTaskDto {
+  @ApiProperty({ enum: ["direct_assign", "square_claim", "assign_confirm"] })
   @IsIn(METHODS)
   method!: TaskAssignmentMethod;
 
@@ -22,15 +24,18 @@ export class DispatchTaskDto {
    * 单列目标字段，见交付报告"关键决定"一节），`method='square_claim'` 时
    * 不适用（广场任务发布时尚无目标人，由后续 respond() 认领）。
    */
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsUUID()
   inviteeMemberId?: string;
 
+  @ApiPropertyOptional({ type: Number })
   @IsOptional()
   @Min(1)
   @IsInt()
   requiredHeadcount?: number;
 
+  @ApiPropertyOptional({ enum: ["photography", "videography", "both"] })
   @IsOptional()
   @IsIn(ROLES)
   role?: TaskAssignmentRole;

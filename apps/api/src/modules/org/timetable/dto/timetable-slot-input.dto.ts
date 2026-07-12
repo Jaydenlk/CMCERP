@@ -4,26 +4,32 @@
 import { IsIn, IsInt, IsOptional, IsString, Max, Min } from "class-validator";
 import type { TimetableBusyType, Weekday } from "./timetable-enums.const";
 import { BUSY_TYPES, WEEKDAYS } from "./timetable-enums.const";
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 
 export class TimetableSlotInputDto {
+  @ApiProperty({ enum: WEEKDAYS })
   @IsIn(WEEKDAYS)
   weekday!: Weekday;
 
   /** 0-23 */
+  @ApiProperty({ type: Number })
   @IsInt()
   @Min(0)
   @Max(23)
   startHour!: number;
 
   /** 1-24，且大于 `startHour`（跨字段规则由服务层校验） */
+  @ApiProperty({ type: Number })
   @IsInt()
   @Min(1)
   @Max(24)
   endHour!: number;
 
+  @ApiProperty({ enum: BUSY_TYPES })
   @IsIn(BUSY_TYPES)
   busyType!: TimetableBusyType;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   label?: string;

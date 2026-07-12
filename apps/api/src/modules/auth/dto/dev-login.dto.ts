@@ -1,5 +1,6 @@
 import { IsIn, IsOptional, IsString } from "class-validator";
 import type { MemberBaseRole, MemberDepartment } from "../../org/entities/member.entity";
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 
 /**
  * `POST /auth/dev-login` 请求体（仅 AUTH_MODE=jwt-passthrough 模式可用）。
@@ -14,6 +15,7 @@ import type { MemberBaseRole, MemberDepartment } from "../../org/entities/member
  */
 export class DevLoginDto {
   /** 学号（Member.studentId 唯一键），dev-login 据此定位/确保 seed 成员。 */
+  @ApiProperty({ type: String })
   @IsString()
   identifier!: string;
 
@@ -21,11 +23,13 @@ export class DevLoginDto {
    * 目标固定角色。缺省 staff（干事）。合法值与 Member.baseRole 枚举严格一致。
    * 若指定 identifier 已存在但角色不符，返回错误（不静默改写既有成员角色）。
    */
+  @ApiPropertyOptional({ enum: ["instructor", "chair", "department_head", "staff"] })
   @IsOptional()
   @IsIn(["instructor", "chair", "department_head", "staff"])
   role?: MemberBaseRole;
 
   /** 部门，缺省 photo。仅 photo/video 两值（trap-8）。 */
+  @ApiPropertyOptional({ enum: ["photo", "video"] })
   @IsOptional()
   @IsIn(["photo", "video"])
   department?: MemberDepartment;

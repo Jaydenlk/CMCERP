@@ -2,6 +2,7 @@
 import { Type } from "class-transformer";
 import { IsIn, IsInt, IsOptional, IsUUID, Min } from "class-validator";
 import type { TaskPriority, TaskStatus } from "../entities/task.entity";
+import { ApiPropertyOptional } from "@nestjs/swagger";
 
 const STATUSES: TaskStatus[] = [
   "pending_dispatch",
@@ -19,10 +20,12 @@ const STATUSES: TaskStatus[] = [
 const PRIORITIES: TaskPriority[] = ["urgent", "high", "medium", "low"];
 
 export class ListTasksQueryDto {
+  @ApiPropertyOptional({ enum: ["pending_dispatch", "dispatched_pending_accept", "accepted_in_progress", "pending_review", "completed", "archived", "rejected", "reassigned", "timed_out", "cancelled", "reworking"] })
   @IsOptional()
   @IsIn(STATUSES)
   status?: TaskStatus;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsUUID()
   projectId?: string;
@@ -32,20 +35,24 @@ export class ListTasksQueryDto {
    * 强制忽略本参数并仍按 self 过滤，不报错——见 `task.service.ts`
    * `listTasks()`。DH+/`+PL` 场景下本参数正常生效。
    */
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsUUID()
   assigneeId?: string;
 
+  @ApiPropertyOptional({ enum: ["urgent", "high", "medium", "low"] })
   @IsOptional()
   @IsIn(PRIORITIES)
   priority?: TaskPriority;
 
+  @ApiPropertyOptional({ type: Number })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
   page?: number;
 
+  @ApiPropertyOptional({ type: Number })
   @IsOptional()
   @Type(() => Number)
   @IsInt()

@@ -4,10 +4,12 @@
 // 种子数据预置或未来任务按需补充。
 import { IsIn } from "class-validator";
 import type { EquipmentCategoryTier } from "../entities/equipment-category.entity";
+import { ApiProperty } from "@nestjs/swagger";
 
 const TIERS: EquipmentCategoryTier[] = ["high_value", "low_value"];
 
 export class UpdateEquipmentCategoryDto {
+  @ApiProperty({ enum: ["high_value", "low_value"] })
   @IsIn(TIERS)
   tier!: EquipmentCategoryTier;
 }

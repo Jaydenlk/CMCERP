@@ -58,7 +58,16 @@
     "/api/v1/auth/feishu/authorize-url": {
       "get": {
         "operationId": "AuthController_getAuthorizeUrl",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "redirect",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -72,7 +81,24 @@
     "/api/v1/auth/feishu/callback": {
       "get": {
         "operationId": "AuthController_feishuCallback",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "code",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -210,7 +236,70 @@
     "/api/v1/audit-logs": {
       "get": {
         "operationId": "PrivacyController_getAuditLogs",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "actorMemberId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "targetMemberId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "actionType",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "view_other_member_data",
+                "export_data",
+                "config_change",
+                "privilege_escalation_query"
+              ]
+            }
+          },
+          {
+            "name": "from",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -285,7 +374,58 @@
     "/api/v1/org/members": {
       "get": {
         "operationId": "OrgController_listMembers",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "department",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "photo",
+                "video"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "on_leave",
+                "dormant",
+                "departed"
+              ]
+            }
+          },
+          {
+            "name": "skillTag",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -472,7 +612,37 @@
       },
       "get": {
         "operationId": "OrgController_listRoleAssignments",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "memberId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "roleType",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "project_leader",
+                "equipment_manager",
+                "system_admin"
+              ]
+            }
+          },
+          {
+            "name": "activeOnly",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -599,7 +769,49 @@
     "/api/v1/org/timetable/slots": {
       "get": {
         "operationId": "TimetableController_listSlots",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "memberId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "weekday",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri",
+                "sat",
+                "sun"
+              ]
+            }
+          },
+          {
+            "name": "startHour",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "endHour",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -672,7 +884,75 @@
       },
       "get": {
         "operationId": "TaskController_listTasks",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending_dispatch",
+                "dispatched_pending_accept",
+                "accepted_in_progress",
+                "pending_review",
+                "completed",
+                "archived",
+                "rejected",
+                "reassigned",
+                "timed_out",
+                "cancelled",
+                "reworking"
+              ]
+            }
+          },
+          {
+            "name": "projectId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "assigneeId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "priority",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "urgent",
+                "high",
+                "medium",
+                "low"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -1060,7 +1340,31 @@
     "/api/v1/approvals": {
       "get": {
         "operationId": "ApprovalController_listBySubject",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "subjectType",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "task_self_creation",
+                "task_delivery_review",
+                "creative_video_dual_review",
+                "equipment_borrow",
+                "recruitment_onboarding"
+              ]
+            }
+          },
+          {
+            "name": "subjectId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -1121,7 +1425,79 @@
     "/api/v1/notification/records": {
       "get": {
         "operationId": "NotificationController_listRecords",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "channel",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "feishu",
+                "dingtalk",
+                "wecom",
+                "in_app",
+                "sms",
+                "email"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "sent",
+                "delivered",
+                "failed",
+                "escalated_to_email"
+              ]
+            }
+          },
+          {
+            "name": "from",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recipientMemberId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -1297,7 +1673,50 @@
       },
       "get": {
         "operationId": "ProjectController_listProjects",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "department",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "photo",
+                "video",
+                "joint"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "closed",
+                "archived"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -1531,7 +1950,47 @@
     "/api/v1/equipment": {
       "get": {
         "operationId": "EquipmentController_listEquipment",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "categoryId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "available",
+                "borrowed",
+                "maintenance",
+                "retired",
+                "reserved"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -1622,7 +2081,40 @@
       },
       "get": {
         "operationId": "EquipmentController_listBorrowRecords",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "borrowerId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending_approval",
+                "approved",
+                "picked_up",
+                "returned",
+                "overdue",
+                "rejected"
+              ]
+            }
+          },
+          {
+            "name": "equipmentId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -1762,7 +2254,32 @@
     "/api/v1/contribution/ledger": {
       "get": {
         "operationId": "ContributionController_getLedger",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "memberId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fromDate",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "toDate",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -1776,7 +2293,36 @@
     "/api/v1/contribution/leaderboard": {
       "get": {
         "operationId": "ContributionController_getLeaderboard",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "department",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "photo",
+                "video"
+              ]
+            }
+          },
+          {
+            "name": "fromDate",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "toDate",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -1920,7 +2466,70 @@
     "/api/v1/knowledge/items": {
       "get": {
         "operationId": "KnowledgeController_listItems",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "itemType",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sop",
+                "tutorial",
+                "portfolio",
+                "daily_digest"
+              ]
+            }
+          },
+          {
+            "name": "tags",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "keyword",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "publishStatus",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "draft",
+                "pending_review",
+                "published"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -1956,7 +2565,16 @@
     "/api/v1/knowledge/daily-digests": {
       "get": {
         "operationId": "KnowledgeController_listDailyDigests",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "date",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -2080,7 +2698,21 @@
     "/api/v1/dashboard/overview": {
       "get": {
         "operationId": "DashboardController_getOverview",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "range",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "week",
+                "month",
+                "semester"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -2131,7 +2763,33 @@
     "/api/v1/dashboard/export": {
       "get": {
         "operationId": "DashboardController_requestExport",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "format",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "csv",
+                "xlsx"
+              ]
+            }
+          },
+          {
+            "name": "range",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "week",
+                "month",
+                "semester"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -2167,7 +2825,32 @@
       },
       "get": {
         "operationId": "ScheduleController_listDutyRoster",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "rangeStart",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rangeEnd",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "memberId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -2181,7 +2864,24 @@
     "/api/v1/schedule/my-calendar": {
       "get": {
         "operationId": "ScheduleController_getMyCalendar",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "rangeStart",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rangeEnd",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -2195,7 +2895,32 @@
     "/api/v1/schedule/conflicts": {
       "get": {
         "operationId": "ScheduleController_getConflicts",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "memberId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "startAt",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "endAt",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -2209,7 +2934,39 @@
     "/api/v1/recruitment/applications": {
       "get": {
         "operationId": "RecruitmentController_listApplications",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "submitted",
+                "pending_review",
+                "approved",
+                "rejected",
+                "onboarded"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -2311,7 +3068,38 @@
       },
       "get": {
         "operationId": "RecruitmentController_listInviteCodes",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "exhausted",
+                "expired",
+                "revoked"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -2393,7 +3181,37 @@
       },
       "get": {
         "operationId": "AnnouncementController_listAnnouncements",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "DRAFT",
+                "PUBLISHED",
+                "ARCHIVED"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": ""
@@ -2534,203 +3352,1181 @@
     "schemas": {
       "ValidateInviteCodeDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "codeValue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "codeValue"
+        ]
       },
       "RegisterInviteCodeDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "codeValue": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "studentId": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "department": {
+            "type": "string",
+            "enum": [
+              "photo",
+              "video"
+            ]
+          }
+        },
+        "required": [
+          "codeValue",
+          "name",
+          "studentId",
+          "phone",
+          "password",
+          "department"
+        ]
       },
       "LoginDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "identifier": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "identifier",
+          "password"
+        ]
       },
       "DevLoginDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "identifier": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "instructor",
+              "chair",
+              "department_head",
+              "staff"
+            ]
+          },
+          "department": {
+            "type": "string",
+            "enum": [
+              "photo",
+              "video"
+            ]
+          }
+        },
+        "required": [
+          "identifier"
+        ]
       },
       "UpdateRetentionConfigDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "retentionDays": {
+            "type": "number"
+          },
+          "cleanupAction": {
+            "type": "string",
+            "enum": [
+              "anonymize",
+              "archive_only"
+            ]
+          }
+        },
+        "required": [
+          "retentionDays",
+          "cleanupAction"
+        ]
       },
       "UpdateMemberDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "studentId": {
+            "type": "string"
+          },
+          "grade": {
+            "type": "string"
+          },
+          "major": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "department": {
+            "type": "string",
+            "enum": [
+              "photo",
+              "video"
+            ]
+          },
+          "baseRole": {
+            "type": "string",
+            "enum": [
+              "instructor",
+              "chair",
+              "department_head",
+              "staff"
+            ]
+          }
+        }
       },
       "UpdateMemberStatusDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "on_leave",
+              "dormant",
+              "departed"
+            ]
+          },
+          "departedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ]
       },
       "CreateMemberSkillDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "skillCategory": {
+            "type": "string",
+            "enum": [
+              "photography",
+              "videography",
+              "postproduction"
+            ]
+          },
+          "skillTag": {
+            "type": "string"
+          },
+          "proficiency": {
+            "type": "string",
+            "enum": [
+              "novice",
+              "skilled",
+              "expert"
+            ]
+          },
+          "equipmentProficiencyTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "skillCategory",
+          "skillTag",
+          "proficiency"
+        ]
       },
       "CreateRoleAssignmentDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "memberId": {
+            "type": "string"
+          },
+          "roleType": {
+            "type": "string",
+            "enum": [
+              "project_leader",
+              "equipment_manager",
+              "system_admin"
+            ]
+          },
+          "scopeProjectId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "memberId",
+          "roleType"
+        ]
       },
       "EndRoleAssignmentDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "endedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "endedAt"
+        ]
       },
       "CreateTimetableSubmissionDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "memberId": {
+            "type": "string"
+          },
+          "submitChannel": {
+            "type": "string",
+            "enum": [
+              "bot_ocr",
+              "dept_head_fill",
+              "project_leader_fill",
+              "admin_fill"
+            ]
+          },
+          "rawImageAttachment": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "memberId",
+          "submitChannel"
+        ]
       },
       "FlagTimetableIncorrectDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "correctionNote": {
+            "type": "string"
+          }
+        }
       },
       "CreateTaskDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "taskTypeId": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "shootStartAt": {
+            "type": "string"
+          },
+          "shootLocation": {
+            "type": "string"
+          },
+          "deliverableType": {
+            "type": "string"
+          },
+          "deliverableCount": {
+            "type": "number"
+          },
+          "deliverableFormat": {
+            "type": "string"
+          },
+          "deliverableDeadline": {
+            "type": "string"
+          },
+          "deliverableUsage": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "urgent",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "requiredHeadcount": {
+            "type": "number"
+          },
+          "requiredSkillTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requiredEquipmentIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requesterContact": {
+            "type": "string"
+          },
+          "originalVideoUrl": {
+            "type": "string"
+          },
+          "cloudDriveLink": {
+            "type": "string"
+          },
+          "sourceChannel": {
+            "type": "string",
+            "enum": [
+              "wechat_forward",
+              "staff_self_created",
+              "bot_dialogue",
+              "web_manual",
+              "feishu_form"
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "taskTypeId",
+          "shootStartAt",
+          "shootLocation",
+          "deliverableType",
+          "deliverableDeadline",
+          "priority",
+          "sourceChannel"
+        ]
       },
       "UpdateTaskDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "shootStartAt": {
+            "type": "string"
+          },
+          "shootLocation": {
+            "type": "string"
+          },
+          "deliverableType": {
+            "type": "string"
+          },
+          "deliverableCount": {
+            "type": "number"
+          },
+          "deliverableFormat": {
+            "type": "string"
+          },
+          "deliverableDeadline": {
+            "type": "string"
+          },
+          "deliverableUsage": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "urgent",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "requiredHeadcount": {
+            "type": "number"
+          },
+          "requiredSkillTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requiredEquipmentIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "requesterContact": {
+            "type": "string"
+          },
+          "originalVideoUrl": {
+            "type": "string"
+          },
+          "cloudDriveLink": {
+            "type": "string"
+          }
+        }
       },
       "DispatchTaskDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": [
+              "direct_assign",
+              "square_claim",
+              "assign_confirm"
+            ]
+          },
+          "inviteeMemberId": {
+            "type": "string"
+          },
+          "requiredHeadcount": {
+            "type": "number"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "photography",
+              "videography",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "method"
+        ]
       },
       "RespondAssignmentDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "decline"
+            ]
+          },
+          "declineReason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
+        ]
       },
       "ReassignTaskDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "newAssigneeMemberId": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "newAssigneeMemberId",
+          "reason"
+        ]
       },
       "UpdateProgressDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "progressStage": {
+            "type": "string",
+            "enum": [
+              "pre_communication",
+              "shooting",
+              "rough_cut",
+              "fine_cut",
+              "delivery"
+            ]
+          }
+        },
+        "required": [
+          "progressStage"
+        ]
       },
       "SubmitForReviewDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "deliverableUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deliverableUrl"
+        ]
       },
       "ReviewTaskDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected",
+              "rework_required"
+            ]
+          },
+          "comment": {
+            "type": "string"
+          },
+          "extendDeadline": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decision"
+        ]
       },
       "CancelTaskDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ]
       },
       "CreateChecklistItemDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "sourceKnowledgeItemId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ]
       },
       "UpdateChecklistItemDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "isDone": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "isDone"
+        ]
       },
       "UpdateNotificationRuleDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "recipientRoleScope": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "channelsInOrder": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "quietHoursRespected": {
+            "type": "boolean"
+          },
+          "aggregationMode": {
+            "type": "string",
+            "enum": [
+              "realtime",
+              "daily_digest"
+            ]
+          }
+        },
+        "required": [
+          "recipientRoleScope",
+          "channelsInOrder",
+          "quietHoursRespected",
+          "aggregationMode"
+        ]
+      },
+      "ResendWebhookEventDataDto": {
+        "type": "object",
+        "properties": {
+          "email_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email_id"
+        ]
       },
       "ResendWebhookEventDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "email.sent",
+              "email.delivered",
+              "email.bounced",
+              "email.complained"
+            ]
+          },
+          "data": {
+            "$ref": "#/components/schemas/ResendWebhookEventDataDto"
+          }
+        },
+        "required": [
+          "type",
+          "data"
+        ]
       },
       "CreateHandoffDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "toMemberId": {
+            "type": "string"
+          },
+          "progressSummary": {
+            "type": "string"
+          },
+          "materialLocationUrl": {
+            "type": "string"
+          },
+          "completedSummary": {
+            "type": "string"
+          },
+          "remainingSummary": {
+            "type": "string"
+          },
+          "notesAndPitfalls": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "toMemberId",
+          "materialLocationUrl"
+        ]
       },
       "CreateProjectDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "goal": {
+            "type": "string"
+          },
+          "department": {
+            "type": "string",
+            "enum": [
+              "photo",
+              "video",
+              "joint"
+            ]
+          },
+          "startAt": {
+            "type": "string"
+          },
+          "endAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "department",
+          "startAt",
+          "endAt"
+        ]
       },
       "UpdateProjectDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "goal": {
+            "type": "string"
+          },
+          "department": {
+            "type": "string",
+            "enum": [
+              "photo",
+              "video",
+              "joint"
+            ]
+          },
+          "startAt": {
+            "type": "string"
+          },
+          "endAt": {
+            "type": "string"
+          }
+        }
       },
       "AddProjectMemberDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "memberId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "memberId"
+        ]
       },
       "CloseProjectDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "wrapupReportKnowledgeItemId": {
+            "type": "string"
+          }
+        }
       },
       "CreateEquipmentCategoryDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "high_value",
+              "low_value"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "tier"
+        ]
       },
       "UpdateEquipmentCategoryDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "tier": {
+            "type": "string",
+            "enum": [
+              "high_value",
+              "low_value"
+            ]
+          }
+        },
+        "required": [
+          "tier"
+        ]
       },
       "CreateEquipmentDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "categoryId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "responsibleMemberId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "categoryId",
+          "name"
+        ]
       },
       "UpdateEquipmentDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "responsibleMemberId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "available",
+              "borrowed",
+              "maintenance",
+              "retired",
+              "reserved"
+            ]
+          }
+        }
       },
       "CreateBorrowRecordDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "equipmentId": {
+            "type": "string"
+          },
+          "requestedStartAt": {
+            "type": "string"
+          },
+          "requestedEndAt": {
+            "type": "string"
+          },
+          "relatedTaskId": {
+            "type": "string"
+          },
+          "conditionPhotoAttachment": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "signatureAttachment": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "equipmentId",
+          "requestedStartAt",
+          "requestedEndAt"
+        ]
       },
       "RejectBorrowRecordDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ]
       },
       "PickupBorrowRecordDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "conditionPhotoAttachment": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "signatureAttachment": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "UpdateWeightConfigDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "weightValue": {
+            "type": "number"
+          },
+          "effectiveFrom": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "weightValue",
+          "effectiveFrom"
+        ]
       },
       "CreateBadgeDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "iconAttachment": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "criteria": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ]
       },
       "AwardBadgeDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "badgeId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "badgeId"
+        ]
       },
       "CreateKnowledgeItemDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "itemType": {
+            "type": "string",
+            "enum": [
+              "sop",
+              "tutorial",
+              "portfolio",
+              "daily_digest"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "isImportant": {
+            "type": "boolean"
+          },
+          "contentSummary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemType",
+          "title",
+          "isImportant"
+        ]
       },
       "UpdateKnowledgeItemDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "contentSummary": {
+            "type": "string"
+          }
+        }
       },
       "ReviewKnowledgeItemDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected"
+            ]
+          }
+        },
+        "required": [
+          "decision"
+        ]
       },
       "CreateDutyRosterDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "periodStart": {
+            "type": "string"
+          },
+          "periodEnd": {
+            "type": "string"
+          },
+          "candidateMemberIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "periodStart",
+          "periodEnd"
+        ]
       },
       "ReviewApplicationDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected"
+            ]
+          },
+          "comment": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
+        ]
       },
       "MergeApplicationDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "targetMemberId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "targetMemberId"
+        ]
       },
       "CreateInviteCodeDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "codeType": {
+            "type": "string",
+            "enum": [
+              "single_use",
+              "batch"
+            ]
+          },
+          "maxUses": {
+            "type": "number"
+          },
+          "expiresAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "codeType"
+        ]
       },
       "CreateAnnouncementDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "bodyMarkdown": {
+            "type": "string"
+          },
+          "audienceKind": {
+            "type": "string",
+            "enum": [
+              "PUBLIC",
+              "ALL_MEMBERS",
+              "DEPARTMENTS",
+              "ROLES"
+            ]
+          },
+          "audienceValues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "eventStartAt": {
+            "type": "string"
+          },
+          "eventEndAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "bodyMarkdown",
+          "audienceKind"
+        ]
       },
       "UpdateAnnouncementDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "expectedVersion": {
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          },
+          "bodyMarkdown": {
+            "type": "string"
+          },
+          "audienceKind": {
+            "type": "string",
+            "enum": [
+              "PUBLIC",
+              "ALL_MEMBERS",
+              "DEPARTMENTS",
+              "ROLES"
+            ]
+          },
+          "audienceValues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "eventStartAt": {
+            "type": "string"
+          },
+          "eventEndAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedVersion",
+          "title",
+          "bodyMarkdown",
+          "audienceKind"
+        ]
       },
       "CreatePublicationDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "deliveryMode": {
+            "type": "string",
+            "enum": [
+              "BROADCAST",
+              "SILENT"
+            ]
+          }
+        },
+        "required": [
+          "deliveryMode"
+        ]
       }
     }
   }

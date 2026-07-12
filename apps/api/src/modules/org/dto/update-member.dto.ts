@@ -13,6 +13,7 @@
 // "DH+（全部字段）"矛盾。
 import { IsEmail, IsIn, IsOptional, IsString } from "class-validator";
 import type { MemberBaseRole, MemberDepartment } from "../entities/member.entity";
+import { ApiPropertyOptional } from "@nestjs/swagger";
 
 const DEPARTMENTS: MemberDepartment[] = ["photo", "video"];
 const BASE_ROLES: MemberBaseRole[] = [
@@ -23,34 +24,42 @@ const BASE_ROLES: MemberBaseRole[] = [
 ];
 
 export class UpdateMemberDto {
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   name?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   studentId?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   grade?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   major?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   phone?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsEmail()
   email?: string;
 
+  @ApiPropertyOptional({ enum: ["photo", "video"] })
   @IsOptional()
   @IsIn(DEPARTMENTS)
   department?: MemberDepartment;
 
+  @ApiPropertyOptional({ enum: ["instructor", "chair", "department_head", "staff"] })
   @IsOptional()
   @IsIn(BASE_ROLES)
   baseRole?: MemberBaseRole;

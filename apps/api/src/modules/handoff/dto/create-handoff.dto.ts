@@ -10,26 +10,33 @@
 // 对三者做非空校验，缺失时返回 `VALIDATION_FAILED`（说人话文案），不做任何
 // 未经真实上下文支撑的"自动生成"猜测填充（开发原则第5条"文档置信度原则"）。
 import { IsOptional, IsString, IsUUID, IsUrl } from "class-validator";
+import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 
 export class CreateHandoffDto {
+  @ApiProperty({ type: String })
   @IsUUID()
   toMemberId!: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   progressSummary?: string;
 
+  @ApiProperty({ type: String })
   @IsUrl({ require_tld: false })
   materialLocationUrl!: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   completedSummary?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   remainingSummary?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   notesAndPitfalls?: string;

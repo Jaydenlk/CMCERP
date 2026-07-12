@@ -13,32 +13,40 @@ import { NOTIFICATION_CHANNEL_NAMES } from "../entities/notification-rule.entity
 import type { NotificationChannelName } from "../entities/notification-rule.entity";
 import { NOTIFICATION_RECORD_STATUSES } from "../entities/notification-record.entity";
 import type { NotificationRecordStatus } from "../entities/notification-record.entity";
+import { ApiPropertyOptional } from "@nestjs/swagger";
 
 export class ListNotificationRecordsQueryDto {
+  @ApiPropertyOptional({ enum: NOTIFICATION_CHANNEL_NAMES })
   @IsOptional()
   @IsIn(NOTIFICATION_CHANNEL_NAMES)
   channel?: NotificationChannelName;
 
+  @ApiPropertyOptional({ enum: NOTIFICATION_RECORD_STATUSES })
   @IsOptional()
   @IsIn(NOTIFICATION_RECORD_STATUSES)
   status?: NotificationRecordStatus;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsISO8601()
   from?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsISO8601()
   to?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsUUID()
   recipientMemberId?: string;
 
+  @ApiPropertyOptional({ type: Number })
   @IsOptional()
   @Type(() => Number)
   page?: number;
 
+  @ApiPropertyOptional({ type: Number })
   @IsOptional()
   @Type(() => Number)
   pageSize?: number;

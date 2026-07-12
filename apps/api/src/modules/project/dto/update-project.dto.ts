@@ -6,26 +6,32 @@
 // true })` 会静默剔除请求体中任何本 DTO 未声明的字段（含误传的 `status`）。
 import { IsDateString, IsIn, IsOptional, IsString } from "class-validator";
 import type { ProjectDepartment } from "../entities/project.entity";
+import { ApiPropertyOptional } from "@nestjs/swagger";
 
 const DEPARTMENTS: ProjectDepartment[] = ["photo", "video", "joint"];
 
 export class UpdateProjectDto {
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   name?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsString()
   goal?: string;
 
+  @ApiPropertyOptional({ enum: ["photo", "video", "joint"] })
   @IsOptional()
   @IsIn(DEPARTMENTS)
   department?: ProjectDepartment;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsDateString()
   startAt?: string;
 
+  @ApiPropertyOptional({ type: String })
   @IsOptional()
   @IsDateString()
   endAt?: string;
