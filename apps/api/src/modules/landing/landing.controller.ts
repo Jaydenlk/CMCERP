@@ -30,7 +30,6 @@ import { UpdateLandingContentDto } from "./dto/update-landing-content.dto";
 import {
   ApiBadRequestResponse,
   ApiForbiddenResponse,
-  ApiNotFoundResponse,
   ApiOkResponse,
   ApiUnauthorizedResponse,
 } from "@nestjs/swagger";
@@ -78,7 +77,6 @@ export class LandingController {
   @VisibilityScope("IC")
   @ApiOkResponse({ type: LandingUpdateResponseDto })
   @ApiBadRequestResponse({ type: AppErrorResponseDto })
-  @ApiNotFoundResponse({ type: AppErrorResponseDto })
   updateContent(@Req() req: AuthenticatedRequest, @Body() dto: UpdateLandingContentDto) {
     return this.landingService.updateContent(req.user.memberId, dto);
   }

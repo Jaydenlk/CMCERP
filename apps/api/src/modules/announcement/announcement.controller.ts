@@ -91,6 +91,7 @@ export class AnnouncementController {
   @Get()
   @VisibilityScope("IC")
   @ApiOkResponse({ type: AnnouncementListResponseDto })
+  @ApiBadRequestResponse({ type: AppErrorResponseDto })
   listAnnouncements(@Req() req: AuthenticatedRequest, @Query() query: ListAnnouncementsQueryDto) {
     return this.announcementService.listAnnouncements(req.user.memberId, query);
   }

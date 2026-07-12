@@ -4247,6 +4247,14 @@ export interface operations {
                     "application/json": components["schemas"]["AnnouncementListResponseDto"];
                 };
             };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppErrorResponseDto"];
+                };
+            };
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -4613,14 +4621,6 @@ export interface operations {
                 };
             };
             403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AppErrorResponseDto"];
-                };
-            };
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };

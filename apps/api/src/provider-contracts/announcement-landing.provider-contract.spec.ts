@@ -38,6 +38,7 @@ import { VisibilityGuard } from "../modules/privacy/guards/visibility.guard";
 
 const TEST_JWT_SECRET = "k2-provider-contract-test-secret-not-for-production";
 const API_PREFIX = "api/v1";
+const MISSING_HERO_ASSET_ID = "00000000-0000-4000-8000-000000000099";
 
 type HttpMethod = "get" | "post" | "patch";
 type ValidatorSchema = ConstructorParameters<
@@ -49,6 +50,10 @@ interface ContractHarness<TDb> {
   db: TDb;
   jwtService: JwtService;
   document: OpenAPIObject;
+}
+
+interface CreatedAnnouncementResponse {
+  announcement: { id: string };
 }
 
 function createOpenApiDocument(app: INestApplication): OpenAPIObject {
@@ -119,6 +124,17 @@ function makeMember(overrides: Partial<Member> = {}): Member {
 
 async function buildAnnouncementHarness(): Promise<ContractHarness<FakeAnnouncementDb>> {
   const db = new FakeAnnouncementDb();
+  // Postgres 的 @CreateDateColumn 会在 INSERT publication 时回填 publishedAt；
+  // FakeAnnouncementDb 不模拟列默认值，provider harness 在 push 边界补齐该数据库行为。
+  db.announcementPublications = new Proxy(db.announcementPublications, {
+    get(target, property, receiver) {
+      if (property !== "push") return Reflect.get(target, property, receiver) as unknown;
+      return (...publications: AnnouncementPublication[]): number => {
+        for (const publication of publications) publication.publishedAt ??= new Date();
+        return target.push(...publications);
+      };
+    },
+  });
   const redis = new RedisMock();
   const moduleRef = await Test.createTestingModule({
     imports: [
@@ -188,7 +204,14 @@ async function buildLandingHarness(): Promise<ContractHarness<FakeLandingDb>> {
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeLandingRepo(db.roleAssignments) },
       { provide: getRepositoryToken(LandingContent), useValue: makeFakeLandingRepo(db.landingContents) },
       { provide: getRepositoryToken(LandingRevision), useValue: makeFakeLandingRepo(db.landingRevisions) },
-      { provide: FilesService, useValue: { assertFileExists: async (): Promise<void> => undefined } },
+      {
+        provide: FilesService,
+        useValue: {
+          assertFileExists: async (fileId: string): Promise<void> => {
+            if (fileId === MISSING_HERO_ASSET_ID) throw new Error("missing test asset");
+          },
+        },
+      },
     ],
   }).compile();
 
@@ -256,6 +279,15 @@ describe("K-2 announcement/landing provider contracts", () => {
     await Promise.all([announcement.app.close(), landing.app.close()]);
   });
 
+  async function createAnnouncement(token: string, title: string): Promise<CreatedAnnouncementResponse> {
+    const response = await request(announcement.app.getHttpServer() as never)
+      .post(`/${API_PREFIX}/announcements`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ ...VALID_ANNOUNCEMENT, title })
+      .expect(201);
+    return response.body as CreatedAnnouncementResponse;
+  }
+
   it("validates an announcement create success response against Nest-generated OpenAPI", async () => {
     const token = await issueToken(announcement.jwtService, announcementChair.id);
     const response = await request(announcement.app.getHttpServer() as never)
@@ -286,6 +318,111 @@ describe("K-2 announcement/landing provider contracts", () => {
       "/api/v1/announcements",
       "get",
       200,
+      response.body,
+    );
+  });
+
+  it("validates an illegal announcement list query as a declared 400 envelope", async () => {
+    const token = await issueToken(announcement.jwtService, announcementChair.id);
+    const response = await request(announcement.app.getHttpServer() as never)
+      .get(`/${API_PREFIX}/announcements?page=0&pageSize=10`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(400);
+
+    expect(response.body.error.code).toBe("VALIDATION_FAILED");
+    assertResponseMatchesOpenApi(
+      announcement.document,
+      "/api/v1/announcements",
+      "get",
+      400,
+      response.body,
+    );
+  });
+
+  it("validates announcement detail against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(announcement.jwtService, announcementChair.id);
+    const created = await createAnnouncement(token, "K-2 detail contract");
+    const id = created.announcement.id as string;
+    const response = await request(announcement.app.getHttpServer() as never)
+      .get(`/${API_PREFIX}/announcements/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(response.body).toMatchObject({
+      announcement: { id },
+      currentRevision: { announcementId: id, revisionNumber: 1 },
+    });
+    assertResponseMatchesOpenApi(
+      announcement.document,
+      "/api/v1/announcements/{id}",
+      "get",
+      200,
+      response.body,
+    );
+  });
+
+  it("validates announcement update and its new revision against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(announcement.jwtService, announcementChair.id);
+    const created = await createAnnouncement(token, "K-2 update contract before");
+    const id = created.announcement.id as string;
+    const response = await request(announcement.app.getHttpServer() as never)
+      .patch(`/${API_PREFIX}/announcements/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ ...VALID_ANNOUNCEMENT, expectedVersion: 1, title: "K-2 update contract after" })
+      .expect(200);
+
+    expect(response.body).toMatchObject({
+      announcement: { id, currentRevisionNumber: 2, version: 2 },
+      revision: { announcementId: id, revisionNumber: 2, title: "K-2 update contract after" },
+    });
+    assertResponseMatchesOpenApi(
+      announcement.document,
+      "/api/v1/announcements/{id}",
+      "patch",
+      200,
+      response.body,
+    );
+  });
+
+  it("validates announcement publication and frozen publication shape against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(announcement.jwtService, announcementChair.id);
+    const created = await createAnnouncement(token, "K-2 publication contract");
+    const id = created.announcement.id as string;
+    const response = await request(announcement.app.getHttpServer() as never)
+      .post(`/${API_PREFIX}/announcements/${id}/publications`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ deliveryMode: "BROADCAST" })
+      .expect(201);
+
+    expect(response.body).toMatchObject({
+      announcement: { id, status: "PUBLISHED", publishedRevisionNumber: 1 },
+      publication: { announcementId: id, sequence: 1, deliveryMode: "BROADCAST" },
+    });
+    expect(response.body.publication.recipientCount).toBeGreaterThan(0);
+    assertResponseMatchesOpenApi(
+      announcement.document,
+      "/api/v1/announcements/{id}/publications",
+      "post",
+      201,
+      response.body,
+    );
+  });
+
+  it("validates announcement archive against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(announcement.jwtService, announcementChair.id);
+    const created = await createAnnouncement(token, "K-2 archive contract");
+    const id = created.announcement.id as string;
+    const response = await request(announcement.app.getHttpServer() as never)
+      .post(`/${API_PREFIX}/announcements/${id}/archive`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(201);
+
+    expect(response.body).toMatchObject({ announcement: { id, status: "ARCHIVED" } });
+    assertResponseMatchesOpenApi(
+      announcement.document,
+      "/api/v1/announcements/{id}/archive",
+      "post",
+      201,
       response.body,
     );
   });
@@ -345,6 +482,47 @@ describe("K-2 announcement/landing provider contracts", () => {
       .expect(200);
 
     assertResponseMatchesOpenApi(landing.document, "/api/v1/landing", "get", 200, response.body);
+  });
+
+  it("validates landing publish and its non-null published revision against Nest-generated OpenAPI", async () => {
+    const token = await issueToken(landing.jwtService, landingChair.id);
+    const draft = await request(landing.app.getHttpServer() as never)
+      .patch(`/${API_PREFIX}/landing`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ ...VALID_LANDING, hero: { ...VALID_LANDING.hero, title: "K-2 publish contract" } })
+      .expect(200);
+    const response = await request(landing.app.getHttpServer() as never)
+      .post(`/${API_PREFIX}/landing/publish`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(response.body).toMatchObject({
+      content: { publishedRevisionId: draft.body.revision.id },
+      publishedRevision: { id: draft.body.revision.id, heroTitle: "K-2 publish contract" },
+    });
+    assertResponseMatchesOpenApi(
+      landing.document,
+      "/api/v1/landing/publish",
+      "post",
+      200,
+      response.body,
+    );
+  });
+
+  it("declares the proven landing PATCH missing-asset behavior as 400, not impossible 404", async () => {
+    const token = await issueToken(landing.jwtService, landingChair.id);
+    const response = await request(landing.app.getHttpServer() as never)
+      .patch(`/${API_PREFIX}/landing`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        ...VALID_LANDING,
+        hero: { ...VALID_LANDING.hero, heroAssetId: MISSING_HERO_ASSET_ID },
+      })
+      .expect(400);
+
+    expect(response.body.error.code).toBe("HERO_ASSET_NOT_FOUND");
+    assertResponseMatchesOpenApi(landing.document, "/api/v1/landing", "patch", 400, response.body);
+    expect(landing.document.paths["/api/v1/landing"]?.patch?.responses["404"]).toBeUndefined();
   });
 
   it("validates an unauthenticated envelope against Nest-generated OpenAPI", async () => {
