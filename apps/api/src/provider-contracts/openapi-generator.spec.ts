@@ -4,6 +4,39 @@ import os from "node:os";
 import path from "node:path";
 
 describe("OpenAPI generator lifecycle", () => {
+  it.each([
+    ["an unknown mode", ["chekc", "--output", "<output>"]],
+    ["a missing mode", ["--output", "<output>"]],
+    ["a repeated output option", ["write", "--output", "<output>", "--output", "<output>"]],
+  ])("fails closed for %s without writing output", (_scenario, argv) => {
+    const apiRoot = path.resolve(__dirname, "..", "..");
+    const trackedOutput = path.join(apiRoot, "openapi.json");
+    const trackedBefore = readFileSync(trackedOutput, "utf8");
+    const tempDirectory = mkdtempSync(path.join(os.tmpdir(), "mediahub-openapi-invalid-cli-"));
+    const isolatedOutput = path.join(tempDirectory, "openapi.json");
+    const args = argv.map((arg) => (arg === "<output>" ? isolatedOutput : arg));
+
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(apiRoot, "scripts", "generate-openapi.js"), ...args],
+        { cwd: apiRoot, encoding: "utf8", timeout: 30_000 },
+      );
+
+      expect({
+        status: result.status,
+        isolatedOutputExists: existsSync(isolatedOutput),
+        trackedOutputUnchanged: readFileSync(trackedOutput, "utf8") === trackedBefore,
+      }).toEqual({
+        status: 2,
+        isolatedOutputExists: false,
+        trackedOutputUnchanged: true,
+      });
+    } finally {
+      rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
   it("writes to an isolated output and exits naturally after closing AppModule resources", () => {
     const apiRoot = path.resolve(__dirname, "..", "..");
     const trackedOutput = path.join(apiRoot, "openapi.json");

@@ -28,7 +28,6 @@
 // 同一套基础设施，不新增外部依赖。
 //
 // 用法：
-//   node scripts/generate-openapi.js
 //   node scripts/generate-openapi.js write --output <path>
 //   node scripts/generate-openapi.js check --output <path>
 // `--output` 供测试/工具隔离生成文件；省略时仍使用既定 apps/api/openapi.json。
@@ -45,16 +44,22 @@ import path from "node:path";
 import { AppModule } from "../src/app.module";
 
 const DEFAULT_OUTPUT_PATH = path.join(__dirname, "..", "openapi.json");
+const USAGE = "用法: generate-openapi.js <write|check> [--output <path>]";
 
-function parseOutputPath(args: string[]): string {
-  const outputFlagIndex = args.indexOf("--output");
-  if (outputFlagIndex === -1) return DEFAULT_OUTPUT_PATH;
-
-  const requestedPath = args[outputFlagIndex + 1];
-  if (!requestedPath) {
-    throw new Error("--output 必须跟随文件路径");
+function parseCliArgs(args: string[]): { mode: "write" | "check"; outputPath: string } {
+  const [mode, ...options] = args;
+  if (mode !== "write" && mode !== "check") {
+    throw new Error(`未知或缺失 mode: ${mode ?? "<missing>"}`);
   }
-  return path.resolve(process.cwd(), requestedPath);
+
+  if (options.length === 0) {
+    return { mode, outputPath: DEFAULT_OUTPUT_PATH };
+  }
+  if (options.length !== 2 || options[0] !== "--output" || !options[1] || options[1].startsWith("--")) {
+    throw new Error("仅允许一个 --output <path> 参数");
+  }
+
+  return { mode, outputPath: path.resolve(process.cwd(), options[1]) };
 }
 
 /**
@@ -102,8 +107,16 @@ function stableStringify(document: OpenAPIObject): string {
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  const mode = args[0] === "check" ? "check" : "write";
-  const outputPath = parseOutputPath(args);
+  let mode: "write" | "check";
+  let outputPath: string;
+  try {
+    ({ mode, outputPath } = parseCliArgs(args));
+  } catch (error) {
+    console.error(`[generate-openapi] 参数错误：${error instanceof Error ? error.message : String(error)}`);
+    console.error(USAGE);
+    process.exitCode = 2;
+    return;
+  }
   const document = await generate();
   const serialized = stableStringify(document);
 

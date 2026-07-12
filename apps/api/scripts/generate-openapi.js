@@ -6,7 +6,7 @@
 // 覆盖 `module: CommonJS`。
 //
 // 用法：
-//   node scripts/generate-openapi.js         — 生成并写入 apps/api/openapi.json
+//   node scripts/generate-openapi.js write    — 生成并写入 apps/api/openapi.json
 //   node scripts/generate-openapi.js check    — 重新生成后与已提交 openapi.json
 //                                                比较，diff 则 exit 1（CI/gates 用）
 //   node scripts/generate-openapi.js write --output <path>
