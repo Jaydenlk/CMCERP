@@ -66,6 +66,10 @@ import { AnnouncementRecipient } from "./modules/announcement/entities/announcem
 import { UploadedFile } from "./modules/files/entities/uploaded-file.entity";
 import { LandingContent } from "./modules/landing/entities/landing-content.entity";
 import { LandingRevision } from "./modules/landing/entities/landing-revision.entity";
+import { TaskSyncBinding } from "./modules/task-sync/entities/task-sync-binding.entity";
+import { SyncOutbox } from "./modules/task-sync/entities/sync-outbox.entity";
+import { SyncRun } from "./modules/task-sync/entities/sync-run.entity";
+import { SyncConflict } from "./modules/task-sync/entities/sync-conflict.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -140,4 +144,8 @@ export const ALL_ENTITIES = [
   // 不可变，docs/17 §2 批次2）：
   LandingContent,
   LandingRevision,
+  TaskSyncBinding,
+  SyncOutbox,
+  SyncRun,
+  SyncConflict,
 ] as const;

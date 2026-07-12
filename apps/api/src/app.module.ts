@@ -68,6 +68,7 @@ import { DelegationModule } from "./modules/bot/delegation/delegation.module";
 import { AnnouncementModule } from "./modules/announcement/announcement.module";
 import { FilesModule } from "./modules/files/files.module";
 import { LandingModule } from "./modules/landing/landing.module";
+import { TaskSyncModule } from "./modules/task-sync/task-sync.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -168,6 +169,7 @@ const persistenceImports = isPersistenceConfigured
       // 派工要求真机验收（真 boot 后 401/403/200/publish 单一 published/
       // <script> body 400），提前接线自证真实 DI 装配。
       LandingModule,
+      TaskSyncModule,
     ]
   : [];
 
