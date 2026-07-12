@@ -20,8 +20,8 @@ import { DailyDigestService } from "./daily-digest.service";
 /**
  * 从 `DAILY_DIGEST_CRON_HOUR` 解析触发小时。
  * - 未设置/空 → 默认 3（《架构》§7 默认值）。
- * - 非法（非 0-23 整数）→ 回退默认 3 并打印警告（不静默、不崩溃，对齐 llm/
- *   `LLM_PROVIDER` 非法取值回退 mock 的既有"降级需告警"先例）。
+ * - 非法（非 0-23 整数）→ 回退默认 3 并打印警告（该 cron 配置保留自身的
+ *   显式回退语义；与 fail-closed 的 `LLM_PROVIDER` 选择无关）。
  */
 export function resolveDigestCronHour(rawValue: string | undefined): {
   hour: number;

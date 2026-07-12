@@ -31,7 +31,7 @@ import { FeishuWriteProcessor } from "./queue/feishu-write.processor";
   imports: [
     // T45 daily-digest 采集源实体（`TaskStateLog`/`ConversationSession`/
     // `ConversationMessage`）追加登记；`LlmModule` 提供 `LlmService`（生成摘要
-    // 唯一入口），复用其内建 mock/replay/glm 三态 Provider（GLM_API_KEY 空→mock）。
+    // 唯一入口）。Provider 必须由受环境闸约束的 `LLM_PROVIDER` 显式选择。
     TypeOrmModule.forFeature([
       Member,
       RoleAssignment,

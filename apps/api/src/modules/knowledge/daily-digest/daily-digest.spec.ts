@@ -49,7 +49,6 @@ class FakeLlmService {
       content: this.fixedContent,
       model: "mock",
       provider: "mock",
-      degraded: false,
     };
   }
 }

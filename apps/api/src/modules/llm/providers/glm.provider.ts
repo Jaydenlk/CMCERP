@@ -4,7 +4,6 @@ import {
   resolveGlmIntegrationConfig,
   type ExternalGlmConfig,
 } from "../../../config/external-integrations";
-import { createChatResult } from "../llm.provider.interface";
 import type {
   ChatMessage,
   ChatOptions,
@@ -123,7 +122,7 @@ function extractOpenAiToolCalls(toolCalls: GlmOpenAiToolCall[] | undefined): Too
         args = JSON.parse(call.function.arguments) as Record<string, unknown>;
       } catch {
         throw new Error(
-          `GlmProvider.chat() 收到的 tool_calls[].function.arguments 不是合法 JSON："${call.function.arguments}"`,
+          "GlmProvider.chat() 收到的 tool_calls[].function.arguments 不是合法 JSON",
         );
       }
     }
@@ -256,10 +255,7 @@ export class GlmProvider implements LlmProvider {
     }
 
     if (!response.ok) {
-      const bodyText = await response.text().catch(() => "<无法读取响应体>");
-      throw new Error(
-        `GlmProvider.chat() 收到非成功状态码 ${response.status}：${bodyText}`,
-      );
+      throw new Error(`GlmProvider.chat() 收到非成功状态码 ${response.status}`);
     }
 
     const payload = (await response.json()) as GlmChatCompletionResponse;
@@ -274,7 +270,7 @@ export class GlmProvider implements LlmProvider {
       );
     }
 
-    return createChatResult({
+    return {
       content: content ?? "",
       model: payload.model ?? model,
       provider: "glm",
@@ -285,7 +281,7 @@ export class GlmProvider implements LlmProvider {
           }
         : undefined,
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
-    });
+    };
   }
 
   /**
@@ -334,10 +330,7 @@ export class GlmProvider implements LlmProvider {
     }
 
     if (!response.ok) {
-      const bodyText = await response.text().catch(() => "<无法读取响应体>");
-      throw new Error(
-        `GlmProvider.chat() 收到非成功状态码 ${response.status}：${bodyText}`,
-      );
+      throw new Error(`GlmProvider.chat() 收到非成功状态码 ${response.status}`);
     }
 
     const payload = (await response.json()) as AnthropicMessagesResponse;
@@ -355,7 +348,7 @@ export class GlmProvider implements LlmProvider {
       );
     }
 
-    return createChatResult({
+    return {
       content: content ?? "",
       model: payload.model ?? model,
       provider: "glm",
@@ -366,7 +359,7 @@ export class GlmProvider implements LlmProvider {
           }
         : undefined,
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
-    });
+    };
   }
 
   private wrapFetchError(error: unknown, timeoutMs: number): Error {

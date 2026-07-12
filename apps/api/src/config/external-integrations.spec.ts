@@ -58,6 +58,17 @@ describe("resolveExternalIntegrationsConfig", () => {
     expect(Object.isFrozen(config.sync.retrySeconds)).toBe(true);
   });
 
+  it("returns a fresh canonical GLM URL on every read", () => {
+    const config = resolveExternalIntegrationsConfig(VALID_ENV);
+    const first = config.glm.baseUrl;
+    first.pathname = "/attacker";
+
+    expect(config.glm.baseUrl.toString()).toBe(
+      "https://open.bigmodel.cn/api/paas/v4/",
+    );
+    expect(config.glm.baseUrl).not.toBe(first);
+  });
+
   it.each([
     "LLM_PROVIDER",
     "GLM_MODEL",

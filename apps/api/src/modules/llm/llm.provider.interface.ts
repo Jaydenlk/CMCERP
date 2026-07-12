@@ -68,11 +68,6 @@ export interface ChatResult {
   model: string;
   /** 产出该结果的 Provider 名称 */
   provider: LlmProviderName;
-  /**
-   * 是否命中"`GLM_API_KEY` 为空自动降级 mock"路径（见《架构》§3.3/§5 不变量）。
-   * 该字段由 `llm.service.ts` 统一附加，各 Provider 自身不感知是否处于降级路径。
-   */
-  degraded: boolean;
   usage?: ChatUsage;
   /**
    * 模型决定调用的工具集合（《接口设计》§4.0 第1/3点："GLM 只产出 tool_calls，
@@ -87,15 +82,4 @@ export interface ChatResult {
 export interface LlmProvider {
   readonly name: LlmProviderName;
   chat(messages: ChatMessage[], options?: ChatOptions): Promise<ChatResult>;
-}
-
-/**
- * 构造 `ChatResult` 的小工具：`degraded` 的真值只有 `llm.service.ts`
- * 知道（是否命中"GLM_API_KEY 为空自动降级"路径），各 Provider 自身永远
- * 不感知、也不需要感知，因此统一在此处补上恒定默认值 `false`，避免三个
- * Provider 各自重复书写 `degraded: false`。`llm.service.ts` 在返回给调用方
- * 前会用真实降级状态覆盖此字段（见 `LlmService.chat`）。
- */
-export function createChatResult(result: Omit<ChatResult, "degraded">): ChatResult {
-  return { ...result, degraded: false };
 }

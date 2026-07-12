@@ -86,9 +86,26 @@ describe("LlmService", () => {
       for (const providerName of ["mock", "replay"] as const) {
         process.env.LLM_PROVIDER = providerName;
         const service = new LlmService(mockProvider, replayProvider, glmProvider);
-        expect(service.degraded).toBe(false);
+        expect(service).toBeInstanceOf(LlmService);
       }
     });
+
+    it.each([
+      ["production", "mock"],
+      ["production", "replay"],
+      [undefined, "mock"],
+      ["staging", "replay"],
+    ])(
+      "NODE_ENV=%s 时拒绝 LLM_PROVIDER=%s",
+      (nodeEnv, providerName) => {
+        process.env.NODE_ENV = nodeEnv;
+        process.env.LLM_PROVIDER = providerName;
+
+        expect(
+          () => new LlmService(mockProvider, replayProvider, glmProvider),
+        ).toThrow("LLM_PROVIDER");
+      },
+    );
 
     it("环境快照不引用可变 process.env 对象", () => {
       process.env.TASK1_ENV_ISOLATION_GUARD = "mutated";
@@ -108,9 +125,11 @@ describe("LlmService", () => {
       const service = new LlmService(mockProvider, replayProvider, glmProvider);
       const result = await service.chat([{ role: "user", content: "固定输入A" }]);
 
-      expect(result.content).toBe("固定输出A");
-      expect(result.provider).toBe("mock");
-      expect(result.degraded).toBe(false);
+      expect(result).toEqual({
+        content: "固定输出A",
+        model: "mock",
+        provider: "mock",
+      });
     });
 
     it("未命中任何已注册规则时返回通用兜底响应，而非空值或崩溃", async () => {
@@ -131,13 +150,13 @@ describe("LlmService", () => {
         { fixtureId: "greeting-basic" },
       );
 
-      expect(result.provider).toBe("replay");
-      expect(result.content).toBe(
-        "你好，我是媒体中心 ERP 系统的智能助手，可以帮你处理任务派发、课表确认、设备借还等事务。",
-      );
-      expect(result.model).toBe("glm-5.1");
-      expect(result.usage).toEqual({ promptTokens: 12, completionTokens: 28 });
-      expect(result.degraded).toBe(false);
+      expect(result).toEqual({
+        provider: "replay",
+        content:
+          "你好，我是媒体中心 ERP 系统的智能助手，可以帮你处理任务派发、课表确认、设备借还等事务。",
+        model: "glm-5.1",
+        usage: { promptTokens: 12, completionTokens: 28 },
+      });
     });
 
     it("未指定 fixtureId 时按 messages 内容完全匹配回放", async () => {
@@ -230,7 +249,6 @@ describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
       content: "你好",
       model: "glm-5.1",
       provider: "glm",
-      degraded: false,
       usage: { promptTokens: 3, completionTokens: 5 },
     });
 
@@ -253,16 +271,21 @@ describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
     });
   });
 
-  it("收到非成功状态码时抛出包含状态码与响应体的错误", async () => {
+  it("OpenAI 非成功响应错误只含状态码，不泄露响应体", async () => {
     process.env.GLM_API_KEY = "test-key";
+    const sentinel = "OPENAI_RESPONSE_BODY_SENTINEL";
     jest
       .spyOn(globalThis, "fetch")
-      .mockResolvedValue(jsonResponse({ error: "invalid api key" }, 401));
+      .mockResolvedValue(jsonResponse({ error: sentinel }, 401));
 
     const provider = new GlmProvider();
-    await expect(
-      provider.chat([{ role: "user", content: "hi" }]),
-    ).rejects.toThrow(/401/);
+    const error = await provider
+      .chat([{ role: "user", content: "hi" }])
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("401");
+    expect((error as Error).message).not.toContain(sentinel);
   });
 
   it("响应缺失 choices[0].message.content 时抛出格式不符错误", async () => {
@@ -334,7 +357,6 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
       content: "你好",
       model: "glm-5.2",
       provider: "glm",
-      degraded: false,
       usage: { promptTokens: 4, completionTokens: 6 },
     });
 
@@ -416,16 +438,21 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
     expect(body).not.toHaveProperty("system");
   });
 
-  it("收到非成功状态码时抛出包含状态码与响应体的错误", async () => {
+  it("Anthropic 非成功响应错误只含状态码，不泄露响应体", async () => {
     process.env.GLM_API_KEY = "test-key";
     process.env.GLM_ENDPOINT_MODE = "anthropic";
+    const sentinel = "ANTHROPIC_RESPONSE_BODY_SENTINEL";
     jest.spyOn(globalThis, "fetch")
-      .mockResolvedValue(jsonResponse({ error: "invalid x-api-key" }, 401));
+      .mockResolvedValue(jsonResponse({ error: sentinel }, 401));
 
     const provider = new GlmProvider();
-    await expect(
-      provider.chat([{ role: "user", content: "hi" }]),
-    ).rejects.toThrow(/401/);
+    const error = await provider
+      .chat([{ role: "user", content: "hi" }])
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("401");
+    expect((error as Error).message).not.toContain(sentinel);
   });
 
   it("响应缺失 content[].text 时抛出格式不符错误", async () => {
@@ -607,6 +634,7 @@ describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_us
 
   it("openai 模式：tool_calls[].function.arguments 不是合法 JSON 时抛错而非静默吞掉", async () => {
     process.env.GLM_API_KEY = "test-key";
+    const sentinel = "TOOL_ARGUMENTS_SENTINEL";
     jest.spyOn(globalThis, "fetch").mockResolvedValue(
       jsonResponse({
         model: "glm-5.1",
@@ -619,7 +647,10 @@ describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_us
                 {
                   id: "call_bad",
                   type: "function",
-                  function: { name: "create_task", arguments: "{not-json" },
+                  function: {
+                    name: "create_task",
+                    arguments: `{not-json-${sentinel}`,
+                  },
                 },
               ],
             },
@@ -629,9 +660,13 @@ describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_us
     );
 
     const provider = new GlmProvider();
-    await expect(
-      provider.chat([{ role: "user", content: "hi" }], { tools: [CREATE_TASK_TOOL] }),
-    ).rejects.toThrow(/合法 JSON/);
+    const error = await provider
+      .chat([{ role: "user", content: "hi" }], { tools: [CREATE_TASK_TOOL] })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("合法 JSON");
+    expect((error as Error).message).not.toContain(sentinel);
   });
 });
 

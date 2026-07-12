@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Injectable } from "@nestjs/common";
-import { createChatResult } from "../llm.provider.interface";
 import type {
   ChatMessage,
   ChatOptions,
@@ -79,12 +78,12 @@ export class ReplayProvider implements LlmProvider {
     options?: ChatOptions,
   ): Promise<ChatResult> {
     const fixture = this.resolveFixture(messages, options);
-    return createChatResult({
+    return {
       content: fixture.response.content,
       model: fixture.response.model,
       provider: "replay",
       usage: fixture.response.usage,
-    });
+    };
   }
 
   private resolveFixture(

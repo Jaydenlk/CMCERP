@@ -258,7 +258,6 @@ describe("BOT-RISKGATE 红-2/红-7：真实 high action 端到端确认卡流程
       content: "",
       model: "glm-mock-stub",
       provider: "glm",
-      degraded: false,
       toolCalls: [
         {
           id: "call_dispatch_1",
@@ -327,7 +326,7 @@ describe("BOT-RISKGATE 红-3：BotActionRollbackService 状态语义", () => {
       providers: [
         OrchestratorService,
         BotActionRollbackService,
-        { provide: LlmService, useValue: { chat: async () => ({ content: "", model: "x", provider: "glm", degraded: false }) } },
+        { provide: LlmService, useValue: { chat: async () => ({ content: "", model: "x", provider: "glm" }) } },
         { provide: getRepositoryToken(ConversationSession), useValue: makeFakeRepo(db.sessions) },
         { provide: getRepositoryToken(ConversationMessage), useValue: makeFakeRepo(db.messages) },
         { provide: getRepositoryToken(BotActionLog), useValue: makeFakeRepo(db.actionLogs) },

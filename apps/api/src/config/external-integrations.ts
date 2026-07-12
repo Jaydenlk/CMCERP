@@ -88,12 +88,15 @@ export function resolveGlmIntegrationConfig(
       "外部集成配置 GLM_BASE_URL 在非测试环境只允许已验证的标准 API 端点",
     );
   }
+  const baseUrlHref = baseUrl.toString();
   return Object.freeze({
     provider: exact(env, "LLM_PROVIDER", ["glm"] as const),
     model: exact(env, "GLM_MODEL", ["glm-5.1"] as const),
     endpointMode,
     apiKey: required(env, "GLM_API_KEY"),
-    baseUrl,
+    get baseUrl(): URL {
+      return new URL(baseUrlHref);
+    },
   });
 }
 

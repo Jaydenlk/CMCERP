@@ -1,5 +1,4 @@
 import { Injectable } from "@nestjs/common";
-import { createChatResult } from "../llm.provider.interface";
 import type {
   ChatMessage,
   ChatOptions,
@@ -61,12 +60,12 @@ export class MockProvider implements LlmProvider {
     options?: ChatOptions,
   ): Promise<ChatResult> {
     const resolved = this.resolveResult(messages, options);
-    return createChatResult({
+    return {
       content: resolved.content,
       model: options?.model ?? FALLBACK_MODEL,
       provider: "mock",
       ...(resolved.toolCalls ? { toolCalls: resolved.toolCalls } : {}),
-    });
+    };
   }
 
   /** 按注册顺序寻找第一条命中的规则；全部不命中则返回通用兜底文本 */

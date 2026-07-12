@@ -26,13 +26,11 @@ function isLlmProviderName(value: string): value is LlmProviderName {
  * 只调用本 Service，不感知具体生效的是 mock/replay/glm 中的哪一个 Provider。
  *
  * Provider 选择在构造时一次性求值并缓存。缺失、空白或非法配置一律
- * fail-closed；`mock`/`replay` 只在显式选择时生效，`glm` 同步校验完整 typed
- * config，禁止因缺 key 或端点错误静默降级为 mock。
+ * fail-closed；`mock`/`replay` 只允许在 test/development 显式选择，其他环境
+ * 只允许 `glm`，并同步校验完整 typed config。
  */
 @Injectable()
 export class LlmService {
-  readonly degraded = false;
-
   private readonly effectiveProviderName: LlmProviderName;
 
   constructor(
@@ -48,8 +46,7 @@ export class LlmService {
     options?: ChatOptions,
   ): Promise<ChatResult> {
     const provider = this.getProvider(this.effectiveProviderName);
-    const result = await provider.chat(messages, options);
-    return { ...result, degraded: this.degraded };
+    return provider.chat(messages, options);
   }
 
   private getProvider(name: LlmProviderName): LlmProvider {
@@ -70,6 +67,13 @@ export class LlmService {
     }
     if (!isLlmProviderName(rawProvider)) {
       throw new Error("LLM_PROVIDER 不受支持；只允许 mock、replay 或 glm");
+    }
+    const allowsLocalProvider =
+      process.env.NODE_ENV === "test" || process.env.NODE_ENV === "development";
+    if (rawProvider !== "glm" && !allowsLocalProvider) {
+      throw new Error(
+        "LLM_PROVIDER 在非测试/开发环境只允许 glm",
+      );
     }
     if (rawProvider === "glm") {
       resolveGlmIntegrationConfig(process.env);

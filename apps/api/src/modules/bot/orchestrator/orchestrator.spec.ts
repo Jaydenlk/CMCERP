@@ -673,7 +673,6 @@ describe("OrchestratorService — GLM tool_calls 端到端路由（T28 返修）
       content: "",
       model: "glm-mock-stub",
       provider: "glm",
-      degraded: false,
       toolCalls: [
         { id: "call_1", name: "publish_document", arguments: { targetEntityId: "doc-9" } },
       ],
@@ -725,7 +724,6 @@ describe("OrchestratorService — GLM tool_calls 端到端路由（T28 返修）
       content: "",
       model: "glm-mock-stub",
       provider: "glm",
-      degraded: false,
       toolCalls: [
         { id: "call_2", name: "create_task", arguments: { title: "周五拍摄" } },
       ],
@@ -771,7 +769,6 @@ describe("OrchestratorService — GLM tool_calls 端到端路由（T28 返修）
       content: "",
       model: "glm-mock-stub",
       provider: "glm",
-      degraded: false,
       toolCalls: [{ id: "call_3", name: "delete_everything", arguments: {} }],
     }));
 
@@ -802,7 +799,6 @@ describe("OrchestratorService — GLM tool_calls 端到端路由（T28 返修）
       content: "今天的排班是……",
       model: "glm-mock-stub",
       provider: "glm",
-      degraded: false,
     }));
 
     const adapter = makeFakeAdapter();
