@@ -332,11 +332,14 @@ function makeRule(overrides: Partial<NotificationRule> = {}): NotificationRule {
 const ORIGINAL_SMS_PROVIDER = process.env.SMS_PROVIDER;
 const ORIGINAL_ESCALATION_HOURS = process.env.NOTIFICATION_ESCALATION_HOURS;
 const ORIGINAL_REVIEW_TIMEOUT_HOURS = process.env.CREATIVE_VIDEO_REVIEW_TIMEOUT_HOURS;
+const ORIGINAL_QUIET_HOURS = process.env.NOTIFICATION_QUIET_HOURS;
 
 afterAll(() => {
   process.env.SMS_PROVIDER = ORIGINAL_SMS_PROVIDER;
   process.env.NOTIFICATION_ESCALATION_HOURS = ORIGINAL_ESCALATION_HOURS;
   process.env.CREATIVE_VIDEO_REVIEW_TIMEOUT_HOURS = ORIGINAL_REVIEW_TIMEOUT_HOURS;
+  if (ORIGINAL_QUIET_HOURS === undefined) delete process.env.NOTIFICATION_QUIET_HOURS;
+  else process.env.NOTIFICATION_QUIET_HOURS = ORIGINAL_QUIET_HOURS;
 });
 
 describe("notification module", () => {
@@ -750,6 +753,53 @@ describe("notification module", () => {
       expect(outcomes[0]?.records[0]?.channel).toBe("feishu");
       // 真实触达 resolveChannelTarget → sendViaChannel，feishu 适配器确实被调用。
       expect(feishuAdapter.calls).toHaveLength(1);
+      await app.close();
+    });
+  });
+
+  // G16 返修（《14》公测前修缮总计划）：免打扰起止时刻改读
+  // `NOTIFICATION_QUIET_HOURS`（`HH:MM-HH:MM`）。直接单测
+  // `QuietHoursService.isWithinQuietHours()`（同 harness 暴露的真实实例，非
+  // 手写 stub），覆盖"显式配置生效"与"未配置走默认 22:00-08:00 不变"两支。
+  describe("[core] 免打扰时段 — NOTIFICATION_QUIET_HOURS 环境变量（G16）", () => {
+    afterEach(() => {
+      if (ORIGINAL_QUIET_HOURS === undefined) delete process.env.NOTIFICATION_QUIET_HOURS;
+      else process.env.NOTIFICATION_QUIET_HOURS = ORIGINAL_QUIET_HOURS;
+    });
+
+    it("显式配置 NOTIFICATION_QUIET_HOURS=20:00-06:00 → 窗口按新值生效（21:00 命中，07:00 不再命中）", async () => {
+      process.env.NOTIFICATION_QUIET_HOURS = "20:00-06:00";
+      const { app, quietHoursService } = await buildTestHarness();
+
+      // 21:00 落在新窗口 20:00-06:00 内。
+      expect(quietHoursService.isWithinQuietHours(new Date("2026-07-06T21:00:00"))).toBe(true);
+      // 07:00 若仍用旧默认 22:00-08:00 会判定为免打扰，但新窗口 20:00-06:00
+      // 已在 06:00 结束，07:00 不应再命中——证明确实读取了新配置而非硬编码旧值。
+      expect(quietHoursService.isWithinQuietHours(new Date("2026-07-06T07:00:00"))).toBe(false);
+      await app.close();
+    });
+
+    it("未配置 NOTIFICATION_QUIET_HOURS → 走默认 22:00-08:00（与返修前硬编码行为一致）", async () => {
+      delete process.env.NOTIFICATION_QUIET_HOURS;
+      const { app, quietHoursService } = await buildTestHarness();
+
+      // 默认窗口内（23:00）与窗口外（12:00），逐一对齐返修前的硬编码常量。
+      expect(quietHoursService.isWithinQuietHours(new Date("2026-07-06T23:00:00"))).toBe(true);
+      expect(quietHoursService.isWithinQuietHours(new Date("2026-07-06T07:59:00"))).toBe(true);
+      expect(quietHoursService.isWithinQuietHours(new Date("2026-07-06T08:00:00"))).toBe(false);
+      expect(quietHoursService.isWithinQuietHours(new Date("2026-07-06T12:00:00"))).toBe(false);
+      await app.close();
+    });
+
+    it("格式非法的 NOTIFICATION_QUIET_HOURS（如缺冒号）→ 回退默认 22:00-08:00，不抛错", async () => {
+      process.env.NOTIFICATION_QUIET_HOURS = "not-a-valid-range";
+      const { app, quietHoursService } = await buildTestHarness();
+
+      expect(() =>
+        quietHoursService.isWithinQuietHours(new Date("2026-07-06T23:00:00")),
+      ).not.toThrow();
+      expect(quietHoursService.isWithinQuietHours(new Date("2026-07-06T23:00:00"))).toBe(true);
+      expect(quietHoursService.isWithinQuietHours(new Date("2026-07-06T12:00:00"))).toBe(false);
       await app.close();
     });
   });

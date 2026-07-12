@@ -319,6 +319,30 @@ describe("DailyDigestService（T45 knowledge daily-digest 定时生成）", () =
     expect(item.digestExcludesPrivateChat).toBe(true);
   });
 
+  // G20 返修（《14》公测前修缮总计划 MT-T45-filter-assert）：判据④此前只
+  // 间接断言"prompt/摘要不含私聊原文"，未直接断言私聊过滤的计数结果——若
+  // 过滤条件（`intentCategory !== 'other'`）被改坏成"全部计入工作会话"，
+  // 判据④在本用例的数据规模下仍可能碰巧不含 PRIVATE_SECRET 关键字而误报绿。
+  // 本测试直接断言 `excludedPrivateSessionCount` 数值，抓住"过滤逻辑本身"
+  // 而非只抓"文本关键字未出现"这一间接信号。
+  it("[G20 补强] excludedPrivateSessionCount 精确等于纯闲聊(intentCategory='other')会话数", async () => {
+    process.env.DAILY_DIGEST_ENABLED = "true";
+    const h = await buildHarness();
+
+    // 2 个工作相关会话（不同意图）+ 3 个纯闲聊会话，精确验证计数而非"非零"。
+    h.sessions.push(makeSession("task_lifecycle"));
+    h.sessions.push(makeSession("handoff"));
+    h.sessions.push(makeSession("other"));
+    h.sessions.push(makeSession("other"));
+    h.sessions.push(makeSession("other"));
+
+    const result = await h.service.generateForDate(NOW);
+
+    expect(result.skipped).toBe(false);
+    if (result.skipped) throw new Error("unreachable"); // 类型收窄
+    expect(result.excludedPrivateSessionCount).toBe(3);
+  });
+
   // ⑤ 边界：跨日记录不计入 -------------------------------------------------
   it("[判据①边界] 仅采集当日记录：前一日/次日的 TaskStateLog 不计入本日日报", async () => {
     process.env.DAILY_DIGEST_ENABLED = "true";
