@@ -185,15 +185,16 @@ describe("MockProvider（通用规则注册框架，不含具体业务规则）"
 
 describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
   const originalFetch = globalThis.fetch;
+  let envSnapshot: NodeJS.ProcessEnv;
 
-  beforeEach(() => setGlmProviderEnv("openai"));
+  beforeEach(() => {
+    envSnapshot = { ...process.env };
+    setGlmProviderEnv("openai");
+  });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    delete process.env.GLM_API_KEY;
-    delete process.env.GLM_BASE_URL;
-    delete process.env.GLM_MODEL;
-    delete process.env.GLM_ENDPOINT_MODE;
+    process.env = { ...envSnapshot };
   });
 
   it("GLM_API_KEY 为空时直接抛错，且不发起任何网络请求", async () => {
@@ -298,17 +299,16 @@ describe("GlmProvider（唯一允许直连 GLM5.1 API 的文件）", () => {
 
 describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthropic 兼容端点，EXT1）", () => {
   const originalFetch = globalThis.fetch;
+  let envSnapshot: NodeJS.ProcessEnv;
 
-  beforeEach(() =>
-    setGlmProviderEnv("anthropic", "https://example.test/api/anthropic"),
-  );
+  beforeEach(() => {
+    envSnapshot = { ...process.env };
+    setGlmProviderEnv("anthropic", "https://example.test/api/anthropic");
+  });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    delete process.env.GLM_API_KEY;
-    delete process.env.GLM_BASE_URL;
-    delete process.env.GLM_MODEL;
-    delete process.env.GLM_ENDPOINT_MODE;
+    process.env = { ...envSnapshot };
   });
 
   it("成功场景：打 /v1/messages、头带 x-api-key + anthropic-version，system 单列、messages 数组、max_tokens 必填", async () => {
@@ -477,15 +477,16 @@ describe("GlmProvider（GLM_ENDPOINT_MODE=anthropic，智谱 coding plan Anthrop
 
 describe("GlmProvider tool_use（T28 返修：GLM anthropic 端点原生 tool_use，实测确认支持）", () => {
   const originalFetch = globalThis.fetch;
+  let envSnapshot: NodeJS.ProcessEnv;
 
-  beforeEach(() => setGlmProviderEnv("openai"));
+  beforeEach(() => {
+    envSnapshot = { ...process.env };
+    setGlmProviderEnv("openai");
+  });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    delete process.env.GLM_API_KEY;
-    delete process.env.GLM_BASE_URL;
-    delete process.env.GLM_MODEL;
-    delete process.env.GLM_ENDPOINT_MODE;
+    process.env = { ...envSnapshot };
   });
 
   const CREATE_TASK_TOOL = {

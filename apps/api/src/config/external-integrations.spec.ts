@@ -1,11 +1,12 @@
 import { resolveExternalIntegrationsConfig } from "./external-integrations";
 
 const VALID_ENV: NodeJS.ProcessEnv = {
+  NODE_ENV: "production",
   LLM_PROVIDER: "glm",
   GLM_MODEL: "glm-5.1",
   GLM_ENDPOINT_MODE: "openai",
   GLM_API_KEY: "glm-test-secret",
-  GLM_BASE_URL: "https://open.bigmodel.cn/api/paas/v4",
+  GLM_BASE_URL: "https://open.bigmodel.cn/api/paas/v4/",
   FEISHU_APP_ID: "cli_test",
   FEISHU_APP_SECRET: "feishu-test-secret",
   FEISHU_WIKI_SPACE_ID: "space_test",
@@ -33,7 +34,7 @@ describe("resolveExternalIntegrationsConfig", () => {
         model: "glm-5.1",
         endpointMode: "openai",
         apiKey: "glm-test-secret",
-        baseUrl: new URL("https://open.bigmodel.cn/api/paas/v4"),
+        baseUrl: new URL("https://open.bigmodel.cn/api/paas/v4/"),
       },
       feishu: {
         appId: "cli_test",
@@ -117,9 +118,72 @@ describe("resolveExternalIntegrationsConfig", () => {
     ).toThrow("GLM_ENDPOINT_MODE");
   });
 
+  it("rejects the STOPPED Coding OpenAI endpoint in production", () => {
+    expect(() =>
+      resolveExternalIntegrationsConfig(
+        envWith({
+          NODE_ENV: "production",
+          GLM_ENDPOINT_MODE: "openai",
+          GLM_BASE_URL: "https://open.bigmodel.cn/api/coding/paas/v4/",
+        }),
+      ),
+    ).toThrow("GLM_BASE_URL");
+  });
+
+  it.each([undefined, "development"])(
+    "rejects anthropic outside test when NODE_ENV=%s",
+    (nodeEnv) => {
+      expect(() =>
+        resolveExternalIntegrationsConfig(
+          envWith({
+            NODE_ENV: nodeEnv,
+            GLM_ENDPOINT_MODE: "anthropic",
+            GLM_BASE_URL: "https://open.bigmodel.cn/api/anthropic/",
+          }),
+        ),
+      ).toThrow("GLM_ENDPOINT_MODE");
+    },
+  );
+
+  it.each([
+    [undefined, "https://example.test/api/v4/"],
+    ["development", "https://open.bigmodel.cn/api/coding/paas/v4/"],
+    ["production", "https://open.bigmodel.cn/api/anthropic/"],
+  ])(
+    "rejects non-standard GLM_BASE_URL outside test (NODE_ENV=%s, URL=%s)",
+    (nodeEnv, baseUrl) => {
+      expect(() =>
+        resolveExternalIntegrationsConfig(
+          envWith({
+            NODE_ENV: nodeEnv,
+            GLM_ENDPOINT_MODE: "openai",
+            GLM_BASE_URL: baseUrl,
+          }),
+        ),
+      ).toThrow("GLM_BASE_URL");
+    },
+  );
+
+  it.each([
+    ["openai", "https://example.test/api/v4/"],
+    ["anthropic", "https://example.test/api/anthropic/"],
+  ])("allows %s simulator endpoints only in test", (endpointMode, baseUrl) => {
+    const config = resolveExternalIntegrationsConfig(
+      envWith({
+        NODE_ENV: "test",
+        GLM_ENDPOINT_MODE: endpointMode,
+        GLM_BASE_URL: baseUrl,
+      }),
+    );
+
+    expect(config.glm.endpointMode).toBe(endpointMode);
+    expect(config.glm.baseUrl.toString()).toBe(baseUrl);
+  });
+
   it("trims non-secret identifiers without changing the strict values", () => {
     const config = resolveExternalIntegrationsConfig(
       envWith({
+        NODE_ENV: "test",
         GLM_API_KEY: "  glm-test-secret  ",
         GLM_BASE_URL: "  https://example.test/api  ",
         FEISHU_WIKI_SPACE_ID: "  space_test  ",

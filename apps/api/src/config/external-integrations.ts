@@ -27,6 +27,10 @@ export interface ExternalIntegrationsConfig {
   };
 }
 
+const VERIFIED_GLM_BASE_URL = new URL(
+  "https://open.bigmodel.cn/api/paas/v4/",
+).toString();
+
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();
   if (!value) {
@@ -68,10 +72,20 @@ function httpUrl(env: NodeJS.ProcessEnv, name: string): URL {
 export function resolveGlmIntegrationConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ExternalGlmConfig {
-  const endpointMode = exact(env, "GLM_ENDPOINT_MODE", ["openai", "anthropic"] as const);
-  if (env.NODE_ENV?.trim() === "production" && endpointMode === "anthropic") {
+  const endpointMode = exact(env, "GLM_ENDPOINT_MODE", [
+    "openai",
+    "anthropic",
+  ] as const);
+  const isTest = env.NODE_ENV === "test";
+  if (!isTest && endpointMode !== "openai") {
     throw new Error(
-      "外部集成配置 GLM_ENDPOINT_MODE=anthropic 尚未获准用于 ERP 生产",
+      "外部集成配置 GLM_ENDPOINT_MODE 在非测试环境只允许 openai",
+    );
+  }
+  const baseUrl = httpUrl(env, "GLM_BASE_URL");
+  if (!isTest && baseUrl.toString() !== VERIFIED_GLM_BASE_URL) {
+    throw new Error(
+      "外部集成配置 GLM_BASE_URL 在非测试环境只允许已验证的标准 API 端点",
     );
   }
   return Object.freeze({
@@ -79,7 +93,7 @@ export function resolveGlmIntegrationConfig(
     model: exact(env, "GLM_MODEL", ["glm-5.1"] as const),
     endpointMode,
     apiKey: required(env, "GLM_API_KEY"),
-    baseUrl: httpUrl(env, "GLM_BASE_URL"),
+    baseUrl,
   });
 }
 
