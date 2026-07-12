@@ -40,6 +40,14 @@ describe("K-1 OpenAPI breaking-diff probes", () => {
     return schema;
   }
 
+  function componentSchema(document: OpenAPIObject, name: string): SchemaObject {
+    const schema = document.components?.schemas?.[name];
+    if (!schema || "$ref" in schema) {
+      throw new Error(`${name} schema missing from generated OpenAPI`);
+    }
+    return schema;
+  }
+
   it("blocks deletion of a success response field", () => {
     const result = runProbe((document) => {
       const schema = announcementCreateSchema(document);
@@ -59,5 +67,26 @@ describe("K-1 OpenAPI breaking-diff probes", () => {
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("response[201].announcement: 类型变化");
+  });
+
+  it("blocks deletion of a field in a referenced response component", () => {
+    const result = runProbe((document) => {
+      const schema = componentSchema(document, "AnnouncementRecordDto");
+      delete schema.properties?.version;
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("response[201].announcement.version: 字段被删除");
+  });
+
+  it("blocks a type change in a referenced response component", () => {
+    const result = runProbe((document) => {
+      const schema = componentSchema(document, "AnnouncementRevisionRecordDto");
+      if (!schema.properties) throw new Error("Revision properties missing");
+      schema.properties.title = { type: "number" };
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("response[201].revision.title: 类型变化");
   });
 });
