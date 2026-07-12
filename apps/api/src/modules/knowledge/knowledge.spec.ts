@@ -396,15 +396,17 @@ describe("KnowledgeController (e2e-lite)", () => {
       expect(res.body.data.publishStatus).toBe("published");
     });
 
-    // G5（《14》公测前修缮总计划，用户拍板④）锚定测试：确认干事无法经
-    // publishItem 绕过审核直接发布重要文档——《接口》§3.7 行4 权限列原文
-    // "DH+（普通/重要通过后）|ST（仅普通文档）"，`knowledge.service.ts
-    // publishItem()` 用 `!isDHPlus && !(isST && !item.isImportant)` 实现：
-    // 重要文档（`isImportant=true`）无论谁调用都不满足 `isST && !item.isImportant`
+    // G5（《14》公测前修缮总计划）锚定测试组，覆盖 draft 态首次发布路径：
+    // 确认干事无法经 publishItem 绕过审核直接发布重要文档——《接口》§3.7
+    // 行4 权限列原文"DH+（普通/重要通过后）|ST（仅普通文档）"，
+    // `knowledge.service.ts publishItem()` 用
+    // `!isDHPlus && !(isST && !item.isImportant)` 实现：重要文档
+    // （`isImportant=true`）无论谁调用都不满足 `isST && !item.isImportant`
     // 分支，干事必然落入 `!isDHPlus` 判断被拒绝——在触及状态机
     // `KnowledgeImportantReviewRequiredError` 之前就已 403，从权限层根除
-    // "干事直发绕审核"的可能性。经查证已是 DH+-gated（对重要文档而言），
-    // G5 结论=关闭，本测试锁定回归。
+    // "干事直发绕审核"的可能性。此结论仅覆盖 draft 态（首次发布，从未送审）；
+    // pending_review 态下 DH+ 自审自发的锚定测试见下方独立 describe 块
+    // "[G5 2026-07-12 拍板] pending_review 态 DH+ 自审自发"。
     it("[G5 锚定] 干事尝试发布重要文档 → 403（权限层直接拒绝，未经审核，绕不过）", async () => {
       const staff = makeMember();
       harness.db.members.push(staff);
@@ -442,11 +444,99 @@ describe("KnowledgeController (e2e-lite)", () => {
         .set("Authorization", `Bearer ${token}`);
 
       // DH 通过权限层（isDHPlus=true）后仍会撞上状态机的
-      // KnowledgeImportantReviewRequiredError → 422，与"部长直发不审"字面
-      // 理解不同：真正被允许"直发不审"的只有非重要文档（任何 DH+|ST 均可）；
-      // 重要文档恒需先过 pending_review→approved，DH 也不例外。
+      // KnowledgeImportantReviewRequiredError → 422：draft 态首次发布，
+      // 重要文档必须先进 pending_review（本状态机 draft→published 直跳边
+      // 只允许非重要文档），DH 也不能跳过这一步。注意这与下面
+      // "pending_review 态 DH+ 自审自发"不矛盾：一旦文档已经处于
+      // pending_review（哪怕是 DH 自己创建、系统自动流转进入的），DH+ 对
+      // pending_review 态调用 /publish 就是《用户 2026-07-12 拍板》定义的
+      // 合法"自审自发"路径，见下方独立 describe 块。
       expect(res.status).toBe(422);
       expect(res.body.error.code).toBe("BUSINESS_RULE_REJECTED");
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [G5 2026-07-12 拍板] pending_review 态 DH+ 自审自发（"部长可以自己发
+  // 自己审"）——用户原话拍板：DH+（部长及以上）可以自审自发重要文档，包括
+  // 对 pending_review 态重要文档直接 POST /publish 得 200、自记
+  // reviewedByMemberId=本人、无需第二方经 POST /review 走一遍 decision:
+  // 'approved'。这是设计（feature），非漏洞——`publishItem()` 现行为
+  // （`viaReviewApproval: item.publishStatus === 'pending_review'`）正是
+  // 拍板要的行为，不改代码。本组测试锁定该行为，防止未来被误当"绕审核"
+  // bug 修掉（`AUDIT-C5.md` 曾将此判 FAIL，用户拍板已推翻该判定，见
+  // worktree 根 FIX-C5-g5lock.md）。干事（ST）在同一路径上恒 403，红线
+  // 保留，见下方对照测试。
+  // -------------------------------------------------------------------
+  describe("[G5 2026-07-12 拍板] pending_review 态 DH+ 自审自发", () => {
+    it("[G5 拍板锁定] DH 对自己创建、处于 pending_review 的重要文档直接 /publish（未调用 /review）→ 200，自审自发", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const item = makeKnowledgeItem({
+        publishStatus: "pending_review",
+        isImportant: true,
+        createdByMemberId: dh.id, // 同一 DH 既创建又发布，最极端的自审自发场景
+        reviewedByMemberId: null,
+      });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      // 关键：全程未调用 /review 端点，直接打 /publish。
+      const res = await request(harness.app.getHttpServer())
+        .post(`/knowledge/items/${item.id}/publish`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(201);
+      expect(res.body.data.publishStatus).toBe("published");
+      // 自记 reviewedByMemberId=本人（自己审自己发的字面结果）。
+      expect(res.body.data.reviewedByMemberId).toBe(dh.id);
+    });
+
+    it("[G5 拍板锁定] IC（院长/更高层）对他人创建的 pending_review 重要文档直接 /publish → 200，同样是合法自审自发（非本人创建也不需要 /review）", async () => {
+      const ic = makeMember({ baseRole: "instructor" });
+      const staff = makeMember();
+      harness.db.members.push(ic, staff);
+      const item = makeKnowledgeItem({
+        publishStatus: "pending_review",
+        isImportant: true,
+        createdByMemberId: staff.id,
+        reviewedByMemberId: null,
+      });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, ic.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/knowledge/items/${item.id}/publish`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(201);
+      expect(res.body.data.publishStatus).toBe("published");
+      expect(res.body.data.reviewedByMemberId).toBe(ic.id);
+    });
+
+    // 对照组（红线保留）：干事在完全相同的 pending_review 状态下走同一条
+    // /publish 路径，必须恒 403——"部长可以自审自发"不等于"任何人都可以"，
+    // 干事绕不过这条真红线。与上面两条构成"权限层区分 DH+ vs ST"的完整对照。
+    it("[G5 拍板锁定/红线对照] 干事对 pending_review 态重要文档直接 /publish → 403，不能绕（红线保留）", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const item = makeKnowledgeItem({
+        publishStatus: "pending_review",
+        isImportant: true,
+        createdByMemberId: staff.id,
+        reviewedByMemberId: null,
+      });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post(`/knowledge/items/${item.id}/publish`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(403);
+      // 权限层直接拒绝，publishStatus 必须原样停留在 pending_review（未发生任何状态迁移）。
+      const stillPending = harness.db.knowledgeItems.find((i) => i.id === item.id);
+      expect(stillPending?.publishStatus).toBe("pending_review");
     });
   });
 
