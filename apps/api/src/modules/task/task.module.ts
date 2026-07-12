@@ -22,7 +22,7 @@
 import { Module } from "@nestjs/common";
 import { DiscoveryModule } from "@nestjs/core";
 import { TypeOrmModule } from "@nestjs/typeorm";
-import Redis from "ioredis";
+import { ManagedRedisClient } from "../../infrastructure/managed-redis-client";
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { TimetableSlot } from "../org/timetable/entities/timetable-slot.entity";
@@ -70,7 +70,7 @@ import { TaskBatchTokenStore, TASK_REDIS_CLIENT } from "./task-batch-token.store
     TaskBatchTokenStore,
     {
       provide: TASK_REDIS_CLIENT,
-      useFactory: () => new Redis(process.env.REDIS_URL ?? "redis://localhost:6379"),
+      useFactory: () => new ManagedRedisClient(process.env.REDIS_URL ?? "redis://localhost:6379"),
     },
   ],
   // `TaskBatchTokenStore` 导出——G29 范围边界见该文件头部注释：本卡不接线

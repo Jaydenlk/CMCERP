@@ -18,7 +18,7 @@ import { Module } from "@nestjs/common";
 import { JwtModule } from "@nestjs/jwt";
 import { PassportModule } from "@nestjs/passport";
 import { TypeOrmModule } from "@nestjs/typeorm";
-import Redis from "ioredis";
+import { ManagedRedisClient } from "../../infrastructure/managed-redis-client";
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
@@ -63,7 +63,7 @@ import { requiredEnv } from "./env.util";
     { provide: JWT_SECRET_TOKEN, useFactory: () => requiredEnv("JWT_SECRET") },
     {
       provide: REDIS_CLIENT,
-      useFactory: () => new Redis(process.env.REDIS_URL ?? "redis://localhost:6379"),
+      useFactory: () => new ManagedRedisClient(process.env.REDIS_URL ?? "redis://localhost:6379"),
     },
     { provide: FEISHU_HTTP_CLIENT, useClass: FeishuHttpService },
   ],
