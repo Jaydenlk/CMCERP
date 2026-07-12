@@ -67,6 +67,7 @@ import { BotModule } from "./modules/bot/bot.module";
 import { DelegationModule } from "./modules/bot/delegation/delegation.module";
 import { AnnouncementModule } from "./modules/announcement/announcement.module";
 import { FilesModule } from "./modules/files/files.module";
+import { LandingModule } from "./modules/landing/landing.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -162,6 +163,11 @@ const persistenceImports = isPersistenceConfigured
       // DI 装配，同 T18/T25/T26/T39/T48a 先例，提前接线而非留给合并阶段
       // 收口。
       FilesModule,
+      // LAND-1（landing 内容域：LandingContent 单例指针+LandingRevision
+      // 不可变，docs/17 §2 批次2）：与 ANN-1/C-4 同一提前接线约定——本卡
+      // 派工要求真机验收（真 boot 后 401/403/200/publish 单一 published/
+      // <script> body 400），提前接线自证真实 DI 装配。
+      LandingModule,
     ]
   : [];
 

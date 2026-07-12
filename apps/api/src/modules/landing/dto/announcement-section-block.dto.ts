@@ -1,0 +1,17 @@
+// AnnouncementSection 区块 DTO — 派工 prompt《固定区块》逐字：数据源固定为
+// PUBLIC 公告，本 DTO 不接受任何公告文本字段（编辑者不能手填公告副本）。
+import { IsBoolean, IsInt, IsString, Max, MaxLength, Min } from "class-validator";
+
+export class AnnouncementSectionBlockDto {
+  @IsBoolean()
+  enabled!: boolean;
+
+  @IsString()
+  @MaxLength(40)
+  heading!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(6)
+  maxItems!: number;
+}

@@ -64,6 +64,8 @@ import { AnnouncementRevision } from "./modules/announcement/entities/announceme
 import { AnnouncementPublication } from "./modules/announcement/entities/announcement-publication.entity";
 import { AnnouncementRecipient } from "./modules/announcement/entities/announcement-recipient.entity";
 import { UploadedFile } from "./modules/files/entities/uploaded-file.entity";
+import { LandingContent } from "./modules/landing/entities/landing-content.entity";
+import { LandingRevision } from "./modules/landing/entities/landing-revision.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -134,4 +136,8 @@ export const ALL_ENTITIES = [
   AnnouncementRecipient,
   // C-4 新增（本地磁盘上传域，docs/17 §2 波C）：
   UploadedFile,
+  // LAND-1 新增（landing 内容域：LandingContent 单例指针+LandingRevision
+  // 不可变，docs/17 §2 批次2）：
+  LandingContent,
+  LandingRevision,
 ] as const;
