@@ -34,7 +34,11 @@ export class CreateTaskSync1783280000000 implements MigrationInterface {
     );
 
     await queryRunner.query(
-      `CREATE TABLE "sync_outbox" ("id" uuid NOT NULL DEFAULT gen_random_uuid(), "bindingId" uuid NOT NULL, "operation" "public"."sync_outbox_operation_enum" NOT NULL, "payload" jsonb NOT NULL, "idempotencyKey" character varying(255) NOT NULL, "attempts" integer NOT NULL DEFAULT 0, "nextAttemptAt" TIMESTAMP WITH TIME ZONE, "status" "public"."sync_outbox_status_enum" NOT NULL DEFAULT 'pending', "lastErrorSummary" character varying(500), "processedAt" TIMESTAMP WITH TIME ZONE, "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), CONSTRAINT "chk_sync_outbox_attempts_nonnegative" CHECK ("attempts" >= 0), CONSTRAINT "chk_sync_outbox_payload_shape" CHECK (jsonb_typeof("payload") = 'object' AND ("payload" ? 'operation') AND ("payload" ? 'target') AND ("payload"->>'operation') = "operation"::text AND ("payload"->>'target') IN ('document', 'bitable') AND (("operation" = 'upsert' AND ("payload" ? 'changedFields') AND jsonb_typeof("payload"->'changedFields') = 'array') OR ("operation" = 'archive' AND NOT ("payload" ? 'changedFields')))), CONSTRAINT "chk_sync_outbox_retry_time" CHECK (("status" = 'retry_wait' AND "nextAttemptAt" IS NOT NULL) OR ("status" <> 'retry_wait' AND "nextAttemptAt" IS NULL)), CONSTRAINT "chk_sync_outbox_processed_time" CHECK (("status" IN ('succeeded', 'failed', 'archived') AND "processedAt" IS NOT NULL) OR ("status" NOT IN ('succeeded', 'failed', 'archived') AND "processedAt" IS NULL)), CONSTRAINT "PK_sync_outbox_id" PRIMARY KEY ("id"))`,
+      `CREATE FUNCTION "public"."is_sync_outbox_string_array"(jsonb) RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$ SELECT jsonb_typeof($1) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements($1) AS item(value) WHERE jsonb_typeof(value) <> 'string') $$`,
+    );
+
+    await queryRunner.query(
+      `CREATE TABLE "sync_outbox" ("id" uuid NOT NULL DEFAULT gen_random_uuid(), "bindingId" uuid NOT NULL, "operation" "public"."sync_outbox_operation_enum" NOT NULL, "payload" jsonb NOT NULL, "idempotencyKey" character varying(255) NOT NULL, "attempts" integer NOT NULL DEFAULT 0, "nextAttemptAt" TIMESTAMP WITH TIME ZONE, "status" "public"."sync_outbox_status_enum" NOT NULL DEFAULT 'pending', "lastErrorSummary" character varying(500), "processedAt" TIMESTAMP WITH TIME ZONE, "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(), CONSTRAINT "chk_sync_outbox_attempts_nonnegative" CHECK ("attempts" >= 0), CONSTRAINT "chk_sync_outbox_payload_shape" CHECK (jsonb_typeof("payload") = 'object' AND ("payload" ? 'operation') AND ("payload" ? 'target') AND ("payload"->>'operation') IS NOT NULL AND ("payload"->>'target') IS NOT NULL AND ("payload"->>'operation') = "operation"::text AND ("payload"->>'target') IN ('document', 'bitable') AND (("operation" = 'upsert' AND ("payload" ? 'changedFields') AND "public"."is_sync_outbox_string_array"("payload"->'changedFields')) OR ("operation" = 'archive' AND NOT ("payload" ? 'changedFields')))), CONSTRAINT "chk_sync_outbox_retry_time" CHECK (("status" = 'retry_wait' AND "nextAttemptAt" IS NOT NULL) OR ("status" <> 'retry_wait' AND "nextAttemptAt" IS NULL)), CONSTRAINT "chk_sync_outbox_processed_time" CHECK (("status" IN ('succeeded', 'failed', 'archived') AND "processedAt" IS NOT NULL) OR ("status" NOT IN ('succeeded', 'failed', 'archived') AND "processedAt" IS NULL)), CONSTRAINT "PK_sync_outbox_id" PRIMARY KEY ("id"))`,
     );
     await queryRunner.query(
       `CREATE UNIQUE INDEX "uq_sync_outbox_idempotency_key" ON "sync_outbox" ("idempotencyKey")`,
@@ -173,6 +177,10 @@ export class CreateTaskSync1783280000000 implements MigrationInterface {
     await queryRunner.query(`DROP INDEX "public"."idx_task_sync_bindings_status"`);
     await queryRunner.query(`DROP INDEX "public"."uq_task_sync_bindings_task"`);
     await queryRunner.query(`DROP TABLE "task_sync_bindings"`);
+
+    await queryRunner.query(
+      `DROP FUNCTION "public"."is_sync_outbox_string_array"(jsonb)`,
+    );
 
     await queryRunner.query(`DROP TYPE "public"."sync_run_source_enum"`);
     await queryRunner.query(`DROP TYPE "public"."sync_run_scope_enum"`);

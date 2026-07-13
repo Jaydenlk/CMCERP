@@ -7,6 +7,7 @@
     "lint": "eslint .",
     "start": "node dist/main.js",
     "test": "node scripts/run-tests.mjs",
+    "verify:task-sync-schema": "ts-node --transpileOnly scripts/verify-task-sync-schema.ts",
     "openapi:generate": "node scripts/generate-openapi.js write",
     "openapi:check": "node scripts/generate-openapi.js check",
     "openapi:breaking": "node scripts/openapi-breaking-diff.mjs",

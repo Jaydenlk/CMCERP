@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { getMetadataArgsStorage } from "typeorm";
 import type { QueryRunner } from "typeorm";
 import {
@@ -462,8 +464,40 @@ describe("TaskSync durable domain", () => {
         expect(up.some((sql) => sql.includes(`CONSTRAINT "${name}"`))).toBe(true);
       }
       const outbox = tableStatement("sync_outbox");
-      expect(outbox).toContain(`jsonb_typeof("payload"->'changedFields') = 'array'`);
+      expect(outbox).toContain(`("payload"->>'operation') IS NOT NULL`);
+      expect(outbox).toContain(`("payload"->>'target') IS NOT NULL`);
+      expect(outbox).toContain(
+        `"public"."is_sync_outbox_string_array"("payload"->'changedFields')`,
+      );
       expect(outbox).toContain(`("payload"->>'target') IN ('document', 'bitable')`);
+    });
+
+    it("creates the strict immutable changed-fields validator before the outbox table", () => {
+      const helper = up.findIndex(
+        (sql) =>
+          sql.includes(
+            'CREATE FUNCTION "public"."is_sync_outbox_string_array"(jsonb)',
+          ) &&
+          sql.includes("RETURNS boolean LANGUAGE sql IMMUTABLE STRICT") &&
+          sql.includes("jsonb_typeof($1) = 'array'") &&
+          sql.includes("jsonb_array_elements($1)") &&
+          sql.includes("jsonb_typeof(value) <> 'string'"),
+      );
+      const outboxTable = up.findIndex((sql) => sql.includes('CREATE TABLE "sync_outbox"'));
+      expect(helper).toBeGreaterThanOrEqual(0);
+      expect(outboxTable).toBeGreaterThan(helper);
+    });
+
+    it("registers the schema parity verifier as an API package command", () => {
+      const packageJson: unknown = JSON.parse(
+        readFileSync(resolve(__dirname, "../../../package.json"), "utf8"),
+      );
+      expect(packageJson).toMatchObject({
+        scripts: {
+          "verify:task-sync-schema":
+            "ts-node --transpileOnly scripts/verify-task-sync-schema.ts",
+        },
+      });
     });
 
     it("installs a before-update guard for immutable outbox operation data", () => {
@@ -524,6 +558,9 @@ describe("TaskSync durable domain", () => {
       const bindingTable = down.findIndex((sql) =>
         sql.includes('DROP TABLE "task_sync_bindings"'),
       );
+      const stringArrayFunction = down.findIndex((sql) =>
+        sql.includes('DROP FUNCTION "public"."is_sync_outbox_string_array"(jsonb)'),
+      );
       const firstEnum = down.findIndex((sql) => sql.includes("DROP TYPE"));
       expect(conflictTrigger).toBeGreaterThanOrEqual(0);
       expect(conflictFunction).toBeGreaterThan(conflictTrigger);
@@ -533,7 +570,8 @@ describe("TaskSync durable domain", () => {
       expect(conflictTable).toBeGreaterThan(payloadCheck);
       expect(runTable).toBeGreaterThan(conflictTable);
       expect(bindingTable).toBeGreaterThan(runTable);
-      expect(firstEnum).toBeGreaterThan(bindingTable);
+      expect(stringArrayFunction).toBeGreaterThan(bindingTable);
+      expect(firstEnum).toBeGreaterThan(stringArrayFunction);
     });
   });
 });

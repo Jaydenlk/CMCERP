@@ -53,7 +53,7 @@ export type SyncOperationPayload = SyncUpsertPayload | SyncArchivePayload;
 @Check("chk_sync_outbox_attempts_nonnegative", '"attempts" >= 0')
 @Check(
   "chk_sync_outbox_payload_shape",
-  `jsonb_typeof("payload") = 'object' AND ("payload" ? 'operation') AND ("payload" ? 'target') AND ("payload"->>'operation') = "operation"::text AND ("payload"->>'target') IN ('document', 'bitable') AND (("operation" = 'upsert' AND ("payload" ? 'changedFields') AND jsonb_typeof("payload"->'changedFields') = 'array') OR ("operation" = 'archive' AND NOT ("payload" ? 'changedFields')))`,
+  `jsonb_typeof("payload") = 'object' AND ("payload" ? 'operation') AND ("payload" ? 'target') AND ("payload"->>'operation') IS NOT NULL AND ("payload"->>'target') IS NOT NULL AND ("payload"->>'operation') = "operation"::text AND ("payload"->>'target') IN ('document', 'bitable') AND (("operation" = 'upsert' AND ("payload" ? 'changedFields') AND "public"."is_sync_outbox_string_array"("payload"->'changedFields')) OR ("operation" = 'archive' AND NOT ("payload" ? 'changedFields')))`,
 )
 @Check(
   "chk_sync_outbox_retry_time",
