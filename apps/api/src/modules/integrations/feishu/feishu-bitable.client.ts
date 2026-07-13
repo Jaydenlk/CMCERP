@@ -236,7 +236,9 @@ function parseField(value: unknown): FeishuBitableField {
     ...(optionalString(field, "ui_type") === undefined
       ? {}
       : { uiType: optionalString(field, "ui_type") }),
-    ...(field.property === undefined ? {} : { property: requireFeishuJsonObject(field.property) }),
+    ...(field.property === undefined || field.property === null
+      ? {}
+      : { property: requireFeishuJsonObject(field.property) }),
     ...(optionalString(field, "description") === undefined
       ? {}
       : { description: optionalString(field, "description") }),

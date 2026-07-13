@@ -1060,6 +1060,38 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       }]);
   });
 
+  it("normalizes a null property on a real Bitable Text field to absence", async () => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(response, 200, {
+        code: 0,
+        data: {
+          items: [{
+            field_id: "fld-text",
+            field_name: "文本",
+            is_extend: false,
+            is_primary: true,
+            is_synced: false,
+            property: null,
+            type: 1,
+            ui_type: "Text",
+          }],
+          has_more: false,
+        },
+      });
+    });
+    const { bitable } = clients();
+
+    await expect(bitable.listAllFields({ appToken: "app-a", tableId: "tbl-a" }))
+      .resolves.toEqual([{
+        fieldId: "fld-text",
+        fieldName: "文本",
+        isPrimary: true,
+        type: 1,
+        uiType: "Text",
+      }]);
+  });
+
   it.each([
     ["page token", "repeat-page", "fld-a", "fld-b"],
     ["field id", "page-2", "fld-duplicate", "fld-duplicate"],
@@ -1179,8 +1211,8 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     ["missing field id", { field_name: "Field", type: 1 }],
     ["missing field name", { field_id: "fld-a", type: 1 }],
     ["non-numeric field type", { field_id: "fld-a", field_name: "Field", type: "1" }],
-    ["non-JSON field property", {
-      field_id: "fld-a", field_name: "Field", type: 1, property: Number.NaN,
+    ["non-object field property", {
+      field_id: "fld-a", field_name: "Field", type: 1, property: 1,
     }],
   ] as const)("rejects Bitable field metadata with %s", async (_name, field) => {
     enqueueToken();
