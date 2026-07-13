@@ -57,11 +57,11 @@ function decodeJsonValue(value: unknown): JsonValue {
     return Object.freeze(value.map((item) => decodeJsonValue(item)));
   }
   if (!isRecord(value)) throw new Error("TaskSync Outbox JSON value is invalid");
-  const decoded: Record<string, JsonValue> = {};
-  for (const [key, item] of Object.entries(value)) {
-    decoded[key] = decodeJsonValue(item);
-  }
-  return Object.freeze(decoded);
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, decodeJsonValue(item)]),
+    ),
+  );
 }
 
 function decodeJsonObject(
@@ -295,7 +295,10 @@ const LEASE_RECOVERY_DELAYS = Object.freeze([
   retryDelay(decideTaskSyncOutboxRetry(2, { retriable: true })),
   retryDelay(decideTaskSyncOutboxRetry(3, { retriable: true })),
 ]);
-const LEASE_EXPIRED_SUMMARY = "Task sync Outbox execution lease expired";
+const LEASE_EXPIRED_ERROR = TaskSyncOutboxExecutionError.create({
+  source: "local",
+  kind: "lease_expired",
+});
 
 @Injectable()
 export class TaskSyncOutboxStore {
@@ -514,8 +517,8 @@ export class TaskSyncOutboxStore {
              ELSE NULL
            END,
            "lastErrorSummary" = $5,
-           "lastErrorKind" = 'lease_expired',
-           "lastErrorRetriable" = true,
+           "lastErrorKind" = $6,
+           "lastErrorRetriable" = $7,
            "processedAt" = CASE WHEN "outbox"."attempts" = 4 THEN "db_clock"."dbNow" ELSE NULL END,
            "leaseUntil" = NULL,
            "claimedBy" = NULL,
@@ -530,7 +533,13 @@ export class TaskSyncOutboxStore {
          "outbox"."attempts" AS "attempt",
          "db_clock"."dbNow" AS "dbNow",
          "outbox"."nextAttemptAt" AS "nextAttemptAt"`,
-      [limit, ...LEASE_RECOVERY_DELAYS, LEASE_EXPIRED_SUMMARY],
+      [
+        limit,
+        ...LEASE_RECOVERY_DELAYS,
+        LEASE_EXPIRED_ERROR.safeSummary,
+        LEASE_EXPIRED_ERROR.kind,
+        LEASE_EXPIRED_ERROR.retriable,
+      ],
     );
     return decodeSettlementList(rows);
   }

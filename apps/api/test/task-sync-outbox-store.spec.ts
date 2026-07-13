@@ -340,6 +340,40 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
     );
   });
 
+  it("preserves an own __proto__ JSONB key without changing object prototypes", async () => {
+    const desiredPatch: Record<string, unknown> = {
+      nested: { items: ["one"] },
+    };
+    Object.defineProperty(desiredPatch, "__proto__", {
+      value: { polluted: true, deep: { value: "kept" } },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const { outboxId } = await seedPendingOutbox(desiredPatch);
+
+    const claimed = await store.claimOne(outboxId, 1, randomUUID(), 120);
+    expect(claimed).not.toBeNull();
+    if (!claimed) throw new Error("Expected claim");
+    const decoded = claimed.claim.desiredPatch;
+    const protoDescriptor = Object.getOwnPropertyDescriptor(decoded, "__proto__");
+    const protoValue: unknown = protoDescriptor?.value;
+    if (!isRecord(protoValue) || !isRecord(protoValue.deep)) {
+      throw new Error("Expected decoded __proto__ payload");
+    }
+
+    expect(Object.hasOwn(decoded, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+    expect(protoValue).toEqual({
+      polluted: true,
+      deep: { value: "kept" },
+    });
+    expect(Object.isFrozen(decoded)).toBe(true);
+    expect(Object.isFrozen(protoValue)).toBe(true);
+    expect(Object.isFrozen(protoValue.deep)).toBe(true);
+    expect(Reflect.get({}, "polluted")).toBeUndefined();
+  });
+
   it("requires the exact owner and attempt for safe receipt settlement", async () => {
     const { outboxId } = await seedPendingOutbox();
     const fencingToken = randomUUID();
