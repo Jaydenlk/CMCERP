@@ -1,3 +1,4 @@
+import "../load-env";
 import { Test } from "@nestjs/testing";
 import { ManagedRedisClient } from "./managed-redis-client";
 
