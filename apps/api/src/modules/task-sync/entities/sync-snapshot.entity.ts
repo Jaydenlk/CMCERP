@@ -1,8 +1,14 @@
 import { Check, Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from "typeorm";
 import { TaskSyncBinding } from "./task-sync-binding.entity";
+import type { NormalizedTaskSyncFields } from "../task-sync-normalizer";
 
-export type JsonValue = string | number | boolean | null | readonly JsonValue[] | { readonly [key: string]: JsonValue };
-export interface NormalizedFields { readonly schemaVersion: 1; readonly fields: Readonly<Record<string, JsonValue>>; }
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly JsonValue[]
+  | { readonly [key: string]: JsonValue };
 
 @Entity("sync_snapshots")
 @Check("chk_sync_snapshot_generation_positive", '"generation" > 0')
@@ -18,7 +24,7 @@ export class SyncSnapshot {
   @ManyToOne(() => TaskSyncBinding, { onDelete: "RESTRICT" })
   @JoinColumn({ name: "bindingId", foreignKeyConstraintName: "FK_sync_snapshots_bindingId" }) binding!: TaskSyncBinding;
   @Column({ type: "int" }) generation!: number;
-  @Column({ type: "jsonb" }) readonly normalizedFields!: NormalizedFields;
+  @Column({ type: "jsonb" }) readonly normalizedFields!: NormalizedTaskSyncFields;
   @Column({ type: "text", nullable: true }) documentBodySnapshot!: string | null;
   @Column({ type: "varchar", length: 64, nullable: true }) bodySha256!: string | null;
   @Column({ type: "int" }) erpVersion!: number;

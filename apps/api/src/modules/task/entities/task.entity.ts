@@ -42,6 +42,20 @@ export type TaskStatus =
   | "cancelled"
   | "reworking";
 
+export const TASK_STATUSES = [
+  "pending_dispatch",
+  "dispatched_pending_accept",
+  "accepted_in_progress",
+  "pending_review",
+  "completed",
+  "archived",
+  "rejected",
+  "reassigned",
+  "timed_out",
+  "cancelled",
+  "reworking",
+] as const satisfies readonly TaskStatus[];
+
 /** 进度条阶段 — 与 `status` 状态机字段相互独立维护，禁止联动（PRD §4.2.7）。 */
 export type TaskProgressStage =
   | "pre_communication"
@@ -51,6 +65,13 @@ export type TaskProgressStage =
   | "delivery";
 
 export type TaskPriority = "urgent" | "high" | "medium" | "low";
+
+export const TASK_PRIORITIES = [
+  "urgent",
+  "high",
+  "medium",
+  "low",
+] as const satisfies readonly TaskPriority[];
 
 export type TaskSourceChannel =
   | "wechat_forward"
@@ -156,7 +177,7 @@ export class Task {
 
   @Column({
     type: "enum",
-    enum: ["urgent", "high", "medium", "low"],
+    enum: TASK_PRIORITIES,
     enumName: "task_priority_enum",
   })
   priority!: TaskPriority;
@@ -233,19 +254,7 @@ export class Task {
   /** 唯一状态写入入口：`../task-state-machine.ts` 的 `transition()`。 */
   @Column({
     type: "enum",
-    enum: [
-      "pending_dispatch",
-      "dispatched_pending_accept",
-      "accepted_in_progress",
-      "pending_review",
-      "completed",
-      "archived",
-      "rejected",
-      "reassigned",
-      "timed_out",
-      "cancelled",
-      "reworking",
-    ],
+    enum: TASK_STATUSES,
     enumName: "task_status_enum",
     default: "pending_dispatch",
   })
