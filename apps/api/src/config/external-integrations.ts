@@ -44,10 +44,28 @@ export interface TaskSyncWorkerConfig {
   readonly recoveryBatchSize: number;
 }
 
+export interface NotificationDeliveryConfig {
+  readonly feishu: {
+    readonly appId: string;
+    readonly appSecret: string;
+    readonly baseUrl: URL;
+  };
+  readonly resend: {
+    readonly apiKey: string;
+    readonly baseUrl: URL;
+    readonly fromEmail: string;
+  };
+  readonly sendTimeoutSeconds: number;
+  readonly deliveryLeaseSeconds: number;
+  readonly recoveryIntervalSeconds: number;
+  readonly recoveryBatchSize: number;
+}
+
 const VERIFIED_GLM_BASE_URL = new URL(
   "https://open.bigmodel.cn/api/paas/v4/",
 ).toString();
 const VERIFIED_FEISHU_BASE_URL = "https://open.feishu.cn/open-apis/";
+const VERIFIED_RESEND_BASE_URL = "https://api.resend.com/";
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();
@@ -145,6 +163,35 @@ function feishuBaseUrl(env: NodeJS.ProcessEnv): string {
   ) {
     throw new Error(
       "外部集成配置 FEISHU_BASE_URL 在测试环境只允许本地临时端口 /open-apis/ 模拟器",
+    );
+  }
+  return href;
+}
+
+function resendBaseUrl(env: NodeJS.ProcessEnv): string {
+  const parsed = httpUrl(env, "RESEND_BASE_URL");
+  const href = parsed.toString();
+  if (env.NODE_ENV !== "test") {
+    if (href !== VERIFIED_RESEND_BASE_URL) {
+      throw new Error(
+        "External integration configuration RESEND_BASE_URL must use the verified Resend endpoint outside tests",
+      );
+    }
+    return href;
+  }
+  const port = Number(parsed.port);
+  if (
+    parsed.protocol !== "http:" ||
+    parsed.hostname !== "127.0.0.1" ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65_535 ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new Error(
+      "External integration configuration RESEND_BASE_URL must use a loopback ephemeral-port simulator in tests",
     );
   }
   return href;
@@ -258,6 +305,62 @@ export function resolveTaskSyncWorkerConfig(
       "TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE",
       1,
       TASK_SYNC_OUTBOX_MAX_BATCH_SIZE,
+    ),
+  });
+}
+
+export function resolveNotificationDeliveryConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): NotificationDeliveryConfig {
+  const feishuBaseUrlHref = feishuBaseUrl(env);
+  const resendBaseUrlHref = resendBaseUrl(env);
+  const sendTimeoutSeconds = boundedInteger(
+    env,
+    "NOTIFICATION_SEND_TIMEOUT_SECONDS",
+    5,
+    30,
+  );
+  const deliveryLeaseSeconds = boundedInteger(
+    env,
+    "NOTIFICATION_DELIVERY_LEASE_SECONDS",
+    30,
+    300,
+  );
+  if (deliveryLeaseSeconds < sendTimeoutSeconds + 15) {
+    throw new Error(
+      "External integration configuration NOTIFICATION_DELIVERY_LEASE_SECONDS must exceed NOTIFICATION_SEND_TIMEOUT_SECONDS by at least 15 seconds",
+    );
+  }
+  const feishu = Object.freeze({
+    appId: required(env, "FEISHU_APP_ID"),
+    appSecret: required(env, "FEISHU_APP_SECRET"),
+    get baseUrl(): URL {
+      return new URL(feishuBaseUrlHref);
+    },
+  });
+  const resend = Object.freeze({
+    apiKey: required(env, "RESEND_API_KEY"),
+    get baseUrl(): URL {
+      return new URL(resendBaseUrlHref);
+    },
+    fromEmail: required(env, "RESEND_FROM_EMAIL"),
+  });
+  return Object.freeze({
+    feishu,
+    resend,
+    sendTimeoutSeconds,
+    deliveryLeaseSeconds,
+    recoveryIntervalSeconds: boundedInteger(
+      env,
+      "NOTIFICATION_DELIVERY_RECOVERY_INTERVAL_SECONDS",
+      5,
+      60,
+    ),
+    recoveryBatchSize: boundedInteger(
+      env,
+      "NOTIFICATION_DELIVERY_RECOVERY_BATCH_SIZE",
+      1,
+      1_000,
     ),
   });
 }

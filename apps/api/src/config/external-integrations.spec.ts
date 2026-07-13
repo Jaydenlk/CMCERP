@@ -1,5 +1,6 @@
 import {
   resolveExternalIntegrationsConfig,
+  resolveNotificationDeliveryConfig,
   resolveTaskSyncWorkerConfig,
 } from "./external-integrations";
 
@@ -18,7 +19,7 @@ const VALID_ENV: NodeJS.ProcessEnv = {
   FEISHU_BITABLE_APP_TOKEN: "base_test",
   FEISHU_BITABLE_TABLE_ID: "tbl_test",
   RESEND_API_KEY: "resend-test-secret",
-  RESEND_FROM_EMAIL: "MediaHub <notify@example.com>",
+  RESEND_FROM_EMAIL: "MediaHub <notifications@your-domain.example>",
   TASK_SYNC_TIMEZONE: "Asia/Shanghai",
   TASK_SYNC_CRON: "0 3 * * *",
   TASK_SYNC_RETRY_SECONDS: "60,300,1800",
@@ -56,7 +57,7 @@ describe("resolveExternalIntegrationsConfig", () => {
       },
       resend: {
         apiKey: "resend-test-secret",
-        fromEmail: "MediaHub <notify@example.com>",
+        fromEmail: "MediaHub <notifications@your-domain.example>",
       },
       sync: {
         timezone: "Asia/Shanghai",
@@ -450,5 +451,197 @@ describe("resolveTaskSyncWorkerConfig", () => {
         TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "105",
       }).executionTimeoutSeconds,
     ).toBe(105);
+  });
+});
+
+describe("resolveNotificationDeliveryConfig", () => {
+  const DELIVERY_ENV: NodeJS.ProcessEnv = {
+    NODE_ENV: "production",
+    FEISHU_APP_ID: "cli_test",
+    FEISHU_APP_SECRET: "feishu-test-secret",
+    FEISHU_BASE_URL: "https://open.feishu.cn/open-apis/",
+    RESEND_API_KEY: "resend-test-secret",
+    RESEND_BASE_URL: "https://api.resend.com/",
+    RESEND_FROM_EMAIL: "CMC ERP <notifications@your-domain.example>",
+    NOTIFICATION_SEND_TIMEOUT_SECONDS: "10",
+    NOTIFICATION_DELIVERY_LEASE_SECONDS: "60",
+    NOTIFICATION_DELIVERY_RECOVERY_INTERVAL_SECONDS: "15",
+    NOTIFICATION_DELIVERY_RECOVERY_BATCH_SIZE: "100",
+  };
+
+  it("parses an immutable standalone notification delivery configuration", () => {
+    const config = resolveNotificationDeliveryConfig(DELIVERY_ENV);
+
+    expect(config).toEqual({
+      feishu: {
+        appId: "cli_test",
+        appSecret: "feishu-test-secret",
+        baseUrl: new URL("https://open.feishu.cn/open-apis/"),
+      },
+      resend: {
+        apiKey: "resend-test-secret",
+        baseUrl: new URL("https://api.resend.com/"),
+        fromEmail: "CMC ERP <notifications@your-domain.example>",
+      },
+      sendTimeoutSeconds: 10,
+      deliveryLeaseSeconds: 60,
+      recoveryIntervalSeconds: 15,
+      recoveryBatchSize: 100,
+    });
+    expect(Object.isFrozen(config)).toBe(true);
+    expect(Object.isFrozen(config.feishu)).toBe(true);
+    expect(Object.isFrozen(config.resend)).toBe(true);
+  });
+
+  it("returns fresh Feishu and Resend URLs on every read", () => {
+    const config = resolveNotificationDeliveryConfig(DELIVERY_ENV);
+    const feishu = config.feishu.baseUrl;
+    const resend = config.resend.baseUrl;
+    feishu.pathname = "/attacker";
+    resend.pathname = "/attacker";
+
+    expect(config.feishu.baseUrl.toString()).toBe(
+      "https://open.feishu.cn/open-apis/",
+    );
+    expect(config.resend.baseUrl.toString()).toBe("https://api.resend.com/");
+  });
+
+  it("does not require unrelated GLM, Wiki, Bitable, Redis, or TaskSync config", () => {
+    expect(() => resolveNotificationDeliveryConfig(DELIVERY_ENV)).not.toThrow();
+  });
+
+  it.each([
+    "FEISHU_APP_ID",
+    "FEISHU_APP_SECRET",
+    "FEISHU_BASE_URL",
+    "RESEND_API_KEY",
+    "RESEND_BASE_URL",
+    "RESEND_FROM_EMAIL",
+    "NOTIFICATION_SEND_TIMEOUT_SECONDS",
+    "NOTIFICATION_DELIVERY_LEASE_SECONDS",
+    "NOTIFICATION_DELIVERY_RECOVERY_INTERVAL_SECONDS",
+    "NOTIFICATION_DELIVERY_RECOVERY_BATCH_SIZE",
+  ])("rejects missing or blank standalone %s", (name) => {
+    expect(() =>
+      resolveNotificationDeliveryConfig({ ...DELIVERY_ENV, [name]: undefined }),
+    ).toThrow(name);
+    expect(() =>
+      resolveNotificationDeliveryConfig({ ...DELIVERY_ENV, [name]: "   " }),
+    ).toThrow(name);
+  });
+
+  it.each([undefined, "development", "production"])(
+    "rejects a non-canonical Resend endpoint outside test (NODE_ENV=%s)",
+    (nodeEnv) => {
+      expect(() =>
+        resolveNotificationDeliveryConfig({
+          ...DELIVERY_ENV,
+          NODE_ENV: nodeEnv,
+          RESEND_BASE_URL: "https://example.test/",
+        }),
+      ).toThrow("RESEND_BASE_URL");
+    },
+  );
+
+  it("allows only a loopback root-path Resend simulator in test", () => {
+    const config = resolveNotificationDeliveryConfig({
+      ...DELIVERY_ENV,
+      NODE_ENV: "test",
+      RESEND_BASE_URL: "http://127.0.0.1:53121/",
+    });
+    expect(config.resend.baseUrl.toString()).toBe(
+      "http://127.0.0.1:53121/",
+    );
+
+    for (const baseUrl of [
+      "https://api.resend.com/",
+      "http://localhost:53121/",
+      "http://127.0.0.1:53121/emails/",
+      "http://127.0.0.1/",
+    ]) {
+      expect(() =>
+        resolveNotificationDeliveryConfig({
+          ...DELIVERY_ENV,
+          NODE_ENV: "test",
+          RESEND_BASE_URL: baseUrl,
+        }),
+      ).toThrow("RESEND_BASE_URL");
+    }
+  });
+
+  it("reuses the canonical Feishu production and loopback-test URL rules", () => {
+    expect(
+      resolveNotificationDeliveryConfig({
+        ...DELIVERY_ENV,
+        NODE_ENV: "test",
+        FEISHU_BASE_URL: "http://127.0.0.1:53122/open-apis/",
+        RESEND_BASE_URL: "http://127.0.0.1:53121/",
+      }).feishu.baseUrl.toString(),
+    ).toBe("http://127.0.0.1:53122/open-apis/");
+
+    expect(() =>
+      resolveNotificationDeliveryConfig({
+        ...DELIVERY_ENV,
+        FEISHU_BASE_URL: "https://example.test/open-apis/",
+      }),
+    ).toThrow("FEISHU_BASE_URL");
+  });
+
+  it.each([
+    ["NOTIFICATION_SEND_TIMEOUT_SECONDS", "4"],
+    ["NOTIFICATION_SEND_TIMEOUT_SECONDS", "31"],
+    ["NOTIFICATION_DELIVERY_LEASE_SECONDS", "29"],
+    ["NOTIFICATION_DELIVERY_LEASE_SECONDS", "301"],
+    ["NOTIFICATION_DELIVERY_RECOVERY_INTERVAL_SECONDS", "4"],
+    ["NOTIFICATION_DELIVERY_RECOVERY_INTERVAL_SECONDS", "61"],
+    ["NOTIFICATION_DELIVERY_RECOVERY_BATCH_SIZE", "0"],
+    ["NOTIFICATION_DELIVERY_RECOVERY_BATCH_SIZE", "1001"],
+    ["NOTIFICATION_DELIVERY_RECOVERY_BATCH_SIZE", "1.5"],
+  ])("rejects out-of-range integer %s=%s", (name, value) => {
+    expect(() =>
+      resolveNotificationDeliveryConfig({ ...DELIVERY_ENV, [name]: value }),
+    ).toThrow(name);
+  });
+
+  it("requires the lease to exceed the send timeout by at least 15 seconds", () => {
+    expect(() =>
+      resolveNotificationDeliveryConfig({
+        ...DELIVERY_ENV,
+        NOTIFICATION_SEND_TIMEOUT_SECONDS: "30",
+        NOTIFICATION_DELIVERY_LEASE_SECONDS: "44",
+      }),
+    ).toThrow("NOTIFICATION_DELIVERY_LEASE_SECONDS");
+
+    expect(
+      resolveNotificationDeliveryConfig({
+        ...DELIVERY_ENV,
+        NOTIFICATION_SEND_TIMEOUT_SECONDS: "30",
+        NOTIFICATION_DELIVERY_LEASE_SECONDS: "45",
+      }).deliveryLeaseSeconds,
+    ).toBe(45);
+  });
+
+  it("names invalid variables without exposing URL credentials or secrets", () => {
+    const secretValues = [
+      "feishu-sensitive-secret",
+      "resend-sensitive-secret",
+      "url-sensitive-user",
+      "url-sensitive-password",
+    ];
+    let message = "";
+
+    try {
+      resolveNotificationDeliveryConfig({
+        ...DELIVERY_ENV,
+        FEISHU_APP_SECRET: secretValues[0],
+        RESEND_API_KEY: secretValues[1],
+        RESEND_BASE_URL: `https://${secretValues[2]}:${secretValues[3]}@example.test/`,
+      });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(message).toContain("RESEND_BASE_URL");
+    for (const secret of secretValues) expect(message).not.toContain(secret);
   });
 });
