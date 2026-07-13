@@ -14,6 +14,14 @@ interface SeededOutbox {
   readonly outboxId: string;
 }
 
+interface FailedOutboxOptions {
+  readonly attempts?: 1 | 2 | 3 | 4;
+  readonly processedAt?: string;
+  readonly createdAt?: string;
+  readonly errorKind?: string;
+  readonly reported?: boolean;
+}
+
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -107,7 +115,8 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
     const migrations = await dataSource.runMigrations({ transaction: "each" });
     if (
       !migrations.some(
-        (migration) => migration.name === "HardenSyncOutboxWorker1783310000000",
+        (migration) =>
+          migration.name === "AddTaskSyncTerminalFailureMarker1783340000000",
       )
     ) {
       throw new Error("TaskSync Outbox store suite did not execute the full migration chain");
@@ -235,6 +244,38 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
            "claimedBy" = $3
        WHERE "id" = $1`,
       [outboxId, attempts, fencingToken, lease],
+    );
+  }
+
+  async function makeFailed(
+    outboxId: string,
+    options: FailedOutboxOptions = {},
+  ): Promise<void> {
+    const processedAt = options.processedAt ?? "2026-07-14T00:00:00.000Z";
+    const createdAt = options.createdAt ?? "2026-07-13T00:00:00.000Z";
+    await dataSource.query(
+      `UPDATE "sync_outbox"
+       SET "status" = 'failed',
+           "attempts" = $2,
+           "nextAttemptAt" = NULL,
+           "lastErrorSummary" = 'safe terminal failure',
+           "lastErrorKind" = $3,
+           "lastErrorRetriable" = true,
+           "processedAt" = $4::timestamptz,
+           "leaseUntil" = NULL,
+           "claimedBy" = NULL,
+           "terminalFailureReportedAt" = CASE WHEN $5::boolean THEN $4::timestamptz ELSE NULL END,
+           "createdAt" = $6::timestamptz,
+           "updatedAt" = $4::timestamptz
+       WHERE "id" = $1`,
+      [
+        outboxId,
+        options.attempts ?? 1,
+        options.errorKind ?? "server_error",
+        processedAt,
+        options.reported ?? false,
+        createdAt,
+      ],
     );
   }
 
@@ -587,6 +628,140 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
       expect(wakeup.dbNow).toEqual(expect.any(Date));
       expect(wakeup.nextAttemptAt).toEqual(expect.any(Date));
     }
+  });
+
+  it("lists only unreported terminal failures through a closed projection", async () => {
+    const pending = await seedPendingOutbox();
+    const retry = await seedPendingOutbox();
+    const succeeded = await seedPendingOutbox();
+    const marked = await seedPendingOutbox();
+    const unreported = await seedPendingOutbox();
+    await makeRetryWait(retry.outboxId, 1, "future");
+    const successFence = randomUUID();
+    await store.claimOne(succeeded.outboxId, 1, successFence, 120);
+    await store.settleSuccess(succeeded.outboxId, 1, successFence, {
+      resourceId: "reported-resource",
+    });
+    await makeFailed(marked.outboxId, { reported: true });
+    await makeFailed(unreported.outboxId);
+
+    const failures = await store.listUnreportedTerminalFailures(10);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toEqual({
+      outboxId: unreported.outboxId,
+      bindingId: unreported.bindingId,
+      runId: unreported.runId,
+      attempt: 1,
+      operation: "upsert",
+      payload: {
+        operation: "upsert",
+        target: "document",
+        changedFields: ["title"],
+      },
+      errorKind: "server_error",
+      errorRetriable: true,
+      processedAt: new Date("2026-07-14T00:00:00.000Z"),
+      createdAt: new Date("2026-07-13T00:00:00.000Z"),
+    });
+    expect(Object.isFrozen(failures)).toBe(true);
+    expect(Object.isFrozen(failures[0])).toBe(true);
+    expect(Object.isFrozen(failures[0]?.payload)).toBe(true);
+    expect([pending.outboxId, retry.outboxId, succeeded.outboxId, marked.outboxId])
+      .not.toContain(failures[0]?.outboxId);
+  });
+
+  it("keeps the terminal reporting marker aligned with its entity", async () => {
+    const schemaLog = await dataSource.driver.createSchemaBuilder().log();
+    const markerQueries = [
+      ...schemaLog.upQueries.map(({ query }) => query),
+      ...schemaLog.downQueries.map(({ query }) => query),
+    ].filter(
+      (query) =>
+        query.includes("terminalFailureReportedAt") ||
+        query.includes("idx_sync_outbox_unreported_terminal_failure"),
+    );
+
+    expect(markerQueries).toEqual([]);
+  });
+
+  it("orders and bounds unreported terminal failures by processed, created and id", async () => {
+    const first = await seedPendingOutbox();
+    const second = await seedPendingOutbox();
+    const tiedA = await seedPendingOutbox();
+    const tiedB = await seedPendingOutbox();
+    await makeFailed(first.outboxId, {
+      processedAt: "2026-07-14T00:00:00.000Z",
+      createdAt: "2026-07-13T03:00:00.000Z",
+    });
+    await makeFailed(second.outboxId, {
+      processedAt: "2026-07-14T01:00:00.000Z",
+      createdAt: "2026-07-13T00:00:00.000Z",
+    });
+    for (const tied of [tiedA, tiedB]) {
+      await makeFailed(tied.outboxId, {
+        processedAt: "2026-07-14T01:00:00.000Z",
+        createdAt: "2026-07-13T01:00:00.000Z",
+      });
+    }
+    const tiedIds = [tiedA.outboxId, tiedB.outboxId].sort();
+
+    expect((await store.listUnreportedTerminalFailures(3)).map(({ outboxId }) => outboxId))
+      .toEqual([first.outboxId, second.outboxId, tiedIds[0]]);
+    expect((await store.listUnreportedTerminalFailures(10)).map(({ outboxId }) => outboxId))
+      .toEqual([first.outboxId, second.outboxId, ...tiedIds]);
+  });
+
+  it("marks a terminal failure once with PostgreSQL time without changing lifecycle facts", async () => {
+    const terminal = await seedPendingOutbox();
+    await makeFailed(terminal.outboxId, { attempts: 4 });
+    const before = singleRow(await dataSource.query(
+      `SELECT clock_timestamp() AS "dbNow"`,
+    ));
+
+    await expect(store.markTerminalFailureReported(terminal.outboxId)).resolves.toBe(true);
+    const after = singleRow(await dataSource.query(
+      `SELECT clock_timestamp() AS "dbNow"`,
+    ));
+    const row = singleRow(await dataSource.query(
+      `SELECT "status"::text, "attempts", "terminalFailureReportedAt"
+       FROM "sync_outbox" WHERE "id" = $1`,
+      [terminal.outboxId],
+    ));
+    expect(row).toMatchObject({ status: "failed", attempts: 4 });
+    expect(row.terminalFailureReportedAt).toBeInstanceOf(Date);
+    expect((row.terminalFailureReportedAt as Date).valueOf())
+      .toBeGreaterThanOrEqual((before.dbNow as Date).valueOf());
+    expect((row.terminalFailureReportedAt as Date).valueOf())
+      .toBeLessThanOrEqual((after.dbNow as Date).valueOf());
+    const firstMarker = (row.terminalFailureReportedAt as Date).valueOf();
+
+    await expect(store.markTerminalFailureReported(terminal.outboxId)).resolves.toBe(false);
+    const repeated = singleRow(await dataSource.query(
+      `SELECT "terminalFailureReportedAt" FROM "sync_outbox" WHERE "id" = $1`,
+      [terminal.outboxId],
+    ));
+    expect((repeated.terminalFailureReportedAt as Date).valueOf()).toBe(firstMarker);
+  });
+
+  it("allows only one concurrent terminal reporting marker winner", async () => {
+    const terminal = await seedPendingOutbox();
+    await makeFailed(terminal.outboxId);
+
+    const winners = await Promise.all([
+      store.markTerminalFailureReported(terminal.outboxId),
+      store.markTerminalFailureReported(terminal.outboxId),
+    ]);
+    expect(winners.sort()).toEqual([false, true]);
+    expect(await store.listUnreportedTerminalFailures(10)).toEqual([]);
+  });
+
+  it("fails closed when PostgreSQL contains an unknown terminal error kind", async () => {
+    const terminal = await seedPendingOutbox();
+    await makeFailed(terminal.outboxId, { errorKind: "unsafe_secret_kind" });
+
+    await expect(store.listUnreportedTerminalFailures(10)).rejects.toThrow(
+      "terminal failure errorKind is invalid",
+    );
   });
 
   it("lets PostgreSQL reject cross-binding runs and lifecycle attempt five", async () => {

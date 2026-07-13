@@ -8,6 +8,7 @@ import {
   TaskSyncOutboxExecutionError,
   type TaskSyncOutboxAttempt,
   type TaskSyncOutboxExecutionClaim,
+  type TaskSyncOutboxExecutionErrorKind,
 } from "./task-sync-outbox-contracts";
 import {
   decideTaskSyncOutboxRetry,
@@ -40,6 +41,37 @@ export interface TaskSyncOutboxWakeup {
   readonly dbNow: Date;
   readonly nextAttemptAt: Date;
 }
+
+export interface TaskSyncUnreportedTerminalFailure {
+  readonly outboxId: string;
+  readonly bindingId: string;
+  readonly runId: string;
+  readonly attempt: TaskSyncOutboxAttempt;
+  readonly operation: SyncOutboxOperation;
+  readonly payload: SyncOperationPayload;
+  readonly errorKind: TaskSyncOutboxExecutionErrorKind;
+  readonly errorRetriable: boolean;
+  readonly processedAt: Date;
+  readonly createdAt: Date;
+}
+
+const TERMINAL_FAILURE_ERROR_KINDS: ReadonlySet<string> = new Set([
+  "auth_error",
+  "forbidden",
+  "not_found",
+  "conflict",
+  "rate_limited",
+  "server_error",
+  "network_error",
+  "timeout",
+  "aborted",
+  "invalid_response",
+  "upstream_error",
+  "execution_timeout",
+  "invalid_execution_result",
+  "internal_error",
+  "lease_expired",
+]);
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -155,6 +187,80 @@ function requireOperation(value: unknown): SyncOutboxOperation {
     throw new Error("TaskSync Outbox operation is invalid");
   }
   return value;
+}
+
+function requireBoolean(value: unknown, field: string): boolean {
+  if (typeof value !== "boolean") {
+    throw new Error(`TaskSync Outbox ${field} is invalid`);
+  }
+  return value;
+}
+
+function requireTerminalFailureErrorKind(
+  value: unknown,
+): TaskSyncOutboxExecutionErrorKind {
+  if (typeof value !== "string" || !TERMINAL_FAILURE_ERROR_KINDS.has(value)) {
+    throw new Error("TaskSync Outbox terminal failure errorKind is invalid");
+  }
+  return value as TaskSyncOutboxExecutionErrorKind;
+}
+
+function decodeTerminalFailures(
+  value: unknown,
+): readonly TaskSyncUnreportedTerminalFailure[] {
+  if (!Array.isArray(value)) {
+    throw new Error("TaskSync Outbox terminal failures are invalid");
+  }
+  return Object.freeze(
+    value.map((row) => {
+      if (!isRecord(row)) {
+        throw new Error("TaskSync Outbox terminal failure row is invalid");
+      }
+      const attempt = requireInteger(row.attempt, "terminal failure attempt");
+      if (!isTaskSyncOutboxAttempt(attempt)) {
+        throw new Error("TaskSync Outbox terminal failure attempt is invalid");
+      }
+      const operation = requireOperation(row.operation);
+      const payload = decodePayload(row.payload);
+      if (payload.operation !== operation) {
+        throw new Error("TaskSync Outbox terminal failure payload is invalid");
+      }
+      return Object.freeze({
+        outboxId: requireUuid(row.outboxId, "terminal failure outboxId"),
+        bindingId: requireUuid(row.bindingId, "terminal failure bindingId"),
+        runId: requireUuid(row.runId, "terminal failure runId"),
+        attempt,
+        operation,
+        payload,
+        errorKind: requireTerminalFailureErrorKind(row.errorKind),
+        errorRetriable: requireBoolean(
+          row.errorRetriable,
+          "terminal failure errorRetriable",
+        ),
+        processedAt: requireDate(
+          row.processedAt,
+          "terminal failure processedAt",
+        ),
+        createdAt: requireDate(row.createdAt, "terminal failure createdAt"),
+      });
+    }),
+  );
+}
+
+function decodeTerminalFailureMark(value: unknown, outboxId: string): boolean {
+  const rows = commandRows(value);
+  if (!Array.isArray(rows)) {
+    throw new Error("TaskSync Outbox terminal failure mark is invalid");
+  }
+  if (rows.length === 0) return false;
+  if (
+    rows.length !== 1 ||
+    !isRecord(rows[0]) ||
+    requireUuid(rows[0].outboxId, "terminal failure mark outboxId") !== outboxId
+  ) {
+    throw new Error("TaskSync Outbox terminal failure mark is invalid");
+  }
+  return true;
 }
 
 function decodeClaimRows(value: unknown): TaskSyncOutboxClaimedExecution | null {
@@ -310,6 +416,54 @@ const LEASE_EXPIRED_ERROR = TaskSyncOutboxExecutionError.create({
 @Injectable()
 export class TaskSyncOutboxStore {
   constructor(private readonly dataSource: DataSource) {}
+
+  async listUnreportedTerminalFailures(
+    batchSize: number,
+  ): Promise<readonly TaskSyncUnreportedTerminalFailure[]> {
+    const limit = requireBatchSize(batchSize);
+    const rows: unknown = await this.dataSource.query(
+      `SELECT
+         "outbox"."id" AS "outboxId",
+         "outbox"."bindingId" AS "bindingId",
+         "outbox"."runId" AS "runId",
+         "outbox"."attempts" AS "attempt",
+         "outbox"."operation"::text AS "operation",
+         "outbox"."payload" AS "payload",
+         "outbox"."lastErrorKind" AS "errorKind",
+         "outbox"."lastErrorRetriable" AS "errorRetriable",
+         "outbox"."processedAt" AS "processedAt",
+         "outbox"."createdAt" AS "createdAt"
+       FROM "sync_outbox" AS "outbox"
+       WHERE "outbox"."status" = 'failed'
+         AND "outbox"."terminalFailureReportedAt" IS NULL
+       ORDER BY
+         "outbox"."processedAt",
+         "outbox"."createdAt",
+         "outbox"."id"
+       LIMIT $1::integer`,
+      [limit],
+    );
+    return decodeTerminalFailures(rows);
+  }
+
+  async markTerminalFailureReported(outboxId: string): Promise<boolean> {
+    const id = requireUuid(outboxId, "outboxId");
+    const rows: unknown = await this.dataSource.query(
+      `WITH "db_clock" AS MATERIALIZED (
+         SELECT clock_timestamp() AS "dbNow"
+       )
+       UPDATE "sync_outbox" AS "outbox"
+       SET "terminalFailureReportedAt" = "db_clock"."dbNow",
+           "updatedAt" = "db_clock"."dbNow"
+       FROM "db_clock"
+       WHERE "outbox"."id" = $1::uuid
+         AND "outbox"."status" = 'failed'
+         AND "outbox"."terminalFailureReportedAt" IS NULL
+       RETURNING "outbox"."id" AS "outboxId"`,
+      [id],
+    );
+    return decodeTerminalFailureMark(rows, id);
+  }
 
   async claimOne(
     outboxId: string,
