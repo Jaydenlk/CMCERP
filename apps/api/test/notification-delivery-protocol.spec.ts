@@ -24,6 +24,8 @@ type ResponseMode =
   | { readonly kind: "status"; readonly status: number }
   | { readonly kind: "invalid_json" }
   | { readonly kind: "missing_id" }
+  | { readonly kind: "resend_conflict"; readonly name: string }
+  | { readonly kind: "resend_conflict_bad_json" }
   | { readonly kind: "hold" };
 
 async function readRequest(request: IncomingMessage): Promise<RecordedRequest> {
@@ -161,6 +163,15 @@ class NotificationProtocolServer {
   private respondResend(request: RecordedRequest, response: ServerResponse): void {
     const mode = this.resendMode;
     if (mode.kind === "hold") return;
+    if (mode.kind === "resend_conflict") {
+      sendJson(response, 409, { name: mode.name, message: "sensitive upstream body" });
+      return;
+    }
+    if (mode.kind === "resend_conflict_bad_json") {
+      response.writeHead(409, { "content-type": "application/json", connection: "close" });
+      response.end("not-json");
+      return;
+    }
     if (mode.kind === "invalid_json") {
       response.writeHead(200, { "content-type": "application/json", connection: "close" });
       response.end("not-json");
@@ -328,7 +339,6 @@ describe("notification delivery clients over real local HTTP sockets", () => {
     [400, "invalid_response"],
     [401, "auth_error"],
     [403, "forbidden"],
-    [409, "idempotency_conflict"],
     [429, "rate_limited"],
     [500, "server_error"],
     [503, "server_error"],
@@ -341,6 +351,49 @@ describe("notification delivery clients over real local HTTP sockets", () => {
       html: "safe",
       idempotencyKey: PROVIDER_KEY,
     })).rejects.toMatchObject<Partial<ResendHttpError>>({ kind });
+  });
+
+  it.each([
+    ["invalid_idempotent_request", false],
+    ["concurrent_idempotent_requests", true],
+  ] as const)(
+    "classifies Resend 409 %s as an idempotency conflict with retriable=%s",
+    async (name, retriable) => {
+      simulator.resendMode = { kind: "resend_conflict", name };
+      await expect(resend().send({
+        from: "notify@example.com",
+        to: "recipient@example.com",
+        subject: "safe",
+        html: "safe",
+        idempotencyKey: PROVIDER_KEY,
+      })).rejects.toMatchObject({
+        kind: "idempotency_conflict",
+        retriable,
+        status: 409,
+      });
+    },
+  );
+
+  it("rejects an unknown Resend 409 name as an invalid response", async () => {
+    simulator.resendMode = { kind: "resend_conflict", name: "unknown_conflict" };
+    await expect(resend().send({
+      from: "notify@example.com",
+      to: "recipient@example.com",
+      subject: "safe",
+      html: "safe",
+      idempotencyKey: PROVIDER_KEY,
+    })).rejects.toMatchObject({ kind: "invalid_response", retriable: false });
+  });
+
+  it("rejects malformed Resend 409 JSON as an invalid response", async () => {
+    simulator.resendMode = { kind: "resend_conflict_bad_json" };
+    await expect(resend().send({
+      from: "notify@example.com",
+      to: "recipient@example.com",
+      subject: "safe",
+      html: "safe",
+      idempotencyKey: PROVIDER_KEY,
+    })).rejects.toMatchObject({ kind: "invalid_response", retriable: false });
   });
 
   it("rejects invalid Feishu success JSON", async () => {

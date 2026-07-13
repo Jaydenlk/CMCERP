@@ -34,12 +34,29 @@ export interface ResendHttpClientOptions {
 function classifyStatus(status: number): ResendHttpError {
   if (status === 401) return new ResendHttpError("auth_error", false, status);
   if (status === 403) return new ResendHttpError("forbidden", false, status);
-  if (status === 409) {
-    return new ResendHttpError("idempotency_conflict", false, status);
-  }
   if (status === 429) return new ResendHttpError("rate_limited", true, status);
   if (status >= 500) return new ResendHttpError("server_error", true, status);
   return new ResendHttpError("invalid_response", false, status);
+}
+
+function classifyIdempotencyConflict(text: string): ResendHttpError {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text) as unknown;
+  } catch {
+    return new ResendHttpError("invalid_response", false, 409);
+  }
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    return new ResendHttpError("invalid_response", false, 409);
+  }
+  const name = Reflect.get(payload, "name");
+  if (name === "invalid_idempotent_request") {
+    return new ResendHttpError("idempotency_conflict", false, 409);
+  }
+  if (name === "concurrent_idempotent_requests") {
+    return new ResendHttpError("idempotency_conflict", true, 409);
+  }
+  return new ResendHttpError("invalid_response", false, 409);
 }
 
 function parseResponse(payload: unknown): ResendSendResult {
@@ -102,7 +119,11 @@ export class ResendHttpClient implements ResendMailClient {
         signal: controller.signal,
       });
       const text = await response.text();
-      if (!response.ok) throw classifyStatus(response.status);
+      if (!response.ok) {
+        throw response.status === 409
+          ? classifyIdempotencyConflict(text)
+          : classifyStatus(response.status);
+      }
       let payload: unknown;
       try {
         payload = JSON.parse(text) as unknown;
