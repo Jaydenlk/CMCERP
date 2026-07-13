@@ -10,6 +10,7 @@ import type {
 import type { JsonValue } from "./entities/sync-snapshot.entity";
 
 export const TASK_SYNC_OUTBOX_JOB_NAME = "task-sync-outbox-execute";
+export const TASK_SYNC_OUTBOX_MAX_RETRY_AFTER_SECONDS = 86_400;
 export const TASK_SYNC_OUTBOX_EXECUTION_PORT = Symbol(
   "TASK_SYNC_OUTBOX_EXECUTION_PORT",
 );
@@ -49,8 +50,10 @@ export interface TaskSyncOutboxExecutionPort {
 
 export type TaskSyncOutboxExecutionErrorKind =
   | FeishuErrorKind
+  | "execution_timeout"
   | "invalid_execution_result"
-  | "internal_error";
+  | "internal_error"
+  | "lease_expired";
 
 const UUID_V4 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -95,17 +98,27 @@ function safeOptionalProviderIdentifier(
 }
 
 function safeRetryAfterSeconds(value: number | undefined): number | undefined {
-  return value !== undefined && Number.isSafeInteger(value) && value >= 0
+  return value !== undefined &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= TASK_SYNC_OUTBOX_MAX_RETRY_AFTER_SECONDS
     ? value
     : undefined;
 }
 
 function safeSummary(kind: TaskSyncOutboxExecutionErrorKind): string {
-  return kind === "internal_error"
-    ? "Task sync executor failed unexpectedly"
-    : kind === "invalid_execution_result"
-      ? "Task sync executor returned an invalid execution result"
-      : `Task sync provider request failed (${kind})`;
+  switch (kind) {
+    case "execution_timeout":
+      return "Task sync executor exceeded its execution timeout";
+    case "internal_error":
+      return "Task sync executor failed unexpectedly";
+    case "invalid_execution_result":
+      return "Task sync executor returned an invalid execution result";
+    case "lease_expired":
+      return "Task sync Outbox execution lease expired";
+    default:
+      return `Task sync provider request failed (${kind})`;
+  }
 }
 
 export class TaskSyncOutboxExecutionError extends Error {

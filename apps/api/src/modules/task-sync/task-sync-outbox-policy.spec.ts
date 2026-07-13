@@ -47,6 +47,15 @@ describe("TaskSync Outbox retry policy", () => {
     ).toEqual({ action: "retry", nextAttempt: 3, delaySeconds: 420 });
   });
 
+  it("accepts the verified 86400-second Retry-After boundary", () => {
+    expect(
+      decideTaskSyncOutboxRetry(1, {
+        retriable: true,
+        retryAfterSeconds: 86_400,
+      }),
+    ).toEqual({ action: "retry", nextAttempt: 2, delaySeconds: 86_400 });
+  });
+
   it("fails terminally after the fourth execution attempt", () => {
     expect(
       decideTaskSyncOutboxRetry(4, {
@@ -68,7 +77,7 @@ describe("TaskSync Outbox retry policy", () => {
     ).toThrow("attempt");
   });
 
-  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+  it.each([-1, 1.5, 86_401, Number.NaN, Number.POSITIVE_INFINITY])(
     "rejects invalid Retry-After %s",
     (retryAfterSeconds) => {
       expect(() =>
@@ -178,6 +187,32 @@ describe("TaskSync Outbox executor boundary", () => {
     });
   });
 
+  it("preserves 86400 seconds and sanitizes a larger Retry-After", () => {
+    const atBoundary = new TaskSyncOutboxExecutionError(
+      "rate_limited",
+      true,
+      undefined,
+      86_400,
+    );
+    const aboveBoundary = classifyTaskSyncOutboxExecutionError(
+      new FeishuApiError(
+        "rate_limited",
+        true,
+        429,
+        1254290,
+        undefined,
+        86_401,
+      ),
+    );
+
+    expect(atBoundary.retryAfterSeconds).toBe(86_400);
+    expect(aboveBoundary).toMatchObject({
+      kind: "rate_limited",
+      retriable: true,
+    });
+    expect(aboveBoundary.retryAfterSeconds).toBeUndefined();
+  });
+
   it("preserves a closed execution error", () => {
     const original = new TaskSyncOutboxExecutionError(
       "timeout",
@@ -187,6 +222,37 @@ describe("TaskSync Outbox executor boundary", () => {
     );
 
     expect(classifyTaskSyncOutboxExecutionError(original)).toBe(original);
+  });
+
+  it.each([
+    [
+      "execution_timeout",
+      "Task sync executor exceeded its execution timeout",
+    ],
+    ["lease_expired", "Task sync Outbox execution lease expired"],
+  ] as const)(
+    "keeps worker failure kind %s distinct and safely retriable",
+    (kind, safeSummary) => {
+      const error = new TaskSyncOutboxExecutionError(kind, true);
+
+      expect(error).toMatchObject({ kind, retriable: true, safeSummary });
+    },
+  );
+
+  it("does not conflate a worker timeout with Feishu caller abort", () => {
+    const workerTimeout = new TaskSyncOutboxExecutionError(
+      "execution_timeout",
+      true,
+    );
+    const feishuAbort = classifyTaskSyncOutboxExecutionError(
+      new FeishuApiError("aborted", false),
+    );
+
+    expect(workerTimeout).toMatchObject({
+      kind: "execution_timeout",
+      retriable: true,
+    });
+    expect(feishuAbort).toMatchObject({ kind: "aborted", retriable: false });
   });
 
   it("turns an unknown exception into a safe non-retriable error", () => {

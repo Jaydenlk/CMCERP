@@ -1,4 +1,5 @@
 import {
+  TASK_SYNC_OUTBOX_MAX_RETRY_AFTER_SECONDS,
   isTaskSyncOutboxAttempt,
   isTaskSyncOutboxId,
   type TaskSyncOutboxAttempt,
@@ -46,8 +47,15 @@ function requireAttempt(value: number): TaskSyncOutboxAttempt {
 }
 
 function requireRetryAfterSeconds(value: number | undefined): void {
-  if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
-    throw new Error("TaskSync Outbox Retry-After must be a non-negative duration");
+  if (
+    value !== undefined &&
+    (!Number.isSafeInteger(value) ||
+      value < 0 ||
+      value > TASK_SYNC_OUTBOX_MAX_RETRY_AFTER_SECONDS)
+  ) {
+    throw new Error(
+      "TaskSync Outbox Retry-After must be an integer from 0 through 86400 seconds",
+    );
   }
 }
 
