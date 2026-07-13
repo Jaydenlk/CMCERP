@@ -74,10 +74,33 @@ function optionalChildren(block: Record<string, unknown>): string[] {
   });
 }
 
+const DEFAULT_TEXT_STYLE: Readonly<Record<string, unknown>> = {
+  align: 1,
+  folded: false,
+};
+const DEFAULT_TEXT_ELEMENT_STYLE: Readonly<Record<string, unknown>> = {
+  bold: false,
+  inline_code: false,
+  italic: false,
+  strikethrough: false,
+  underline: false,
+};
+
+function containsOnlyDefaults(
+  value: Record<string, unknown>,
+  defaults: Readonly<Record<string, unknown>>,
+): boolean {
+  return Object.entries(value).every(
+    ([key, entry]) => Object.hasOwn(defaults, key) && defaults[key] === entry,
+  );
+}
+
 function supportsOverwrite(blockType: number, content: Record<string, unknown>): boolean {
   if (blockType !== 2) return false;
   const style = content.style;
-  if (style !== undefined && Object.keys(requiredRecord(style)).length > 0) return false;
+  if (style !== undefined && !containsOnlyDefaults(requiredRecord(style), DEFAULT_TEXT_STYLE)) {
+    return false;
+  }
   const elements = requiredArray(content, "elements");
   return elements.every((value) => {
     const element = requiredRecord(value);
@@ -86,7 +109,8 @@ function supportsOverwrite(blockType: number, content: Record<string, unknown>):
     const textRun = requiredRecord(element, "text_run");
     requiredString(textRun, "content");
     const textStyle = textRun.text_element_style;
-    return textStyle === undefined || Object.keys(requiredRecord(textStyle)).length === 0;
+    return textStyle === undefined
+      || containsOnlyDefaults(requiredRecord(textStyle), DEFAULT_TEXT_ELEMENT_STYLE);
   });
 }
 

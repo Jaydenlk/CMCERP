@@ -788,7 +788,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
             block_id: "doccn-a",
             block_type: 1,
             parent_id: "",
-            children: ["blk-a", "blk-opaque"],
+            children: ["blk-a", "blk-plain", "blk-opaque"],
             page: { elements: [], style: {} },
           }],
           has_more: true,
@@ -815,6 +815,25 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
                 { mention_user: { user_id: "ou-a", text_element_style: {} } },
                 { equation: { content: "x^2", text_element_style: {} } },
               ],
+            },
+          }, {
+            block_id: "blk-plain",
+            parent_id: "doccn-a",
+            block_type: 2,
+            text: {
+              style: { align: 1, folded: false },
+              elements: [{
+                text_run: {
+                  content: "普通文本",
+                  text_element_style: {
+                    bold: false,
+                    inline_code: false,
+                    italic: false,
+                    strikethrough: false,
+                    underline: false,
+                  },
+                },
+              }],
             },
           }, {
             block_id: "blk-opaque",
@@ -854,7 +873,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       blocks: [{
         blockId: "doccn-a",
         blockType: 1,
-        children: ["blk-a", "blk-opaque"],
+        children: ["blk-a", "blk-plain", "blk-opaque"],
         contentKey: "page",
       }, {
         blockId: "blk-a",
@@ -862,6 +881,13 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         parentId: "doccn-a",
         children: [],
         contentKey: "text",
+      }, {
+        blockId: "blk-plain",
+        blockType: 2,
+        parentId: "doccn-a",
+        children: [],
+        contentKey: "text",
+        overwriteSupported: true,
       }, {
         blockId: "blk-opaque",
         blockType: 27,
