@@ -175,6 +175,8 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
   let socketCalls: readonly Readonly<Record<string, unknown>>[] = [];
   const retriableOutboxes = new Set<string>();
   const slowOutboxes = new Set<string>();
+  const heldOutboxes = new Set<string>();
+  const heldResponses = new Map<string, () => void>();
   const providerResults = new Map<string, ProviderResult>();
   let providerSideEffects = 0;
   const contexts: WorkerContext[] = [];
@@ -241,8 +243,15 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
           });
           providerResults.set(body.idempotencyKey, providerResult);
         }
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify(providerResult));
+        const release = (): void => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify(providerResult));
+        };
+        if (typeof body.outboxId === "string" && heldOutboxes.has(body.outboxId)) {
+          heldResponses.set(body.outboxId, release);
+          return;
+        }
+        release();
       });
     });
     await new Promise<void>((resolveListen, rejectListen) => {
@@ -265,6 +274,9 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     socketCalls = [];
     retriableOutboxes.clear();
     slowOutboxes.clear();
+    for (const release of heldResponses.values()) release();
+    heldResponses.clear();
+    heldOutboxes.clear();
     providerResults.clear();
     providerSideEffects = 0;
     await setup.query(
@@ -522,7 +534,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     ]);
   });
 
-  it("uses two real workers while duplicate wakeups still claim and execute once", async () => {
+  it("delivers duplicate transport jobs to two real workers while PostgreSQL claims and executes once", async () => {
     const first = await createWorkerContext();
     const second = await createWorkerContext();
     const firstWorker = first.module.get(TaskSyncOutboxWorker).worker;
@@ -530,12 +542,53 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     expect(firstWorker).not.toBe(secondWorker);
     await Promise.all([firstWorker.waitUntilReady(), secondWorker.waitUntilReady()]);
     const seeded = await seedPendingOutbox();
+    heldOutboxes.add(seeded.outboxId);
+    const activeDeliveries: Array<{
+      readonly worker: "first" | "second";
+      readonly jobId: string;
+    }> = [];
+    firstWorker.on("active", (job) =>
+      activeDeliveries.push({ worker: "first", jobId: job.id ?? "" }),
+    );
+    secondWorker.on("active", (job) =>
+      activeDeliveries.push({ worker: "second", jobId: job.id ?? "" }),
+    );
+    // Production always uses the stable attempt ID. These two test-only IDs
+    // deliberately model duplicate transport delivery so Bull cannot suppress
+    // the second job before PostgreSQL's claim predicate is exercised.
+    const firstTransportId = `duplicate-a-${randomUUID()}`;
+    const secondTransportId = `duplicate-b-${randomUUID()}`;
+    const duplicateData = {
+      outboxId: seeded.outboxId,
+      expectedAttempt: 1,
+    } as const;
+    const options = { removeOnComplete: true, removeOnFail: true } as const;
 
     await Promise.all([
-      first.recovery.runOnce(),
-      second.recovery.runOnce(),
-      first.recovery.runOnce(),
+      first.queue.add(TASK_SYNC_OUTBOX_JOB_NAME, duplicateData, {
+        ...options,
+        jobId: firstTransportId,
+      }),
+      first.queue.add(TASK_SYNC_OUTBOX_JOB_NAME, duplicateData, {
+        ...options,
+        jobId: secondTransportId,
+      }),
     ]);
+
+    await waitFor(async () =>
+      activeDeliveries.length === 2 && heldResponses.has(seeded.outboxId),
+    );
+    expect(new Set(activeDeliveries.map((delivery) => delivery.worker))).toEqual(
+      new Set(["first", "second"]),
+    );
+    expect(new Set(activeDeliveries.map((delivery) => delivery.jobId))).toEqual(
+      new Set([firstTransportId, secondTransportId]),
+    );
+    const release = heldResponses.get(seeded.outboxId);
+    if (!release) throw new Error("Expected held provider response");
+    heldResponses.delete(seeded.outboxId);
+    heldOutboxes.delete(seeded.outboxId);
+    release();
 
     await waitFor(async () => {
       const row = singleRow(
@@ -543,7 +596,15 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
       );
       return row.status === "succeeded";
     });
+    await waitFor(async () => {
+      const jobs = await Promise.all([
+        first.queue.getJob(firstTransportId),
+        first.queue.getJob(secondTransportId),
+      ]);
+      return jobs.every((job) => job === undefined);
+    });
     expect(socketCalls).toHaveLength(1);
+    expect(providerSideEffects).toBe(1);
     expect(
       singleRow(
         await setup.query(`SELECT "attempts" FROM "sync_outbox" WHERE "id" = $1`, [seeded.outboxId]),
