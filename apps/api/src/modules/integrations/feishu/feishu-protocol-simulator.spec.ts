@@ -3,6 +3,10 @@ import { AddressInfo, Socket } from "node:net";
 import { FeishuAuthClient } from "./feishu-auth.client";
 import { FeishuApiError } from "./feishu-api.types";
 import { FeishuBitableClient } from "./feishu-bitable.client";
+import {
+  FEISHU_BITABLE_RECORD_CHANGED_EVENT_TYPE,
+  parseFeishuBitableRecordChangedEvent,
+} from "./feishu-bitable-record-changed.event";
 import { FeishuDocxClient } from "./feishu-docx.client";
 import {
   FEISHU_DRIVE_SUBSCRIBE_FILE_TYPES,
@@ -60,6 +64,31 @@ function sendJson(
     connection: "close",
   });
   response.end(JSON.stringify(body));
+}
+
+function bitableRecordChangedEnvelope(actionList: readonly unknown[]): Record<string, unknown> {
+  return {
+    schema: "2.0",
+    header: {
+      event_id: "evt-bitable-1",
+      event_type: "drive.file.bitable_record_changed_v1",
+      tenant_key: "tenant-a",
+      ignored_header_key: "ignored",
+    },
+    event: {
+      file_token: "bascn-a",
+      file_type: "bitable",
+      table_id: "tbl-a",
+      operator_id: {
+        open_id: "ou-editor",
+        union_id: "on-editor",
+        user_id: "user-editor",
+      },
+      action_list: actionList,
+      revision: 42,
+      ignored_event_key: "ignored",
+    },
+  };
 }
 
 class ProtocolSimulator {
@@ -358,6 +387,145 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
 
     await expect(drive.subscribeFileEvents("bascn-a", "bitable"))
       .rejects.toMatchObject({ kind: "invalid_response", retriable: false });
+  });
+
+  it("parses all official Bitable record actions without inventing a revision", () => {
+    const addedValue = "{\"type\":1,\"value\":[{\"text\":\"added\"}]}";
+    const editedBefore = "{\"type\":1,\"value\":[{\"text\":\"before\"}]}";
+    const editedAfter = "{\"type\":1,\"value\":[{\"text\":\"after\"}]}";
+    const deletedValue = "{\"type\":1,\"value\":[{\"text\":\"deleted\"}]}";
+    const parsed = parseFeishuBitableRecordChangedEvent(bitableRecordChangedEnvelope([
+      {
+        action: "record_added",
+        record_id: "rec-added",
+        after_value: [{
+          field_id: "fld-name",
+          field_value: addedValue,
+          ignored_field_key: "ignored",
+        }],
+        ignored_action_key: "ignored",
+      },
+      {
+        action: "record_edited",
+        record_id: "rec-edited",
+        before_value: [{ field_id: "fld-name", field_value: editedBefore }],
+        after_value: [{ field_id: "fld-name", field_value: editedAfter }],
+      },
+      {
+        action: "record_deleted",
+        record_id: "rec-deleted",
+        before_value: [{ field_id: "fld-name", field_value: deletedValue }],
+      },
+    ]));
+
+    expect(parsed).toEqual({
+      schema: "2.0",
+      eventId: "evt-bitable-1",
+      eventType: FEISHU_BITABLE_RECORD_CHANGED_EVENT_TYPE,
+      fileToken: "bascn-a",
+      fileType: "bitable",
+      tableId: "tbl-a",
+      operatorId: {
+        openId: "ou-editor",
+        unionId: "on-editor",
+        userId: "user-editor",
+      },
+      actions: [{
+        action: "record_added",
+        recordId: "rec-added",
+        afterValue: [{ fieldId: "fld-name", fieldValue: addedValue }],
+      }, {
+        action: "record_edited",
+        recordId: "rec-edited",
+        beforeValue: [{ fieldId: "fld-name", fieldValue: editedBefore }],
+        afterValue: [{ fieldId: "fld-name", fieldValue: editedAfter }],
+      }, {
+        action: "record_deleted",
+        recordId: "rec-deleted",
+        beforeValue: [{ fieldId: "fld-name", fieldValue: deletedValue }],
+      }],
+    });
+    expect(parsed).not.toHaveProperty("revision");
+  });
+
+  it.each([
+    ["record_added without after_value", { action: "record_added", record_id: "rec-a" }],
+    ["record_deleted without before_value", { action: "record_deleted", record_id: "rec-a" }],
+    ["record_edited without before_value", {
+      action: "record_edited",
+      record_id: "rec-a",
+      after_value: [],
+    }],
+    ["record_edited without after_value", {
+      action: "record_edited",
+      record_id: "rec-a",
+      before_value: [],
+    }],
+  ] as const)("rejects %s", (_name, action) => {
+    expect(() => parseFeishuBitableRecordChangedEvent(
+      bitableRecordChangedEnvelope([action]),
+    )).toThrow(FeishuApiError);
+  });
+
+  it.each([
+    ["schema", {
+      ...bitableRecordChangedEnvelope([]),
+      schema: "1.0",
+    }],
+    ["event id", {
+      ...bitableRecordChangedEnvelope([]),
+      header: { event_type: "drive.file.bitable_record_changed_v1" },
+    }],
+    ["event type", {
+      ...bitableRecordChangedEnvelope([]),
+      header: { event_id: "evt-a", event_type: "drive.file.other_v1" },
+    }],
+    ["file type", {
+      ...bitableRecordChangedEnvelope([]),
+      event: {
+        file_token: "doccn-a",
+        file_type: "docx",
+        table_id: "tbl-a",
+        operator_id: { open_id: "ou-a" },
+        action_list: [],
+      },
+    }],
+    ["operator identity", {
+      ...bitableRecordChangedEnvelope([]),
+      event: {
+        file_token: "bascn-a",
+        file_type: "bitable",
+        table_id: "tbl-a",
+        operator_id: {},
+        action_list: [],
+      },
+    }],
+  ] as const)("rejects an invalid Bitable event %s", (_name, payload) => {
+    expect(() => parseFeishuBitableRecordChangedEvent(payload)).toThrow(FeishuApiError);
+  });
+
+  it.each([
+    ["unknown action", { action: "record_archived", record_id: "rec-a" }],
+    ["missing record id", { action: "record_added", after_value: [] }],
+    ["non-array field values", {
+      action: "record_added",
+      record_id: "rec-a",
+      after_value: {},
+    }],
+    ["missing field id", {
+      action: "record_added",
+      record_id: "rec-a",
+      after_value: [{ field_value: "{}" }],
+    }],
+    ["non-string field value", {
+      action: "record_added",
+      record_id: "rec-a",
+      after_value: [{ field_id: "fld-a", field_value: {} }],
+    }],
+  ] as const)("rejects a Bitable action with %s", (_name, action) => {
+    expect(() => parseFeishuBitableRecordChangedEvent(
+      bitableRecordChangedEnvelope([action]),
+    )).toThrow(FeishuApiError);
   });
 
   it("refreshes once after 401 and then performs the wiki lookup", async () => {
