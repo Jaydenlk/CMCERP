@@ -3,6 +3,7 @@ import { resolveFeishuIntegrationConfig } from "../../../config/external-integra
 import { FeishuAuthClient } from "./feishu-auth.client";
 import { FeishuBitableClient } from "./feishu-bitable.client";
 import { FeishuDocxClient } from "./feishu-docx.client";
+import { FeishuDriveClient } from "./feishu-drive.client";
 import { FeishuWikiClient } from "./feishu-wiki.client";
 
 export interface FeishuClients {
@@ -10,6 +11,7 @@ export interface FeishuClients {
   readonly wiki: FeishuWikiClient;
   readonly docx: FeishuDocxClient;
   readonly bitable: FeishuBitableClient;
+  readonly drive: FeishuDriveClient;
 }
 
 export interface FeishuClientSource {
@@ -33,6 +35,7 @@ export class FeishuClientProvider implements FeishuClientSource {
       wiki: new FeishuWikiClient({ baseUrl: config.baseUrl, auth }),
       docx: new FeishuDocxClient({ baseUrl: config.baseUrl, auth }),
       bitable: new FeishuBitableClient({ baseUrl: config.baseUrl, auth }),
+      drive: new FeishuDriveClient({ baseUrl: config.baseUrl, auth }),
     });
     return this.clients;
   }

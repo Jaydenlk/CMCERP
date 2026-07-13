@@ -4,6 +4,10 @@ import { FeishuAuthClient } from "./feishu-auth.client";
 import { FeishuApiError } from "./feishu-api.types";
 import { FeishuBitableClient } from "./feishu-bitable.client";
 import { FeishuDocxClient } from "./feishu-docx.client";
+import {
+  FEISHU_DRIVE_SUBSCRIBE_FILE_TYPES,
+  FeishuDriveClient,
+} from "./feishu-drive.client";
 import { FeishuWikiClient } from "./feishu-wiki.client";
 import { FeishuWriteProcessor } from "../../knowledge/queue/feishu-write.processor";
 import { KnowledgeItem } from "../../knowledge/entities/knowledge-item.entity";
@@ -169,6 +173,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     wiki: FeishuWikiClient;
     docx: FeishuDocxClient;
     bitable: FeishuBitableClient;
+    drive: FeishuDriveClient;
   } {
     const auth = new FeishuAuthClient({
       baseUrl,
@@ -182,6 +187,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       wiki: new FeishuWikiClient({ baseUrl, auth, timeoutMs: 5000 }),
       docx: new FeishuDocxClient({ baseUrl, auth, timeoutMs: 5000 }),
       bitable: new FeishuBitableClient({ baseUrl, auth, timeoutMs: 5000 }),
+      drive: new FeishuDriveClient({ baseUrl, auth, timeoutMs: 5000 }),
     };
   }
 
@@ -198,6 +204,160 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     now += 61_000;
     enqueueToken("token-2", 7200);
     expect(await auth.getTenantAccessToken()).toBe("token-2");
+  });
+
+  it("checks a single Drive permission with the official auth contract", async () => {
+    enqueueToken();
+    simulator.enqueue((request, response) => {
+      expect(request).toEqual({
+        method: "GET",
+        url: "/open-apis/drive/v1/permissions/doccn-a/members/auth?type=docx&action=edit",
+        authorization: "Bearer tenant-token",
+        contentType: undefined,
+        body: undefined,
+      });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: { auth_result: true },
+      });
+    });
+    const { drive } = clients();
+
+    await expect(drive.hasPermission("doccn-a", "docx", "edit")).resolves.toBe(true);
+  });
+
+  it.each([undefined, "true"])(
+    "rejects a non-boolean Drive auth_result value %p",
+    async (authResult) => {
+      enqueueToken();
+      simulator.enqueue((_request, response) => {
+        sendJson(response, 200, {
+          code: 0,
+          msg: "success",
+          data: authResult === undefined ? {} : { auth_result: authResult },
+        });
+      });
+      const { drive } = clients();
+
+      await expect(drive.hasPermission("doccn-a", "docx", "view"))
+        .rejects.toMatchObject({ kind: "invalid_response", retriable: false });
+    },
+  );
+
+  it("updates one Drive permission member with exact enums and notification disabled", async () => {
+    enqueueToken();
+    simulator.enqueue((request, response) => {
+      expect(request).toEqual({
+        method: "PUT",
+        url: "/open-apis/drive/v1/permissions/doccn-a/members/ou-member?type=docx&need_notification=false",
+        authorization: "Bearer tenant-token",
+        contentType: "application/json",
+        body: {
+          member_type: "openid",
+          perm: "view",
+          perm_type: "container",
+          type: "user",
+        },
+      });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          member: {
+            member_type: "openid",
+            member_id: "ou-member",
+            perm: "view",
+            perm_type: "container",
+            type: "user",
+          },
+        },
+      });
+    });
+    const { drive } = clients();
+
+    await expect(drive.updateMemberPermission({
+      token: "doccn-a",
+      fileType: "docx",
+      memberId: "ou-member",
+      memberType: "openid",
+      permission: "view",
+      permissionType: "container",
+      memberKind: "user",
+    })).resolves.toEqual({
+      memberType: "openid",
+      memberId: "ou-member",
+      permission: "view",
+      permissionType: "container",
+      memberKind: "user",
+    });
+  });
+
+  it("rejects an unknown permission enum in a Drive member response", async () => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          member: {
+            member_type: "openid",
+            member_id: "ou-member",
+            perm: "owner",
+          },
+        },
+      });
+    });
+    const { drive } = clients();
+
+    await expect(drive.updateMemberPermission({
+      token: "doccn-a",
+      fileType: "docx",
+      memberId: "ou-member",
+      memberType: "openid",
+      permission: "view",
+      permissionType: "container",
+      memberKind: "user",
+    })).rejects.toMatchObject({ kind: "invalid_response", retriable: false });
+  });
+
+  it("subscribes Bitable file events without a non-folder event_type", async () => {
+    enqueueToken();
+    simulator.enqueue((request, response) => {
+      expect(request).toEqual({
+        method: "POST",
+        url: "/open-apis/drive/v1/files/bascn-a/subscribe?file_type=bitable",
+        authorization: "Bearer tenant-token",
+        contentType: undefined,
+        body: undefined,
+      });
+      sendJson(response, 200, { code: 0, msg: "success", data: {} });
+    });
+    const { drive } = clients();
+
+    await expect(drive.subscribeFileEvents("bascn-a", "bitable")).resolves.toBeUndefined();
+  });
+
+  it("excludes folder from the Drive subscription contract", () => {
+    expect(FEISHU_DRIVE_SUBSCRIBE_FILE_TYPES).toEqual([
+      "doc",
+      "docx",
+      "sheet",
+      "bitable",
+      "file",
+      "slides",
+    ]);
+  });
+
+  it("rejects a Drive subscription success envelope without data", async () => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(response, 200, { code: 0, msg: "success" });
+    });
+    const { drive } = clients();
+
+    await expect(drive.subscribeFileEvents("bascn-a", "bitable"))
+      .rejects.toMatchObject({ kind: "invalid_response", retriable: false });
   });
 
   it("refreshes once after 401 and then performs the wiki lookup", async () => {
