@@ -145,6 +145,53 @@ describe("NotificationRequiredDeliveryStore (real PostgreSQL)", () => {
     expect(Number(oneRow(await dataSource.query(`SELECT count(*)::int AS count FROM "notification_records"`)).count)).toBe(2);
   });
 
+  it.each(["content", "rule", "recipient", "provider key"] as const)("fails closed when an existing delivery has conflicting immutable %s", async (field) => {
+    const input = preparation();
+    const rows = await store.prepareRequiredDeliveries(input);
+    const otherMemberId = randomUUID();
+    const digits = otherMemberId.replace(/\D/gu, "").padEnd(10, "0").slice(0, 10);
+    await dataSource.query(
+      `INSERT INTO "members" ("id", "name", "studentId", "grade", "phone", "department", "baseRole", "authProvider")
+       VALUES ($1, 'Conflicting Member', $2, '2026', $3, 'photo', 'staff', 'feishu_oauth')`,
+      [otherMemberId, `student-${otherMemberId}`, `1${digits}`],
+    );
+    await dataSource.query(
+      `INSERT INTO "notification_rules" (
+         "triggerEvent", "recipientRoleScope", "channelsInOrder", "quietHoursRespected", "aggregationMode"
+       ) VALUES ('task_dispatched', '{}', '{feishu}', false, 'realtime')
+       ON CONFLICT ("triggerEvent") DO NOTHING`,
+    );
+    if (field === "content") {
+      await dataSource.query(`UPDATE "notification_records" SET "content"=$2 WHERE "id"=$1`, [rows[0].id, "different persisted content"]);
+    } else if (field === "rule") {
+      const otherRuleId = String(oneRow(await dataSource.query(
+        `SELECT "id" FROM "notification_rules" WHERE "triggerEvent"='task_dispatched'`,
+      )).id);
+      await dataSource.query(`UPDATE "notification_records" SET "ruleId"=$2 WHERE "id"=$1`, [rows[0].id, otherRuleId]);
+    } else if (field === "recipient") {
+      await dataSource.query(`UPDATE "notification_records" SET "recipientMemberId"=$2 WHERE "id"=$1`, [rows[0].id, otherMemberId]);
+    } else {
+      await dataSource.query(`UPDATE "notification_records" SET "providerIdempotencyKey"=$2 WHERE "id"=$1`, [rows[0].id, "A".repeat(43)]);
+    }
+    const before = await dataSource.query(
+      `SELECT "id", "ruleId", "recipientMemberId", "channel"::text AS channel,
+              "content", "deliveryMode"::text AS "deliveryMode",
+              "deduplicationKey", "providerIdempotencyKey"
+       FROM "notification_records" ORDER BY "id"`,
+    );
+
+    await expect(store.prepareRequiredDeliveries(input)).rejects.toThrow(
+      "Required delivery immutable facts conflict",
+    );
+
+    expect(await dataSource.query(
+      `SELECT "id", "ruleId", "recipientMemberId", "channel"::text AS channel,
+              "content", "deliveryMode"::text AS "deliveryMode",
+              "deduplicationKey", "providerIdempotencyKey"
+       FROM "notification_records" ORDER BY "id"`,
+    )).toEqual(before);
+  });
+
   it("rolls back both rows when either persisted input is invalid", async () => {
     await expect(store.prepareRequiredDeliveries({ ...preparation(), ruleId: randomUUID() })).rejects.toThrow();
     expect(Number(oneRow(await dataSource.query(`SELECT count(*)::int AS count FROM "notification_records"`)).count)).toBe(0);
@@ -238,6 +285,76 @@ describe("NotificationRequiredDeliveryStore (real PostgreSQL)", () => {
     expect(secondClaim?.firstClaimedAt).toEqual(originalFirstClaimedAt);
     await expect(store.settleSent(identity.id, staleOwner, null)).resolves.toBe(false);
     await expect(store.settleSent(identity.id, currentOwner, null)).resolves.toBe(true);
+  });
+
+  it("fails a due replay closed when its provider window expires after recovery", async () => {
+    const [identity] = await prepareOne();
+    await store.claimDue(identity.id, randomUUID());
+    await dataSource.query(
+      `UPDATE "notification_records"
+       SET "leaseUntil"=clock_timestamp()-interval '1 second'
+       WHERE "id"=$1`,
+      [identity.id],
+    );
+    await expect(store.recoverExpiredLeases(1)).resolves.toEqual([
+      expect.objectContaining({ id: identity.id, status: "pending" }),
+    ]);
+    await dataSource.query(
+      `UPDATE "notification_records"
+       SET "firstClaimedAt"=clock_timestamp()-interval '59 minutes 50 seconds',
+           "nextAttemptAt"=clock_timestamp()-interval '1 second'
+       WHERE "id"=$1`,
+      [identity.id],
+    );
+
+    await expect(store.claimDue(identity.id, randomUUID())).resolves.toBeNull();
+    expect(oneRow(await dataSource.query(
+      `SELECT "status"::text AS status, "failureReason", "deliveryAttempts", "claimedBy", "leaseUntil"
+       FROM "notification_records" WHERE "id"=$1`,
+      [identity.id],
+    ))).toEqual({
+      status: "failed",
+      failureReason: "delivery_outcome_unknown",
+      deliveryAttempts: 1,
+      claimedBy: null,
+      leaseUntil: null,
+    });
+  });
+
+  it.each([
+    " provider-message ",
+    "provider-message\r\nAuthorization: Bearer token",
+    "provider\u0000message",
+    '{"token":"secret-value"}',
+    "Bearer_secret_value",
+    "A".repeat(256),
+  ])("rejects an unsafe provider message identifier without settling: %s", async (unsafeIdentifier) => {
+    const [identity] = await prepareOne();
+    const owner = randomUUID();
+    await store.claimDue(identity.id, owner);
+
+    await expect(store.settleSent(identity.id, owner, unsafeIdentifier)).rejects.toThrow(
+      "providerMessageId is invalid",
+    );
+    expect(oneRow(await dataSource.query(
+      `SELECT "status"::text AS status, "claimedBy" FROM "notification_records" WHERE "id"=$1`,
+      [identity.id],
+    ))).toEqual({ status: "processing", claimedBy: owner });
+  });
+
+  it.each([
+    "resend-msg-no-secret",
+    "om_safe-provider_123",
+    "A".repeat(255),
+  ])("accepts a closed safe provider message identifier: %s", async (providerMessageId) => {
+    const [identity] = await prepareOne();
+    const owner = randomUUID();
+    await store.claimDue(identity.id, owner);
+    await expect(store.settleSent(identity.id, owner, providerMessageId)).resolves.toBe(true);
+    expect(oneRow(await dataSource.query(
+      `SELECT "providerMessageId" FROM "notification_records" WHERE "id"=$1`,
+      [identity.id],
+    )).providerMessageId).toBe(providerMessageId);
   });
 
   it("recovers an expired claim only while a full timeout fits inside the provider window", async () => {
