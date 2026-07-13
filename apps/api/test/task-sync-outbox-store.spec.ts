@@ -743,6 +743,38 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
     expect((repeated.terminalFailureReportedAt as Date).valueOf()).toBe(firstMarker);
   });
 
+  it("does not mark active or succeeded outbox lifecycle states", async () => {
+    const pending = await seedPendingOutbox();
+    const succeeded = await seedPendingOutbox();
+    const successFence = randomUUID();
+    await store.claimOne(succeeded.outboxId, 1, successFence, 120);
+    await store.settleSuccess(succeeded.outboxId, 1, successFence, {
+      resourceId: "completed-resource",
+    });
+
+    for (const expected of [
+      { outboxId: pending.outboxId, status: "pending", attempts: 0 },
+      { outboxId: succeeded.outboxId, status: "succeeded", attempts: 1 },
+    ] as const) {
+      await expect(
+        store.markTerminalFailureReported(expected.outboxId),
+      ).resolves.toBe(false);
+      const row = singleRow(
+        await dataSource.query(
+          `SELECT "status"::text, "attempts", "terminalFailureReportedAt"
+           FROM "sync_outbox"
+           WHERE "id" = $1`,
+          [expected.outboxId],
+        ),
+      );
+      expect(row).toEqual({
+        status: expected.status,
+        attempts: expected.attempts,
+        terminalFailureReportedAt: null,
+      });
+    }
+  });
+
   it("allows only one concurrent terminal reporting marker winner", async () => {
     const terminal = await seedPendingOutbox();
     await makeFailed(terminal.outboxId);
