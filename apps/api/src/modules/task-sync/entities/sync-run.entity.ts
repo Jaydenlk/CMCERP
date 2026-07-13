@@ -8,6 +8,7 @@ import {
   PrimaryGeneratedColumn,
 } from "typeorm";
 import { TaskSyncBinding } from "./task-sync-binding.entity";
+import { SyncBatch } from "./sync-batch.entity";
 
 export type SyncRunScope = "full" | "document" | "bitable";
 export const SYNC_RUN_SCOPES: readonly SyncRunScope[] = ["full", "document", "bitable"];
@@ -63,6 +64,10 @@ export class SyncRun {
     foreignKeyConstraintName: "FK_sync_runs_bindingId",
   })
   binding!: TaskSyncBinding;
+
+  @Column({ type: "uuid", nullable: true }) batchId!: string | null;
+  @ManyToOne(() => SyncBatch, { onDelete: "RESTRICT", nullable: true })
+  @JoinColumn({ name: "batchId", foreignKeyConstraintName: "FK_sync_runs_batchId" }) batch!: SyncBatch | null;
 
   @Column({ type: "enum", enum: SYNC_RUN_SCOPES, enumName: "sync_run_scope_enum" })
   scope!: SyncRunScope;

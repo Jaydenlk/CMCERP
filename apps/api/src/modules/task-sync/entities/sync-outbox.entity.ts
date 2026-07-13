@@ -10,6 +10,8 @@ import {
   UpdateDateColumn,
 } from "typeorm";
 import { TaskSyncBinding } from "./task-sync-binding.entity";
+import { SyncRun } from "./sync-run.entity";
+import type { JsonValue } from "./sync-snapshot.entity";
 
 export type SyncOutboxOperation = "upsert" | "archive";
 export const SYNC_OUTBOX_OPERATIONS: readonly SyncOutboxOperation[] = [
@@ -48,6 +50,10 @@ export interface SyncArchivePayload {
 }
 
 export type SyncOperationPayload = SyncUpsertPayload | SyncArchivePayload;
+export interface SyncProviderReceipt {
+  readonly resourceId?: string;
+  readonly revision?: number;
+}
 
 @Entity("sync_outbox")
 @Check("chk_sync_outbox_attempts_nonnegative", '"attempts" >= 0')
@@ -63,6 +69,10 @@ export type SyncOperationPayload = SyncUpsertPayload | SyncArchivePayload;
   "chk_sync_outbox_processed_time",
   `("status" IN ('succeeded', 'failed', 'archived') AND "processedAt" IS NOT NULL) OR ("status" NOT IN ('succeeded', 'failed', 'archived') AND "processedAt" IS NULL)`,
 )
+@Check("chk_sync_outbox_generation_positive", '"generation" > 0')
+@Check("chk_sync_outbox_desired_patch_shape", `(jsonb_typeof("desiredPatch") = 'object'::text)`)
+@Check("chk_sync_outbox_provider_receipt_safe", `("providerReceipt" IS NULL OR (jsonb_typeof("providerReceipt") = 'object'::text AND ("providerReceipt" - 'resourceId' - 'revision') = '{}'::jsonb AND (NOT ("providerReceipt" ? 'resourceId') OR jsonb_typeof("providerReceipt"->'resourceId') = 'string'::text) AND (NOT ("providerReceipt" ? 'revision') OR (jsonb_typeof("providerReceipt"->'revision') = 'number'::text AND ("providerReceipt"->>'revision') ~ '^(0|[1-9][0-9]*)$'))))`)
+@Check("chk_sync_outbox_lease", `("status" = 'processing' AND "leaseUntil" IS NOT NULL AND "claimedBy" IS NOT NULL) OR ("status" <> 'processing' AND "leaseUntil" IS NULL AND "claimedBy" IS NULL)`)
 @Index("uq_sync_outbox_idempotency_key", ["idempotencyKey"], { unique: true })
 @Index("idx_sync_outbox_status_next_attempt", ["status", "nextAttemptAt"])
 export class SyncOutbox {
@@ -78,6 +88,14 @@ export class SyncOutbox {
     foreignKeyConstraintName: "FK_sync_outbox_bindingId",
   })
   binding!: TaskSyncBinding;
+
+  @Column({ type: "uuid" }) readonly runId!: string;
+  @ManyToOne(() => SyncRun, { onDelete: "RESTRICT" })
+  @JoinColumn({ name: "runId", foreignKeyConstraintName: "FK_sync_outbox_runId" }) run!: SyncRun;
+
+  @Column({ type: "int" }) readonly generation!: number;
+  @Column({ type: "jsonb" }) readonly desiredPatch!: Readonly<Record<string, JsonValue>>;
+  @Column({ type: "varchar", length: 255, nullable: true }) readonly expectedTargetVersionOrFingerprint!: string | null;
 
   @Column({
     type: "enum",
@@ -109,6 +127,11 @@ export class SyncOutbox {
 
   @Column({ type: "timestamptz", nullable: true })
   processedAt!: Date | null;
+
+  @Column({ type: "timestamptz", nullable: true }) leaseUntil!: Date | null;
+  @Column({ type: "varchar", length: 100, nullable: true }) claimedBy!: string | null;
+  @Column({ type: "jsonb", nullable: true }) providerReceipt!: SyncProviderReceipt | null;
+  @Column({ type: "varchar", length: 255, nullable: true }) providerRequestId!: string | null;
 
   @CreateDateColumn({ type: "timestamptz" })
   createdAt!: Date;

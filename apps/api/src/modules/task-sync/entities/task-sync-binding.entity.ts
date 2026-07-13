@@ -10,6 +10,7 @@ import {
   UpdateDateColumn,
 } from "typeorm";
 import { Task } from "../../task/entities/task.entity";
+import { SyncSnapshot } from "./sync-snapshot.entity";
 
 export type TaskSyncBindingStatus = "active" | "conflicted" | "archived";
 
@@ -28,6 +29,7 @@ export const TASK_SYNC_BINDING_STATUSES: readonly TaskSyncBindingStatus[] = [
   "chk_task_sync_binding_archive_time",
   `("status" = 'archived' AND "archivedAt" IS NOT NULL) OR ("status" <> 'archived' AND "archivedAt" IS NULL)`,
 )
+@Check("chk_task_sync_binding_snapshot_generation", '("currentGeneration" = 0 AND "currentSnapshotId" IS NULL) OR ("currentGeneration" > 0 AND "currentSnapshotId" IS NOT NULL)')
 @Index("uq_task_sync_bindings_task", ["taskId"], { unique: true })
 @Index("idx_task_sync_bindings_status", ["status"])
 export class TaskSyncBinding {
@@ -81,6 +83,20 @@ export class TaskSyncBinding {
 
   @Column({ type: "timestamptz", nullable: true })
   archivedAt!: Date | null;
+
+  @Column({ type: "uuid", nullable: true })
+  currentSnapshotId!: string | null;
+
+  @ManyToOne(() => SyncSnapshot, { onDelete: "RESTRICT", nullable: true })
+  @JoinColumn([
+    { name: "currentSnapshotId", referencedColumnName: "id", foreignKeyConstraintName: "FK_task_sync_bindings_currentSnapshotIdentity" },
+    { name: "id", referencedColumnName: "bindingId" },
+    { name: "currentGeneration", referencedColumnName: "generation" },
+  ])
+  currentSnapshot!: SyncSnapshot | null;
+
+  @Column({ type: "int", default: 0 })
+  currentGeneration!: number;
 
   @CreateDateColumn({ type: "timestamptz" })
   createdAt!: Date;

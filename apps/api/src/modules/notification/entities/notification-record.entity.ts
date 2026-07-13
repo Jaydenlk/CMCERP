@@ -39,6 +39,7 @@ export const NOTIFICATION_RECORD_STATUSES: readonly NotificationRecordStatus[] =
   "createdAt",
 ])
 @Index("idx_notification_records_channel_status", ["channel", "status"])
+@Index("uq_notification_records_deduplication_key", ["deduplicationKey"], { unique: true, where: '"deduplicationKey" IS NOT NULL' })
 export class NotificationRecord {
   @PrimaryGeneratedColumn("uuid")
   id!: string;
@@ -105,6 +106,9 @@ export class NotificationRecord {
   @ManyToOne(() => NotificationRecord, { onDelete: "SET NULL", nullable: true })
   @JoinColumn({ name: "fallbackFromRecordId" })
   fallbackFromRecord!: NotificationRecord | null;
+
+  @Column({ type: "varchar", length: 255, nullable: true })
+  deduplicationKey!: string | null;
 
   @CreateDateColumn({ type: "timestamptz" })
   createdAt!: Date;
