@@ -91,6 +91,14 @@ export class BotActionLog {
   @Column({ type: "timestamptz", nullable: true })
   rollbackExecutedAt!: Date | null;
 
+  /** 高风险确认绑定的规范化动作参数指纹；旧动作与无需载荷绑定的动作可为空。 */
+  @Column({ type: "varchar", length: 64, nullable: true })
+  confirmationPayloadFingerprint!: string | null;
+
+  /** 一次性确认事实被业务命令原子消费的时间；为空表示尚未消费。 */
+  @Column({ type: "timestamptz", nullable: true })
+  consumedAt!: Date | null;
+
   @CreateDateColumn({ type: "timestamptz" })
   createdAt!: Date;
 

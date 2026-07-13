@@ -33,6 +33,11 @@ import {
   TaskSyncTaskCommandPort,
   TaskSyncTaskCommandPortError,
 } from "../src/modules/task-sync/task-sync-task-command.port";
+import {
+  TaskSyncTaskCommand,
+  taskSyncTaskCommandActionType,
+  taskSyncTaskCommandFingerprint,
+} from "../src/modules/task-sync/task-sync-task-command";
 import { Member } from "../src/modules/org/entities/member.entity";
 import { ImAccountBinding } from "../src/modules/org/entities/im-account-binding.entity";
 import { TaskType } from "../src/modules/task/entities/task-type.entity";
@@ -140,23 +145,37 @@ describe("TaskSyncTaskCommandPort (real PostgreSQL transaction)", () => {
   });
 
   afterAll(async () => {
-    if (dataSource?.isInitialized) {
-      if (actionLogIds.length > 0) {
-        await dataSource.getRepository(BotActionLog).delete(actionLogIds);
+    try {
+      if (dataSource?.isInitialized) {
+        if (actionLogIds.length > 0) {
+          await dataSource.getRepository(BotActionLog).delete(actionLogIds);
+        }
+        if (taskIds.length > 0) {
+          await dataSource.getRepository(ApprovalRecord).delete({ subjectId: In(taskIds) });
+          await dataSource.getRepository(TaskStateLog).delete({ taskId: In(taskIds) });
+          await dataSource.getRepository(TaskAssignment).delete({ taskId: In(taskIds) });
+          await dataSource.getRepository(Task).delete(taskIds);
+        }
+        if (session?.id) {
+          await dataSource.getRepository(BotActionLog).delete({ sessionId: session.id });
+          await dataSource.getRepository(ConversationSession).delete({ id: session.id });
+        }
+        if (editor?.id) {
+          await dataSource.getRepository(ImAccountBinding).delete({ memberId: editor.id });
+        }
+        if (taskType?.id) {
+          await dataSource.getRepository(TaskType).delete({ id: taskType.id });
+        }
+        const memberIds = [editor?.id, invitee?.id].filter(
+          (id): id is string => id !== undefined,
+        );
+        if (memberIds.length > 0) {
+          await dataSource.getRepository(Member).delete(memberIds);
+        }
       }
-      if (taskIds.length > 0) {
-        await dataSource.getRepository(ApprovalRecord).delete({ subjectId: In(taskIds) });
-        await dataSource.getRepository(TaskStateLog).delete({ taskId: In(taskIds) });
-        await dataSource.getRepository(TaskAssignment).delete({ taskId: In(taskIds) });
-        await dataSource.getRepository(Task).delete(taskIds);
-      }
-      await dataSource.getRepository(BotActionLog).delete({ sessionId: session.id });
-      await dataSource.getRepository(ConversationSession).delete({ id: session.id });
-      await dataSource.getRepository(ImAccountBinding).delete({ memberId: editor.id });
-      await dataSource.getRepository(TaskType).delete({ id: taskType.id });
-      await dataSource.getRepository(Member).delete([editor.id, invitee.id]);
+    } finally {
+      await moduleRef?.close();
     }
-    await moduleRef?.close();
   });
 
   async function createTask(status: TaskStatus): Promise<Task> {
@@ -197,20 +216,22 @@ describe("TaskSyncTaskCommandPort (real PostgreSQL transaction)", () => {
     return task;
   }
 
-  async function createConfirmation(taskId: string, actionType: string): Promise<BotActionLog> {
+  async function createConfirmation(command: TaskSyncTaskCommand): Promise<BotActionLog> {
     const repo = dataSource.getRepository(BotActionLog);
     const log = await repo.save(
       repo.create({
         sessionId: session.id,
-        actionType,
+        actionType: taskSyncTaskCommandActionType(command),
         riskLevel: "high",
         targetEntityType: "Task",
-        targetEntityId: taskId,
+        targetEntityId: command.taskId,
         requiresConfirmation: true,
         confirmedAt: new Date(),
         status: "executed",
         rollbackAvailable: true,
         rollbackExecutedAt: null,
+        confirmationPayloadFingerprint: taskSyncTaskCommandFingerprint(command),
+        consumedAt: null,
       }),
     );
     actionLogIds.push(log.id);
@@ -219,15 +240,19 @@ describe("TaskSyncTaskCommandPort (real PostgreSQL transaction)", () => {
 
   it("rolls back Task, TaskAssignment and TaskStateLog written by dispatch", async () => {
     const task = await createTask("pending_dispatch");
-    const confirmation = await createConfirmation(task.id, "task_sync_dispatch");
+    const draftCommand: TaskSyncTaskCommand = {
+      type: "dispatch",
+      taskId: task.id,
+      method: "direct_assign",
+      inviteeMemberId: invitee.id,
+      confirmationActionLogId: "pending",
+    };
+    const confirmation = await createConfirmation(draftCommand);
 
     await expect(
       dataSource.transaction(async (manager) => {
         const result = await port.execute(manager, OPEN_ID, {
-          type: "dispatch",
-          taskId: task.id,
-          method: "direct_assign",
-          inviteeMemberId: invitee.id,
+          ...draftCommand,
           confirmationActionLogId: confirmation.id,
         });
         expect(result.status).toBe("accepted_in_progress");
@@ -257,15 +282,20 @@ describe("TaskSyncTaskCommandPort (real PostgreSQL transaction)", () => {
         reason: null,
       }),
     );
-    const confirmation = await createConfirmation(task.id, "task_sync_review");
+    const draftCommand: TaskSyncTaskCommand = {
+      type: "review",
+      taskId: task.id,
+      decision: "approved",
+      reviewRound: "final_by_department_head",
+      comment: "CMC ERP TEST 审核通过",
+      confirmationActionLogId: "pending",
+    };
+    const confirmation = await createConfirmation(draftCommand);
 
     await expect(
       dataSource.transaction(async (manager) => {
         const result = await port.execute(manager, OPEN_ID, {
-          type: "review",
-          taskId: task.id,
-          decision: "approved",
-          comment: "CMC ERP TEST 审核通过",
+          ...draftCommand,
           confirmationActionLogId: confirmation.id,
         });
         expect(result.status).toBe("completed");
@@ -286,7 +316,12 @@ describe("TaskSyncTaskCommandPort (real PostgreSQL transaction)", () => {
   it("rejects confirmation evidence belonging to another Task without writing", async () => {
     const target = await createTask("pending_dispatch");
     const otherTask = await createTask("pending_dispatch");
-    const confirmation = await createConfirmation(otherTask.id, "task_sync_cancel");
+    const confirmation = await createConfirmation({
+      type: "cancel",
+      taskId: otherTask.id,
+      reason: "测试拒绝跨任务复用确认记录",
+      confirmationActionLogId: "pending",
+    });
 
     await expect(
       dataSource.transaction((manager) =>
@@ -321,5 +356,124 @@ describe("TaskSyncTaskCommandPort (real PostgreSQL transaction)", () => {
     expect((await dataSource.getRepository(Task).findOneByOrFail({ id: task.id })).priority).toBe(
       "medium",
     );
+  });
+
+  it("binds a confirmation to exact parameters and consumes it once", async () => {
+    const task = await createTask("pending_dispatch");
+    const draftCommand: TaskSyncTaskCommand = {
+      type: "cancel",
+      taskId: task.id,
+      reason: "原始确认原因",
+      confirmationActionLogId: "pending",
+    };
+    const confirmation = await createConfirmation(draftCommand);
+
+    await expect(
+      dataSource.transaction((manager) =>
+        port.execute(manager, OPEN_ID, {
+          ...draftCommand,
+          reason: "篡改后的原因",
+          confirmationActionLogId: confirmation.id,
+        }),
+      ),
+    ).rejects.toMatchObject<TaskSyncTaskCommandPortError>({ code: "confirmation_invalid" });
+
+    const result = await dataSource.transaction((manager) =>
+      port.execute(manager, OPEN_ID, {
+        ...draftCommand,
+        confirmationActionLogId: confirmation.id,
+      }),
+    );
+    expect(result.status).toBe("cancelled");
+    expect(
+      (await dataSource.getRepository(BotActionLog).findOneByOrFail({ id: confirmation.id }))
+        .consumedAt,
+    ).toBeInstanceOf(Date);
+
+    await expect(
+      dataSource.transaction((manager) =>
+        port.execute(manager, OPEN_ID, {
+          ...draftCommand,
+          confirmationActionLogId: confirmation.id,
+        }),
+      ),
+    ).rejects.toMatchObject<TaskSyncTaskCommandPortError>({ code: "confirmation_invalid" });
+  });
+
+  it("rejects Bitable assignment responses for square-claim rows", async () => {
+    const task = await createTask("dispatched_pending_accept");
+    const assignmentRepo = dataSource.getRepository(TaskAssignment);
+    const assignment = await assignmentRepo.save(
+      assignmentRepo.create({
+        taskId: task.id,
+        method: "square_claim",
+        assignedByMemberId: null,
+        inviteeMemberId: null,
+        claimedByMemberId: null,
+        role: "both",
+        recommendationReason: null,
+        confirmStatus: "awaiting_confirmation",
+        declineReason: null,
+        isReasonableDecline: null,
+        confirmDeadline: null,
+      }),
+    );
+
+    await expect(
+      dataSource.transaction((manager) =>
+        port.execute(manager, OPEN_ID, {
+          type: "respond_assignment",
+          taskId: task.id,
+          assignmentId: assignment.id,
+          decision: "accept",
+        }),
+      ),
+    ).rejects.toMatchObject<TaskSyncTaskCommandPortError>({ code: "assignment_actor_mismatch" });
+
+    expect((await assignmentRepo.findOneByOrFail({ id: assignment.id })).claimedByMemberId).toBeNull();
+    expect((await dataSource.getRepository(Task).findOneByOrFail({ id: task.id })).status).toBe(
+      "dispatched_pending_accept",
+    );
+  });
+
+  it("rolls back when the explicit review round disagrees with ERP role truth", async () => {
+    const task = await createTask("pending_review");
+    const logRepo = dataSource.getRepository(TaskStateLog);
+    await logRepo.save(
+      logRepo.create({
+        taskId: task.id,
+        fromStatus: "accepted_in_progress",
+        toStatus: "pending_review",
+        triggeredByMemberId: editor.id,
+        triggerSource: "manual_web",
+        reason: null,
+      }),
+    );
+    const draftCommand: TaskSyncTaskCommand = {
+      type: "review",
+      taskId: task.id,
+      decision: "approved",
+      reviewRound: "initial_by_project_leader",
+      confirmationActionLogId: "pending",
+    };
+    const confirmation = await createConfirmation(draftCommand);
+
+    await expect(
+      dataSource.transaction((manager) =>
+        port.execute(manager, OPEN_ID, {
+          ...draftCommand,
+          confirmationActionLogId: confirmation.id,
+        }),
+      ),
+    ).rejects.toMatchObject<TaskSyncTaskCommandPortError>({ code: "review_round_mismatch" });
+
+    expect((await dataSource.getRepository(Task).findOneByOrFail({ id: task.id })).status).toBe(
+      "pending_review",
+    );
+    expect(await dataSource.getRepository(ApprovalRecord).countBy({ subjectId: task.id })).toBe(0);
+    expect(
+      (await dataSource.getRepository(BotActionLog).findOneByOrFail({ id: confirmation.id }))
+        .consumedAt,
+    ).toBeNull();
   });
 });

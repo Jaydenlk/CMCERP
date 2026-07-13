@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { ApprovalReviewRound } from "../approval/entities/approval-record.entity";
 import type {
   TaskPriority,
   TaskStatus,
@@ -50,9 +52,10 @@ export type TaskSyncTaskCommand =
       })
   | (TaskSyncCommandBase &
       ConfirmedTaskSyncCommand & {
-        readonly type: "review";
-        readonly decision: "approved" | "rework_required";
-        readonly comment?: string;
+      readonly type: "review";
+      readonly decision: "approved" | "rework_required";
+      readonly reviewRound: ApprovalReviewRound;
+      readonly comment?: string;
         readonly extendDeadline?: boolean;
       })
   | (TaskSyncCommandBase &
@@ -94,6 +97,7 @@ export interface TaskSyncStatusIntentContext {
   readonly deliverableUrl?: string;
   readonly review?: Readonly<{
     decision: "approved" | "rework_required";
+    reviewRound?: ApprovalReviewRound;
     comment?: string;
     extendDeadline?: boolean;
   }>;
@@ -219,7 +223,11 @@ function mapReviewIntent(
   if (input.currentStatus !== "pending_review") {
     return rejected("illegal_source_status", "只有待审核任务可以执行审核命令");
   }
-  if (!input.context.review || input.context.review.decision !== decision) {
+  if (
+    !input.context.review ||
+    input.context.review.decision !== decision ||
+    input.context.review.reviewRound === undefined
+  ) {
     return rejected("missing_context", "目标状态与明确审核 decision 不一致");
   }
   const confirmation = confirmationId(input.context);
@@ -230,6 +238,7 @@ function mapReviewIntent(
       type: "review",
       taskId: input.taskId,
       decision,
+      reviewRound: input.context.review.reviewRound,
       ...(input.context.review.comment === undefined
         ? {}
         : { comment: input.context.review.comment }),
@@ -429,4 +438,62 @@ export function taskSyncCommandRequiresConfirmation(
   command: TaskSyncTaskCommand,
 ): command is TaskSyncTaskCommand & ConfirmedTaskSyncCommand {
   return "confirmationActionLogId" in command;
+}
+
+export function taskSyncTaskCommandActionType(command: TaskSyncTaskCommand): string {
+  return `task_sync_${command.type}`;
+}
+
+function fingerprintPayload(command: TaskSyncTaskCommand): readonly unknown[] {
+  switch (command.type) {
+    case "update_fields":
+      return [
+        command.type,
+        command.taskId,
+        command.patch.deliverableDeadline ?? null,
+        command.patch.priority ?? null,
+      ];
+    case "dispatch":
+      return [
+        command.type,
+        command.taskId,
+        command.method,
+        command.inviteeMemberId ?? null,
+        command.requiredHeadcount ?? null,
+        command.role ?? null,
+      ];
+    case "respond_assignment":
+      return [
+        command.type,
+        command.taskId,
+        command.assignmentId,
+        command.decision,
+        command.decision === "decline" ? command.declineReason : null,
+      ];
+    case "submit_for_review":
+      return [command.type, command.taskId, command.deliverableUrl];
+    case "review":
+      return [
+        command.type,
+        command.taskId,
+        command.decision,
+        command.reviewRound,
+        command.comment ?? null,
+        command.extendDeadline ?? null,
+      ];
+    case "reassign":
+      return [
+        command.type,
+        command.taskId,
+        command.newAssigneeMemberId,
+        command.reason,
+      ];
+    case "cancel":
+      return [command.type, command.taskId, command.reason];
+  }
+}
+
+/** 确认事实绑定命令语义与参数；confirmation log id 本身不参与指纹。 */
+export function taskSyncTaskCommandFingerprint(command: TaskSyncTaskCommand): string {
+  return createHash("sha256").update(JSON.stringify(fingerprintPayload(command))).digest("hex");
 }

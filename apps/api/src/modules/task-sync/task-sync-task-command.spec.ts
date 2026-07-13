@@ -3,6 +3,8 @@ import {
   mapBitableAssigneeIntent,
   mapBitableEditableFieldsIntent,
   mapBitableStatusIntent,
+  taskSyncTaskCommandActionType,
+  taskSyncTaskCommandFingerprint,
 } from "./task-sync-task-command";
 
 const TASK_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -173,7 +175,12 @@ describe("Bitable Task intent mapping", () => {
         currentStatus: "pending_review",
         desiredStatus,
         context: {
-          review: { decision, comment: "确认", extendDeadline: decision === "rework_required" },
+          review: {
+            reviewRound: "final_by_department_head",
+            decision,
+            comment: "确认",
+            extendDeadline: decision === "rework_required",
+          },
           confirmationActionLogId: CONFIRMATION_ID,
         },
       }),
@@ -183,6 +190,7 @@ describe("Bitable Task intent mapping", () => {
         type: "review",
         taskId: TASK_ID,
         decision,
+        reviewRound: "final_by_department_head",
         comment: "确认",
         extendDeadline: decision === "rework_required",
         confirmationActionLogId: CONFIRMATION_ID,
@@ -202,6 +210,43 @@ describe("Bitable Task intent mapping", () => {
         },
       }),
     ).toEqual(expect.objectContaining({ kind: "rejected", code: "missing_context" }));
+  });
+
+  it("rejects review intent without an explicit current review round", () => {
+    expect(
+      mapBitableStatusIntent({
+        taskId: TASK_ID,
+        currentStatus: "pending_review",
+        desiredStatus: "completed",
+        context: {
+          review: { decision: "approved" },
+          confirmationActionLogId: CONFIRMATION_ID,
+        },
+      }),
+    ).toEqual(expect.objectContaining({ kind: "rejected", code: "missing_context" }));
+  });
+
+  it("binds confirmation evidence to the exact command payload but not its log id", () => {
+    const first = {
+      type: "cancel" as const,
+      taskId: TASK_ID,
+      reason: "需求取消",
+      confirmationActionLogId: CONFIRMATION_ID,
+    };
+    const samePayloadWithAnotherLog = {
+      ...first,
+      confirmationActionLogId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    };
+    const changedReason = { ...first, reason: "换一个取消原因" };
+
+    expect(taskSyncTaskCommandActionType(first)).toBe("task_sync_cancel");
+    expect(taskSyncTaskCommandFingerprint(first)).toMatch(/^[0-9a-f]{64}$/);
+    expect(taskSyncTaskCommandFingerprint(first)).toBe(
+      taskSyncTaskCommandFingerprint(samePayloadWithAnotherLog),
+    );
+    expect(taskSyncTaskCommandFingerprint(first)).not.toBe(
+      taskSyncTaskCommandFingerprint(changedReason),
+    );
   });
 
   it("maps only explicit assignment decline to rejected", () => {
