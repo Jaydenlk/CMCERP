@@ -1,0 +1,222 @@
+import { FeishuApiError } from "../integrations/feishu/feishu-api.types";
+import {
+  TASK_SYNC_OUTBOX_JOB_NAME,
+  TaskSyncOutboxExecutionError,
+  classifyTaskSyncOutboxExecutionError,
+  requireTaskSyncOutboxExecutionResult,
+  requireTaskSyncOutboxJob,
+} from "./task-sync-outbox-contracts";
+import {
+  decideTaskSyncOutboxRetry,
+  taskSyncOutboxJobId,
+} from "./task-sync-outbox-policy";
+
+const OUTBOX_ID = "4f4d0877-a30b-4a73-b1d4-df506b61cd2c";
+
+describe("TaskSync Outbox retry policy", () => {
+  it.each([
+    [1, 2, 60],
+    [2, 3, 300],
+    [3, 4, 1800],
+  ] as const)(
+    "schedules retriable attempt %i as attempt %i after %i seconds",
+    (attempt, nextAttempt, delaySeconds) => {
+      expect(
+        decideTaskSyncOutboxRetry(attempt, {
+          retriable: true,
+        }),
+      ).toEqual({ action: "retry", nextAttempt, delaySeconds });
+    },
+  );
+
+  it("never lets Retry-After shorten the fixed delay", () => {
+    expect(
+      decideTaskSyncOutboxRetry(2, {
+        retriable: true,
+        retryAfterSeconds: 25,
+      }),
+    ).toEqual({ action: "retry", nextAttempt: 3, delaySeconds: 300 });
+  });
+
+  it("lets Retry-After extend the fixed delay", () => {
+    expect(
+      decideTaskSyncOutboxRetry(2, {
+        retriable: true,
+        retryAfterSeconds: 420,
+      }),
+    ).toEqual({ action: "retry", nextAttempt: 3, delaySeconds: 420 });
+  });
+
+  it("fails terminally after the fourth execution attempt", () => {
+    expect(
+      decideTaskSyncOutboxRetry(4, {
+        retriable: true,
+        retryAfterSeconds: 3600,
+      }),
+    ).toEqual({ action: "fail" });
+  });
+
+  it("fails a non-retriable error immediately", () => {
+    expect(decideTaskSyncOutboxRetry(1, { retriable: false })).toEqual({
+      action: "fail",
+    });
+  });
+
+  it.each([0, 5, 1.5])("rejects invalid attempt %s", (attempt) => {
+    expect(() =>
+      decideTaskSyncOutboxRetry(attempt, { retriable: true }),
+    ).toThrow("attempt");
+  });
+
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects invalid Retry-After %s",
+    (retryAfterSeconds) => {
+      expect(() =>
+        decideTaskSyncOutboxRetry(1, {
+          retriable: true,
+          retryAfterSeconds,
+        }),
+      ).toThrow("Retry-After");
+    },
+  );
+});
+
+describe("TaskSync Outbox job contract", () => {
+  it.each([1, 2, 3, 4] as const)(
+    "builds the stable attempt %i job ID without a reserved colon",
+    (attempt) => {
+      const jobId = taskSyncOutboxJobId(OUTBOX_ID, attempt);
+
+      expect(jobId).toBe(`task-sync-outbox-${OUTBOX_ID}-attempt-${attempt}`);
+      expect(jobId).not.toContain(":");
+    },
+  );
+
+  it.each(["not-a-uuid", "4f4d0877-a30b-1a73-b1d4-df506b61cd2c"])(
+    "rejects invalid Outbox ID %s",
+    (outboxId) => {
+      expect(() => taskSyncOutboxJobId(outboxId, 1)).toThrow("outboxId");
+    },
+  );
+
+  it("accepts only the closed execution job name and payload", () => {
+    expect(
+      requireTaskSyncOutboxJob(TASK_SYNC_OUTBOX_JOB_NAME, {
+        outboxId: OUTBOX_ID,
+        expectedAttempt: 3,
+      }),
+    ).toEqual({ outboxId: OUTBOX_ID, expectedAttempt: 3 });
+  });
+
+  it.each([
+    ["unknown-job", { outboxId: OUTBOX_ID, expectedAttempt: 1 }],
+    [TASK_SYNC_OUTBOX_JOB_NAME, null],
+    [TASK_SYNC_OUTBOX_JOB_NAME, { outboxId: OUTBOX_ID, expectedAttempt: 5 }],
+    [TASK_SYNC_OUTBOX_JOB_NAME, { outboxId: "bad", expectedAttempt: 1 }],
+    [
+      TASK_SYNC_OUTBOX_JOB_NAME,
+      { outboxId: OUTBOX_ID, expectedAttempt: 1, extra: true },
+    ],
+  ])("rejects an unknown job contract %#", (name, data) => {
+    expect(() => requireTaskSyncOutboxJob(name, data)).toThrow(
+      "TaskSync Outbox job",
+    );
+  });
+});
+
+describe("TaskSync Outbox executor boundary", () => {
+  it("runtime-validates a safe provider receipt and request ID", () => {
+    expect(
+      requireTaskSyncOutboxExecutionResult({
+        receipt: { resourceId: "doccn-safe", revision: 17 },
+        providerRequestId: "req-safe-1",
+      }),
+    ).toEqual({
+      receipt: { resourceId: "doccn-safe", revision: 17 },
+      providerRequestId: "req-safe-1",
+    });
+  });
+
+  it.each([
+    null,
+    {},
+    { receipt: null },
+    { receipt: { resourceId: "" } },
+    { receipt: { revision: -1 } },
+    { receipt: { revision: 1.25 } },
+    { receipt: { resourceId: undefined } },
+    { receipt: { revision: undefined } },
+    { receipt: { secret: "must-not-pass" } },
+    { receipt: {}, providerRequestId: "" },
+    { receipt: {}, providerRequestId: "x".repeat(256) },
+    { receipt: {}, extra: true },
+  ])("rejects unsafe executor result %#", (result) => {
+    expect(() => requireTaskSyncOutboxExecutionResult(result)).toThrow(
+      "execution result",
+    );
+  });
+
+  it("copies Feishu retriable, request ID, and Retry-After facts", () => {
+    const classified = classifyTaskSyncOutboxExecutionError(
+      new FeishuApiError(
+        "rate_limited",
+        true,
+        429,
+        1254290,
+        "req-rate-limit",
+        95,
+      ),
+    );
+
+    expect(classified).toBeInstanceOf(TaskSyncOutboxExecutionError);
+    expect(classified).toMatchObject({
+      kind: "rate_limited",
+      retriable: true,
+      safeSummary: "Task sync provider request failed (rate_limited)",
+      providerRequestId: "req-rate-limit",
+      retryAfterSeconds: 95,
+    });
+  });
+
+  it("preserves a closed execution error", () => {
+    const original = new TaskSyncOutboxExecutionError(
+      "timeout",
+      true,
+      "req-timeout",
+      120,
+    );
+
+    expect(classifyTaskSyncOutboxExecutionError(original)).toBe(original);
+  });
+
+  it("turns an unknown exception into a safe non-retriable error", () => {
+    const sensitive = "raw-upstream-body-with-secret";
+    const classified = classifyTaskSyncOutboxExecutionError(
+      new Error(sensitive),
+    );
+
+    expect(classified).toMatchObject({
+      kind: "internal_error",
+      retriable: false,
+      safeSummary: "Task sync executor failed unexpectedly",
+    });
+    expect(classified.safeSummary).not.toContain(sensitive);
+  });
+
+  it("drops an unsafe Feishu request ID without changing retry facts", () => {
+    const classified = classifyTaskSyncOutboxExecutionError(
+      new FeishuApiError(
+        "server_error",
+        true,
+        500,
+        undefined,
+        "x".repeat(256),
+        60,
+      ),
+    );
+
+    expect(classified.retriable).toBe(true);
+    expect(classified.providerRequestId).toBeUndefined();
+    expect(classified.retryAfterSeconds).toBe(60);
+  });
+});

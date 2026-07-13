@@ -28,6 +28,15 @@ export interface ExternalIntegrationsConfig {
   };
 }
 
+export interface TaskSyncWorkerConfig {
+  readonly redisUrl: URL;
+  readonly retrySeconds: readonly [60, 300, 1800];
+  readonly leaseSeconds: number;
+  readonly executionTimeoutSeconds: number;
+  readonly recoveryIntervalSeconds: number;
+  readonly recoveryBatchSize: number;
+}
+
 const VERIFIED_GLM_BASE_URL = new URL(
   "https://open.bigmodel.cn/api/paas/v4/",
 ).toString();
@@ -67,6 +76,42 @@ function httpUrl(env: NodeJS.ProcessEnv, name: string): URL {
   }
   if (parsed.username || parsed.password) {
     throw new Error(`外部集成配置 ${name} 禁止在 URL 中携带凭据`);
+  }
+  return parsed;
+}
+
+function redisUrl(env: NodeJS.ProcessEnv): string {
+  const raw = required(env, "REDIS_URL");
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error("外部集成配置 REDIS_URL 不是有效 URL");
+  }
+  if (
+    (parsed.protocol !== "redis:" && parsed.protocol !== "rediss:") ||
+    parsed.hostname.length === 0
+  ) {
+    throw new Error("外部集成配置 REDIS_URL 只允许 redis 或 rediss URL");
+  }
+  return parsed.toString();
+}
+
+function boundedInteger(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  minimum: number,
+  maximum: number,
+): number {
+  const raw = required(env, name);
+  if (!/^(0|[1-9][0-9]*)$/.test(raw)) {
+    throw new Error(`外部集成配置 ${name} 必须是整数`);
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum) {
+    throw new Error(
+      `外部集成配置 ${name} 必须在 ${minimum} 到 ${maximum} 之间`,
+    );
   }
   return parsed;
 }
@@ -164,5 +209,50 @@ export function resolveExternalIntegrationsConfig(
       cron: exact(env, "TASK_SYNC_CRON", ["0 3 * * *"] as const),
       retrySeconds,
     }),
+  });
+}
+
+export function resolveTaskSyncWorkerConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): TaskSyncWorkerConfig {
+  const redisUrlHref = redisUrl(env);
+  exact(env, "TASK_SYNC_RETRY_SECONDS", ["60,300,1800"] as const);
+  const leaseSeconds = boundedInteger(
+    env,
+    "TASK_SYNC_OUTBOX_LEASE_SECONDS",
+    30,
+    900,
+  );
+  const executionTimeoutSeconds = boundedInteger(
+    env,
+    "TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS",
+    5,
+    885,
+  );
+  if (executionTimeoutSeconds > leaseSeconds - 15) {
+    throw new Error(
+      "外部集成配置 TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS 必须至少比 TASK_SYNC_OUTBOX_LEASE_SECONDS 短 15 秒",
+    );
+  }
+  const retrySeconds = Object.freeze([60, 300, 1800] as const);
+  return Object.freeze({
+    get redisUrl(): URL {
+      return new URL(redisUrlHref);
+    },
+    retrySeconds,
+    leaseSeconds,
+    executionTimeoutSeconds,
+    recoveryIntervalSeconds: boundedInteger(
+      env,
+      "TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS",
+      5,
+      300,
+    ),
+    recoveryBatchSize: boundedInteger(
+      env,
+      "TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE",
+      1,
+      1000,
+    ),
   });
 }

@@ -1,4 +1,7 @@
-import { resolveExternalIntegrationsConfig } from "./external-integrations";
+import {
+  resolveExternalIntegrationsConfig,
+  resolveTaskSyncWorkerConfig,
+} from "./external-integrations";
 
 const VALID_ENV: NodeJS.ProcessEnv = {
   NODE_ENV: "production",
@@ -19,6 +22,11 @@ const VALID_ENV: NodeJS.ProcessEnv = {
   TASK_SYNC_TIMEZONE: "Asia/Shanghai",
   TASK_SYNC_CRON: "0 3 * * *",
   TASK_SYNC_RETRY_SECONDS: "60,300,1800",
+  REDIS_URL: "rediss://redis.example.test:6380/2",
+  TASK_SYNC_OUTBOX_LEASE_SECONDS: "120",
+  TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "90",
+  TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS: "30",
+  TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE: "100",
 };
 
 function envWith(overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -301,5 +309,146 @@ describe("resolveExternalIntegrationsConfig", () => {
     for (const secret of secretValues) {
       expect(message).not.toContain(secret);
     }
+  });
+});
+
+describe("resolveTaskSyncWorkerConfig", () => {
+  const WORKER_ENV: NodeJS.ProcessEnv = {
+    REDIS_URL: "rediss://redis.example.test:6380/2",
+    TASK_SYNC_RETRY_SECONDS: "60,300,1800",
+    TASK_SYNC_OUTBOX_LEASE_SECONDS: "120",
+    TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "90",
+    TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS: "30",
+    TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE: "100",
+  };
+
+  it("parses the standalone immutable worker configuration", () => {
+    const config = resolveTaskSyncWorkerConfig(WORKER_ENV);
+
+    expect(config).toEqual({
+      redisUrl: new URL("rediss://redis.example.test:6380/2"),
+      retrySeconds: [60, 300, 1800],
+      leaseSeconds: 120,
+      executionTimeoutSeconds: 90,
+      recoveryIntervalSeconds: 30,
+      recoveryBatchSize: 100,
+    });
+    expect(Object.isFrozen(config)).toBe(true);
+    expect(Object.isFrozen(config.retrySeconds)).toBe(true);
+  });
+
+  it("returns a fresh Redis URL on every read", () => {
+    const config = resolveTaskSyncWorkerConfig(WORKER_ENV);
+    const first = config.redisUrl;
+    first.pathname = "/attacker";
+
+    expect(config.redisUrl.toString()).toBe(
+      "rediss://redis.example.test:6380/2",
+    );
+    expect(config.redisUrl).not.toBe(first);
+  });
+
+  it("does not require unrelated GLM, Feishu, or Resend credentials", () => {
+    expect(() => resolveTaskSyncWorkerConfig(WORKER_ENV)).not.toThrow();
+  });
+
+  it.each(["redis://localhost:6379", "rediss://redis.example.test:6380"])(
+    "accepts supported Redis URL %s",
+    (redisUrl) => {
+      expect(
+        resolveTaskSyncWorkerConfig({ ...WORKER_ENV, REDIS_URL: redisUrl })
+          .redisUrl.protocol,
+      ).toBe(new URL(redisUrl).protocol);
+    },
+  );
+
+  it.each(["not-a-url", "http://redis.example.test", "redis:///2"])(
+    "rejects invalid Redis URL %s",
+    (redisUrl) => {
+      expect(() =>
+        resolveTaskSyncWorkerConfig({ ...WORKER_ENV, REDIS_URL: redisUrl }),
+      ).toThrow("REDIS_URL");
+    },
+  );
+
+  it("never exposes Redis credentials in a validation error", () => {
+    const username = "redis-sensitive-user";
+    const password = "redis-sensitive-password";
+    let message = "";
+
+    try {
+      resolveTaskSyncWorkerConfig({
+        ...WORKER_ENV,
+        REDIS_URL: `http://${username}:${password}@redis.example.test`,
+      });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(message).toContain("REDIS_URL");
+    expect(message).not.toContain(username);
+    expect(message).not.toContain(password);
+  });
+
+  it.each([
+    "REDIS_URL",
+    "TASK_SYNC_RETRY_SECONDS",
+    "TASK_SYNC_OUTBOX_LEASE_SECONDS",
+    "TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS",
+    "TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS",
+    "TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE",
+  ])("rejects missing or blank standalone %s", (name) => {
+    expect(() =>
+      resolveTaskSyncWorkerConfig({ ...WORKER_ENV, [name]: undefined }),
+    ).toThrow(name);
+    expect(() =>
+      resolveTaskSyncWorkerConfig({ ...WORKER_ENV, [name]: "   " }),
+    ).toThrow(name);
+  });
+
+  it.each(["60,300,900", "60, 300,1800"])(
+    "rejects unsupported retry schedule %s",
+    (retrySeconds) => {
+      expect(() =>
+        resolveTaskSyncWorkerConfig({
+          ...WORKER_ENV,
+          TASK_SYNC_RETRY_SECONDS: retrySeconds,
+        }),
+      ).toThrow("TASK_SYNC_RETRY_SECONDS");
+    },
+  );
+
+  it.each([
+    ["TASK_SYNC_OUTBOX_LEASE_SECONDS", "29"],
+    ["TASK_SYNC_OUTBOX_LEASE_SECONDS", "901"],
+    ["TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS", "4"],
+    ["TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS", "886"],
+    ["TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS", "4"],
+    ["TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS", "301"],
+    ["TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE", "0"],
+    ["TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE", "1001"],
+    ["TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE", "1.5"],
+  ])("rejects out-of-range integer %s=%s", (name, value) => {
+    expect(() =>
+      resolveTaskSyncWorkerConfig({ ...WORKER_ENV, [name]: value }),
+    ).toThrow(name);
+  });
+
+  it("requires the execution timeout to leave a 15-second lease margin", () => {
+    expect(() =>
+      resolveTaskSyncWorkerConfig({
+        ...WORKER_ENV,
+        TASK_SYNC_OUTBOX_LEASE_SECONDS: "120",
+        TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "106",
+      }),
+    ).toThrow("TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS");
+
+    expect(
+      resolveTaskSyncWorkerConfig({
+        ...WORKER_ENV,
+        TASK_SYNC_OUTBOX_LEASE_SECONDS: "120",
+        TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "105",
+      }).executionTimeoutSeconds,
+    ).toBe(105);
   });
 });
