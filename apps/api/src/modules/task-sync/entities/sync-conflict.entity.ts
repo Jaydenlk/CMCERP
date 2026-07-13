@@ -7,10 +7,14 @@ import {
   ManyToOne,
   PrimaryGeneratedColumn,
 } from "typeorm";
-import { Task } from "../../task/entities/task.entity";
-import { JsonValue } from "./sync-outbox.entity";
 import { SyncRun } from "./sync-run.entity";
 import { TaskSyncBinding } from "./task-sync-binding.entity";
+
+export type SyncConflictPrimitive = boolean | number | string | null;
+export type SyncConflictValue =
+  | SyncConflictPrimitive
+  | { readonly [key: string]: SyncConflictValue }
+  | readonly SyncConflictValue[];
 
 @Entity("sync_conflicts")
 @Index(
@@ -31,30 +35,26 @@ export class SyncConflict {
   binding!: TaskSyncBinding;
 
   @Column({ type: "uuid" })
-  taskId!: string;
-
-  @ManyToOne(() => Task, { onDelete: "RESTRICT" })
-  @JoinColumn({ name: "taskId" })
-  task!: Task;
-
-  @Column({ type: "uuid" })
   runId!: string;
 
   @ManyToOne(() => SyncRun, { onDelete: "RESTRICT" })
-  @JoinColumn({ name: "runId" })
+  @JoinColumn([
+    { name: "runId", referencedColumnName: "id" },
+    { name: "bindingId", referencedColumnName: "bindingId" },
+  ])
   run!: SyncRun;
 
   @Column({ type: "varchar", length: 255 })
   fieldName!: string;
 
   @Column({ type: "jsonb", nullable: true })
-  readonly erpValue!: JsonValue | null;
+  readonly erpValue!: SyncConflictValue | null;
 
   @Column({ type: "jsonb", nullable: true })
-  readonly documentValue!: JsonValue | null;
+  readonly documentValue!: SyncConflictValue | null;
 
   @Column({ type: "jsonb", nullable: true })
-  readonly bitableValue!: JsonValue | null;
+  readonly bitableValue!: SyncConflictValue | null;
 
   @Column({ type: "int" })
   erpVersion!: number;

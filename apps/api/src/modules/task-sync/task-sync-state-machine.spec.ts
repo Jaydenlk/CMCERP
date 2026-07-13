@@ -1,20 +1,33 @@
 import "reflect-metadata";
 import { getMetadataArgsStorage } from "typeorm";
+import type { QueryRunner } from "typeorm";
 import {
   IllegalTaskSyncStatusTransitionError,
-  transitionTaskSyncStatus,
+  resolveTaskSyncBindingConflict,
+  transitionSyncOutboxStatus,
+  transitionSyncRunStatus,
+  transitionTaskSyncBindingStatus,
 } from "./task-sync-state-machine";
 import {
-  TASK_SYNC_STATUSES,
+  TASK_SYNC_BINDING_STATUSES,
   TaskSyncBinding,
-  TaskSyncStatus,
 } from "./entities/task-sync-binding.entity";
-import { SyncOutbox } from "./entities/sync-outbox.entity";
-import { SyncRun } from "./entities/sync-run.entity";
+import type { TaskSyncBindingStatus } from "./entities/task-sync-binding.entity";
+import {
+  SYNC_TARGETS,
+  SYNC_OUTBOX_STATUSES,
+  SyncOutbox,
+} from "./entities/sync-outbox.entity";
+import type {
+  SyncOperationPayload,
+  SyncOutboxStatus,
+} from "./entities/sync-outbox.entity";
+import { SYNC_RUN_STATUSES, SyncRun } from "./entities/sync-run.entity";
+import type { SyncRunStatus } from "./entities/sync-run.entity";
 import { SyncConflict } from "./entities/sync-conflict.entity";
 import { TaskSyncModule } from "./task-sync.module";
 import { ALL_ENTITIES } from "../../entities";
-import { AppModule } from "../../app.module";
+import { CreateTaskSync1783280000000 } from "../../migrations/1783280000000-create-task-sync";
 
 type EntityClass = new () => object;
 
@@ -42,48 +55,105 @@ function index(entity: EntityClass, name: string) {
   return metadata!;
 }
 
-describe("TaskSync durable domain", () => {
-  describe("status state machine", () => {
-    const legalCases: Array<[TaskSyncStatus, TaskSyncStatus]> = [
-      ["pending", "processing"],
-      ["processing", "succeeded"],
-      ["processing", "retry_wait"],
-      ["processing", "failed"],
-      ["processing", "conflicted"],
-      ["processing", "archived"],
-      ["retry_wait", "processing"],
-    ];
+function check(entity: EntityClass, name: string) {
+  const metadata = getMetadataArgsStorage().checks.find(
+    (candidate) => candidate.target === entity && candidate.name === name,
+  );
+  expect(metadata).toBeDefined();
+  return metadata!;
+}
 
-    it.each(legalCases)("allows %s -> %s", (from, to) => {
-      expect(transitionTaskSyncStatus(from, to)).toBe(to);
+class RecordingQueryRunner {
+  readonly statements: string[] = [];
+
+  async query(statement: string): Promise<unknown[]> {
+    this.statements.push(statement);
+    return [];
+  }
+}
+
+function transitionCases<T extends string>(
+  statuses: readonly T[],
+  legal: readonly (readonly [T, T])[],
+): { legal: Array<[T, T]>; illegal: Array<[T, T]> } {
+  const legalKeys = new Set(legal.map(([from, to]) => `${from}->${to}`));
+  const all = statuses.flatMap((from) => statuses.map((to): [T, T] => [from, to]));
+  return {
+    legal: all.filter(([from, to]) => legalKeys.has(`${from}->${to}`)),
+    illegal: all.filter(([from, to]) => !legalKeys.has(`${from}->${to}`)),
+  };
+}
+
+describe("TaskSync durable domain", () => {
+  describe("separate lifecycle state machines", () => {
+    const bindingCases = transitionCases<TaskSyncBindingStatus>(
+      TASK_SYNC_BINDING_STATUSES,
+      [
+        ["active", "conflicted"],
+        ["active", "archived"],
+        ["conflicted", "archived"],
+      ],
+    );
+
+    it.each(bindingCases.legal)("binding allows %s -> %s", (from, to) => {
+      expect(transitionTaskSyncBindingStatus(from, to)).toBe(to);
     });
 
-    const illegalCases: Array<[TaskSyncStatus, TaskSyncStatus]> = [
-      ["pending", "succeeded"],
-      ["pending", "retry_wait"],
-      ["retry_wait", "succeeded"],
-      ["succeeded", "processing"],
-      ["failed", "processing"],
-      ["conflicted", "processing"],
-      ["archived", "processing"],
-    ];
-
-    it.each(illegalCases)("fails closed for %s -> %s", (from, to) => {
-      expect(() => transitionTaskSyncStatus(from, to)).toThrow(
+    it.each(bindingCases.illegal)("binding rejects %s -> %s", (from, to) => {
+      expect(() => transitionTaskSyncBindingStatus(from, to)).toThrow(
         IllegalTaskSyncStatusTransitionError,
       );
     });
 
-    it("exposes the exact persisted status enum", () => {
-      expect(TASK_SYNC_STATUSES).toEqual([
-        "pending",
-        "processing",
-        "succeeded",
-        "retry_wait",
-        "failed",
-        "conflicted",
-        "archived",
-      ]);
+    it.each<TaskSyncBindingStatus>(["active", "archived"])(
+      "conflict resolution rejects non-conflicted binding status %s",
+      (status) => {
+        expect(() => resolveTaskSyncBindingConflict(status)).toThrow(
+          IllegalTaskSyncStatusTransitionError,
+        );
+      },
+    );
+
+    it("conflict resolution explicitly returns a binding to active", () => {
+      expect(resolveTaskSyncBindingConflict("conflicted")).toBe("active");
+    });
+
+    const runCases = transitionCases<SyncRunStatus>(SYNC_RUN_STATUSES, [
+      ["pending", "processing"],
+      ["processing", "succeeded"],
+      ["processing", "failed"],
+      ["processing", "conflicted"],
+    ]);
+
+    it.each(runCases.legal)("run allows %s -> %s", (from, to) => {
+      expect(transitionSyncRunStatus(from, to)).toBe(to);
+    });
+
+    it.each(runCases.illegal)("run rejects %s -> %s", (from, to) => {
+      expect(() => transitionSyncRunStatus(from, to)).toThrow(
+        IllegalTaskSyncStatusTransitionError,
+      );
+    });
+
+    const outboxCases = transitionCases<SyncOutboxStatus>(SYNC_OUTBOX_STATUSES, [
+      ["pending", "processing"],
+      ["pending", "archived"],
+      ["processing", "succeeded"],
+      ["processing", "retry_wait"],
+      ["processing", "failed"],
+      ["processing", "archived"],
+      ["retry_wait", "processing"],
+      ["retry_wait", "archived"],
+    ]);
+
+    it.each(outboxCases.legal)("outbox allows %s -> %s", (from, to) => {
+      expect(transitionSyncOutboxStatus(from, to)).toBe(to);
+    });
+
+    it.each(outboxCases.illegal)("outbox rejects %s -> %s", (from, to) => {
+      expect(() => transitionSyncOutboxStatus(from, to)).toThrow(
+        IllegalTaskSyncStatusTransitionError,
+      );
     });
   });
 
@@ -94,9 +164,29 @@ describe("TaskSync durable domain", () => {
       );
     });
 
-    it("registers TaskSyncModule in the persistent application graph", () => {
-      const imports = Reflect.getMetadata("imports", AppModule) as readonly unknown[];
-      expect(imports).toContain(TaskSyncModule);
+    it("registers TaskSyncModule without relying on ambient persistence environment", () => {
+      const databaseUrl = process.env.DATABASE_URL;
+      const redisUrl = process.env.REDIS_URL;
+      const warning = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+      delete process.env.DATABASE_URL;
+      delete process.env.REDIS_URL;
+      jest.resetModules();
+      try {
+        jest.isolateModules(() => {
+          const appModule = jest.requireActual<typeof import("../../app.module")>(
+            "../../app.module",
+          );
+          expect(
+            appModule.PERSISTENT_DOMAIN_MODULES.some(
+              (domainModule) => domainModule.name === TaskSyncModule.name,
+            ),
+          ).toBe(true);
+        });
+      } finally {
+        warning.mockRestore();
+        process.env.DATABASE_URL = databaseUrl;
+        process.env.REDIS_URL = redisUrl;
+      }
     });
 
     it("maps the four durable tables", () => {
@@ -115,6 +205,41 @@ describe("TaskSync durable domain", () => {
       expect(column(TaskSyncBinding, "taskId").options.type).toBe("uuid");
       expect(index(TaskSyncBinding, "uq_task_sync_bindings_task").unique).toBe(true);
       expect(relation(TaskSyncBinding, "task").options.onDelete).toBe("RESTRICT");
+    });
+
+    it.each([SyncOutbox, SyncRun, SyncConflict])(
+      "%p derives its task through binding instead of storing an independent taskId",
+      (entity) => {
+        const columns = getMetadataArgsStorage().columns.filter(
+          (candidate) => candidate.target === entity,
+        );
+        const relations = getMetadataArgsStorage().relations.filter(
+          (candidate) => candidate.target === entity,
+        );
+        expect(columns.find((candidate) => candidate.propertyName === "taskId")).toBeUndefined();
+        expect(relations.find((candidate) => candidate.propertyName === "task")).toBeUndefined();
+      },
+    );
+
+    it("makes a run addressable by the composite (id, bindingId) key", () => {
+      const composite = index(SyncRun, "uq_sync_runs_id_binding");
+      expect(composite.unique).toBe(true);
+      expect(composite.columns).toEqual(["id", "bindingId"]);
+    });
+
+    it("joins a conflict run through both runId and bindingId", () => {
+      const joins = getMetadataArgsStorage().joinColumns.filter(
+        (candidate) => candidate.target === SyncConflict && candidate.propertyName === "run",
+      );
+      expect(
+        joins.map((candidate) => ({
+          name: candidate.name,
+          referencedColumnName: candidate.referencedColumnName,
+        })),
+      ).toEqual([
+        { name: "runId", referencedColumnName: "id" },
+        { name: "bindingId", referencedColumnName: "bindingId" },
+      ]);
     });
 
     it("stores document, wiki, and Bitable identifiers plus independent versions", () => {
@@ -137,8 +262,8 @@ describe("TaskSync durable domain", () => {
 
     it("archives bindings with status and timestamp rather than delete metadata", () => {
       const status = column(TaskSyncBinding, "status");
-      expect(status.options.enumName).toBe("task_sync_status_enum");
-      expect(status.options.enum).toEqual(TASK_SYNC_STATUSES);
+      expect(status.options.enumName).toBe("task_sync_binding_status_enum");
+      expect(status.options.enum).toEqual(TASK_SYNC_BINDING_STATUSES);
       expect(column(TaskSyncBinding, "archivedAt").options.type).toBe("timestamptz");
       const deleteDateColumns = getMetadataArgsStorage().columns.filter(
         (candidate) =>
@@ -156,6 +281,39 @@ describe("TaskSync durable domain", () => {
       expect(column(SyncOutbox, "attempts").options.type).toBe("int");
       expect(column(SyncOutbox, "nextAttemptAt").options.type).toBe("timestamptz");
       expect(column(SyncOutbox, "createdAt").mode).toBe("createDate");
+    });
+
+    it("models outbox payload as operation-discriminated document or Bitable work", () => {
+      const upsert: SyncOperationPayload = {
+        operation: "upsert",
+        target: "document",
+        changedFields: ["title"],
+      };
+      const archive: SyncOperationPayload = {
+        operation: "archive",
+        target: "bitable",
+      };
+      expect(SYNC_TARGETS).toEqual(["document", "bitable"]);
+      expect(upsert.operation).toBe("upsert");
+      expect(archive.operation).toBe("archive");
+    });
+
+    it("uses independent persisted status enums for binding, outbox, and run", () => {
+      expect(column(TaskSyncBinding, "status").options.enumName).toBe(
+        "task_sync_binding_status_enum",
+      );
+      expect(column(SyncOutbox, "status").options.enumName).toBe(
+        "sync_outbox_status_enum",
+      );
+      expect(column(SyncRun, "status").options.enumName).toBe("sync_run_status_enum");
+    });
+
+    it("declares non-negative and lifecycle time checks in entity metadata", () => {
+      expect(check(TaskSyncBinding, "chk_task_sync_binding_versions_nonnegative")).toBeDefined();
+      expect(check(TaskSyncBinding, "chk_task_sync_binding_archive_time")).toBeDefined();
+      expect(check(SyncOutbox, "chk_sync_outbox_attempts_nonnegative")).toBeDefined();
+      expect(check(SyncRun, "chk_sync_run_counters_nonnegative")).toBeDefined();
+      expect(check(SyncRun, "chk_sync_run_finished_time")).toBeDefined();
     });
 
     it("records run scope, source, counters, timing, and safe error summary", () => {
@@ -185,9 +343,8 @@ describe("TaskSync durable domain", () => {
       expect(column(SyncConflict, "detectedAt").options.type).toBe("timestamptz");
     });
 
-    it("links conflicts to binding, task, and run and deduplicates one incident", () => {
+    it("links conflicts to binding and run and deduplicates one incident", () => {
       expect(relation(SyncConflict, "binding").options.onDelete).toBe("RESTRICT");
-      expect(relation(SyncConflict, "task").options.onDelete).toBe("RESTRICT");
       expect(relation(SyncConflict, "run").options.onDelete).toBe("RESTRICT");
       const dedup = index(SyncConflict, "uq_sync_conflicts_incident");
       expect(dedup.unique).toBe(true);
@@ -198,6 +355,136 @@ describe("TaskSync durable domain", () => {
         "documentVersion",
         "bitableVersion",
       ]);
+    });
+  });
+
+  describe("migration contract", () => {
+    let up: readonly string[];
+    let down: readonly string[];
+
+    beforeAll(async () => {
+      const migration = new CreateTaskSync1783280000000();
+      const upRunner = new RecordingQueryRunner();
+      const downRunner = new RecordingQueryRunner();
+      await migration.up(upRunner as QueryRunner);
+      await migration.down(downRunner as QueryRunner);
+      up = upRunner.statements;
+      down = downRunner.statements;
+    });
+
+    function tableStatement(tableName: string): string {
+      const statement = up.find((sql) => sql.startsWith(`CREATE TABLE "${tableName}"`));
+      expect(statement).toBeDefined();
+      return statement!;
+    }
+
+    it("creates each independent status enum exactly once", () => {
+      for (const name of [
+        "task_sync_binding_status_enum",
+        "sync_outbox_status_enum",
+        "sync_run_status_enum",
+      ]) {
+        expect(up.filter((sql) => sql.includes(`CREATE TYPE "public"."${name}"`))).toHaveLength(
+          1,
+        );
+      }
+      expect(up.some((sql) => sql.includes('CREATE TYPE "public"."task_sync_status_enum"'))).toBe(
+        false,
+      );
+    });
+
+    it("keeps entity and migration key column definitions aligned", () => {
+      const binding = tableStatement("task_sync_bindings");
+      expect(binding).toContain(
+        '"status" "public"."task_sync_binding_status_enum" NOT NULL DEFAULT \'active\'',
+      );
+      expect(binding).toContain('"erpVersion" integer NOT NULL DEFAULT 0');
+      expect(binding).toContain('"archivedAt" TIMESTAMP WITH TIME ZONE');
+
+      const outbox = tableStatement("sync_outbox");
+      expect(outbox).toContain('"payload" jsonb NOT NULL');
+      expect(outbox).toContain('"status" "public"."sync_outbox_status_enum"');
+      expect(outbox).not.toContain('"taskId"');
+
+      const run = tableStatement("sync_runs");
+      expect(run).toContain('"status" "public"."sync_run_status_enum"');
+      expect(run).not.toContain('"taskId"');
+
+      const conflict = tableStatement("sync_conflicts");
+      expect(conflict).toContain('"erpValue" jsonb');
+      expect(conflict).toContain('"bitableVersion" integer NOT NULL');
+      expect(conflict).not.toContain('"taskId"');
+    });
+
+    it("creates the run composite key and conflict composite foreign key", () => {
+      expect(
+        up.some((sql) =>
+          sql.includes(
+            'CREATE UNIQUE INDEX "uq_sync_runs_id_binding" ON "sync_runs" ("id", "bindingId")',
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        up.some((sql) =>
+          sql.includes(
+            'FOREIGN KEY ("runId", "bindingId") REFERENCES "sync_runs"("id", "bindingId")',
+          ),
+        ),
+      ).toBe(true);
+    });
+
+    it("enforces non-negative values, time consistency, and payload-operation agreement", () => {
+      for (const name of [
+        "chk_task_sync_binding_versions_nonnegative",
+        "chk_task_sync_binding_archive_time",
+        "chk_sync_outbox_attempts_nonnegative",
+        "chk_sync_outbox_payload_operation",
+        "chk_sync_run_counters_nonnegative",
+        "chk_sync_run_finished_time",
+      ]) {
+        expect(up.some((sql) => sql.includes(`CONSTRAINT "${name}"`))).toBe(true);
+      }
+      const outbox = tableStatement("sync_outbox");
+      expect(outbox).toContain(`("payload"->>'operation') IS NOT NULL`);
+    });
+
+    it("installs a before-update guard for immutable outbox operation data", () => {
+      expect(
+        up.some(
+          (sql) =>
+            sql.includes("CREATE FUNCTION") &&
+            sql.includes('NEW."payload" IS DISTINCT FROM OLD."payload"') &&
+            sql.includes('NEW."idempotencyKey" IS DISTINCT FROM OLD."idempotencyKey"'),
+        ),
+      ).toBe(true);
+      expect(
+        up.some(
+          (sql) =>
+            sql.includes("CREATE TRIGGER") &&
+            sql.includes("BEFORE UPDATE ON \"sync_outbox\""),
+        ),
+      ).toBe(true);
+    });
+
+    it("drops trigger, guard function, checks, child tables, parent table, then enums", () => {
+      const trigger = down.findIndex((sql) => sql.includes("DROP TRIGGER"));
+      const guardFunction = down.findIndex((sql) => sql.includes("DROP FUNCTION"));
+      const payloadCheck = down.findIndex((sql) =>
+        sql.includes('DROP CONSTRAINT "chk_sync_outbox_payload_operation"'),
+      );
+      const conflictTable = down.findIndex((sql) => sql.includes('DROP TABLE "sync_conflicts"'));
+      const runTable = down.findIndex((sql) => sql.includes('DROP TABLE "sync_runs"'));
+      const bindingTable = down.findIndex((sql) =>
+        sql.includes('DROP TABLE "task_sync_bindings"'),
+      );
+      const firstEnum = down.findIndex((sql) => sql.includes("DROP TYPE"));
+      expect(trigger).toBeGreaterThanOrEqual(0);
+      expect(guardFunction).toBeGreaterThan(trigger);
+      expect(payloadCheck).toBeGreaterThan(guardFunction);
+      expect(conflictTable).toBeGreaterThan(payloadCheck);
+      expect(runTable).toBeGreaterThan(conflictTable);
+      expect(bindingTable).toBeGreaterThan(runTable);
+      expect(firstEnum).toBeGreaterThan(bindingTable);
     });
   });
 });

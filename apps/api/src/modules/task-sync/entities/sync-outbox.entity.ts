@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -8,18 +9,7 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from "typeorm";
-import { Task } from "../../task/entities/task.entity";
-import {
-  TASK_SYNC_STATUSES,
-  TaskSyncBinding,
-} from "./task-sync-binding.entity";
-import type { TaskSyncStatus } from "./task-sync-binding.entity";
-
-export type JsonPrimitive = boolean | number | string | null;
-export type JsonValue = JsonPrimitive | JsonObject | readonly JsonValue[];
-export interface JsonObject {
-  readonly [key: string]: JsonValue;
-}
+import { TaskSyncBinding } from "./task-sync-binding.entity";
 
 export type SyncOutboxOperation = "upsert" | "archive";
 export const SYNC_OUTBOX_OPERATIONS: readonly SyncOutboxOperation[] = [
@@ -27,12 +17,44 @@ export const SYNC_OUTBOX_OPERATIONS: readonly SyncOutboxOperation[] = [
   "archive",
 ];
 
-export interface SyncOperationPayload extends JsonObject {
-  readonly taskId: string;
+export type SyncTarget = "document" | "bitable";
+export const SYNC_TARGETS: readonly SyncTarget[] = ["document", "bitable"];
+
+export type SyncOutboxStatus =
+  | "pending"
+  | "processing"
+  | "succeeded"
+  | "retry_wait"
+  | "failed"
+  | "archived";
+export const SYNC_OUTBOX_STATUSES: readonly SyncOutboxStatus[] = [
+  "pending",
+  "processing",
+  "succeeded",
+  "retry_wait",
+  "failed",
+  "archived",
+];
+
+export interface SyncUpsertPayload {
+  readonly operation: "upsert";
+  readonly target: SyncTarget;
   readonly changedFields: readonly string[];
 }
 
+export interface SyncArchivePayload {
+  readonly operation: "archive";
+  readonly target: SyncTarget;
+}
+
+export type SyncOperationPayload = SyncUpsertPayload | SyncArchivePayload;
+
 @Entity("sync_outbox")
+@Check("chk_sync_outbox_attempts_nonnegative", '"attempts" >= 0')
+@Check(
+  "chk_sync_outbox_payload_operation",
+  `("payload"->>'operation') IS NOT NULL AND ("payload"->>'operation') = "operation"::text`,
+)
 @Index("uq_sync_outbox_idempotency_key", ["idempotencyKey"], { unique: true })
 @Index("idx_sync_outbox_status_next_attempt", ["status", "nextAttemptAt"])
 export class SyncOutbox {
@@ -45,13 +67,6 @@ export class SyncOutbox {
   @ManyToOne(() => TaskSyncBinding, { onDelete: "RESTRICT" })
   @JoinColumn({ name: "bindingId" })
   binding!: TaskSyncBinding;
-
-  @Column({ type: "uuid" })
-  taskId!: string;
-
-  @ManyToOne(() => Task, { onDelete: "RESTRICT" })
-  @JoinColumn({ name: "taskId" })
-  task!: Task;
 
   @Column({
     type: "enum",
@@ -74,11 +89,11 @@ export class SyncOutbox {
 
   @Column({
     type: "enum",
-    enum: TASK_SYNC_STATUSES,
-    enumName: "task_sync_status_enum",
+    enum: SYNC_OUTBOX_STATUSES,
+    enumName: "sync_outbox_status_enum",
     default: "pending",
   })
-  status!: TaskSyncStatus;
+  status!: SyncOutboxStatus;
 
   @Column({ type: "varchar", length: 500, nullable: true })
   lastErrorSummary!: string | null;

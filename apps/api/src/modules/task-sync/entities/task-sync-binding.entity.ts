@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -10,26 +11,23 @@ import {
 } from "typeorm";
 import { Task } from "../../task/entities/task.entity";
 
-export type TaskSyncStatus =
-  | "pending"
-  | "processing"
-  | "succeeded"
-  | "retry_wait"
-  | "failed"
-  | "conflicted"
-  | "archived";
+export type TaskSyncBindingStatus = "active" | "conflicted" | "archived";
 
-export const TASK_SYNC_STATUSES: readonly TaskSyncStatus[] = [
-  "pending",
-  "processing",
-  "succeeded",
-  "retry_wait",
-  "failed",
+export const TASK_SYNC_BINDING_STATUSES: readonly TaskSyncBindingStatus[] = [
+  "active",
   "conflicted",
   "archived",
 ];
 
 @Entity("task_sync_bindings")
+@Check(
+  "chk_task_sync_binding_versions_nonnegative",
+  '"erpVersion" >= 0 AND "documentVersion" >= 0 AND "bitableVersion" >= 0',
+)
+@Check(
+  "chk_task_sync_binding_archive_time",
+  `("status" = 'archived' AND "archivedAt" IS NOT NULL) OR ("status" <> 'archived' AND "archivedAt" IS NULL)`,
+)
 @Index("uq_task_sync_bindings_task", ["taskId"], { unique: true })
 @Index("idx_task_sync_bindings_status", ["status"])
 export class TaskSyncBinding {
@@ -72,11 +70,11 @@ export class TaskSyncBinding {
 
   @Column({
     type: "enum",
-    enum: TASK_SYNC_STATUSES,
-    enumName: "task_sync_status_enum",
-    default: "pending",
+    enum: TASK_SYNC_BINDING_STATUSES,
+    enumName: "task_sync_binding_status_enum",
+    default: "active",
   })
-  status!: TaskSyncStatus;
+  status!: TaskSyncBindingStatus;
 
   @Column({ type: "timestamptz", nullable: true })
   archivedAt!: Date | null;
