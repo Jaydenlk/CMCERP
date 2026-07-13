@@ -6,12 +6,13 @@ import { resolve } from "node:path";
 import { getQueueToken } from "@nestjs/bullmq";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { TypeOrmModule } from "@nestjs/typeorm";
-import { Queue } from "bullmq";
+import { Queue, Worker } from "bullmq";
 import { DataSource } from "typeorm";
 import { ALL_ENTITIES } from "../src/entities";
 import { resolveTaskSyncWorkerConfig } from "../src/config/external-integrations";
 import {
   TASK_SYNC_OUTBOX_EXECUTION_PORT,
+  TaskSyncOutboxExecutionError,
   type TaskSyncOutboxExecutionClaim,
   type TaskSyncOutboxExecutionPort,
   type TaskSyncOutboxExecutionResult,
@@ -22,6 +23,8 @@ import {
 } from "../src/modules/task-sync/task-sync-outbox.queue";
 import { TaskSyncOutboxRecoveryService } from "../src/modules/task-sync/task-sync-outbox-recovery.service";
 import { TaskSyncWorkerModule } from "../src/modules/task-sync/task-sync-worker.module";
+import { TaskSyncOutboxWorker } from "../src/modules/task-sync/task-sync.worker";
+import { taskSyncOutboxJobId } from "../src/modules/task-sync/task-sync-outbox-policy";
 
 interface SeededOutbox {
   readonly outboxId: string;
@@ -97,10 +100,32 @@ class SocketExecutor implements TaskSyncOutboxExecutionPort {
       }),
       signal,
     });
-    if (!response.ok) throw new Error("Local socket executor failed");
+    if (!response.ok) {
+      throw TaskSyncOutboxExecutionError.create({
+        source: "provider",
+        kind: "server_error",
+        retriable: true,
+      });
+    }
     const payload: unknown = await response.json();
-    if (!isRecord(payload)) throw new Error("Local socket response is invalid");
-    return payload as unknown as TaskSyncOutboxExecutionResult;
+    if (!isRecord(payload) || !isRecord(payload.receipt)) {
+      throw new Error("Local socket response is invalid");
+    }
+    const resourceId = payload.receipt.resourceId;
+    const revision = payload.receipt.revision;
+    const providerRequestId = payload.providerRequestId;
+    if (
+      typeof resourceId !== "string" ||
+      typeof revision !== "number" ||
+      !Number.isSafeInteger(revision) ||
+      (providerRequestId !== undefined && typeof providerRequestId !== "string")
+    ) {
+      throw new Error("Local socket response fields are invalid");
+    }
+    return {
+      receipt: { resourceId, revision },
+      ...(providerRequestId === undefined ? {} : { providerRequestId }),
+    };
   }
 }
 
@@ -118,6 +143,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
   let httpServer: Server;
   let endpoint: URL;
   let socketCalls: readonly Readonly<Record<string, unknown>>[] = [];
+  const retriableOutboxes = new Set<string>();
   const contexts: WorkerContext[] = [];
 
   beforeAll(async () => {
@@ -158,6 +184,11 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
           return;
         }
         socketCalls = Object.freeze([...socketCalls, body]);
+        if (typeof body.outboxId === "string" && retriableOutboxes.has(body.outboxId)) {
+          response.writeHead(503, { "content-type": "application/json" });
+          response.end('{"error":"synthetic local provider outage"}');
+          return;
+        }
         response.writeHead(200, { "content-type": "application/json" });
         response.end(
           JSON.stringify({
@@ -185,6 +216,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     await cleanup.obliterate({ force: true });
     await cleanup.close();
     socketCalls = [];
+    retriableOutboxes.clear();
     await setup.query(
       `TRUNCATE "sync_outbox", "sync_runs", "task_sync_bindings", "tasks", "task_types", "members" CASCADE`,
     );
@@ -291,6 +323,33 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     return { outboxId };
   }
 
+  async function makeRetryWait(
+    outboxId: string,
+    attempts: 1 | 2,
+    interval: string,
+  ): Promise<void> {
+    await setup.query(
+      `UPDATE "sync_outbox"
+       SET "status" = 'retry_wait',
+           "attempts" = $2,
+           "nextAttemptAt" = clock_timestamp() + $3::interval,
+           "lastErrorSummary" = 'safe prior failure',
+           "lastErrorKind" = 'server_error',
+           "lastErrorRetriable" = true,
+           "processedAt" = NULL,
+           "leaseUntil" = NULL,
+           "claimedBy" = NULL
+       WHERE "id" = $1`,
+      [outboxId, attempts, interval],
+    );
+  }
+
+  async function closeContext(context: WorkerContext): Promise<void> {
+    const index = contexts.indexOf(context);
+    if (index >= 0) contexts.splice(index, 1);
+    await context.module.close();
+  }
+
   it("moves a pending Outbox through Redis, WorkerHost, HTTP and fenced settlement", async () => {
     const context = await createWorkerContext();
     const seeded = await seedPendingOutbox();
@@ -328,5 +387,145 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
         expectedAttempt: 1,
       },
     ]);
+  });
+
+  it("uses two real workers while duplicate wakeups still claim and execute once", async () => {
+    const first = await createWorkerContext();
+    const second = await createWorkerContext();
+    const firstWorker = first.module.get(TaskSyncOutboxWorker).worker;
+    const secondWorker = second.module.get(TaskSyncOutboxWorker).worker;
+    expect(firstWorker).not.toBe(secondWorker);
+    await Promise.all([firstWorker.waitUntilReady(), secondWorker.waitUntilReady()]);
+    const seeded = await seedPendingOutbox();
+
+    await Promise.all([
+      first.recovery.runOnce(),
+      second.recovery.runOnce(),
+      first.recovery.runOnce(),
+    ]);
+
+    await waitFor(async () => {
+      const row = singleRow(
+        await setup.query(`SELECT "status" FROM "sync_outbox" WHERE "id" = $1`, [seeded.outboxId]),
+      );
+      return row.status === "succeeded";
+    });
+    expect(socketCalls).toHaveLength(1);
+    expect(
+      singleRow(
+        await setup.query(`SELECT "attempts" FROM "sync_outbox" WHERE "id" = $1`, [seeded.outboxId]),
+      ).attempts,
+    ).toBe(1);
+  });
+
+  it("persists 60/300/1800 second delayed wakeups using PostgreSQL timestamps and no Bull retry state", async () => {
+    const context = await createWorkerContext();
+    const first = await seedPendingOutbox();
+    const second = await seedPendingOutbox();
+    const third = await seedPendingOutbox();
+    retriableOutboxes.add(first.outboxId);
+    retriableOutboxes.add(second.outboxId);
+    retriableOutboxes.add(third.outboxId);
+    await makeRetryWait(second.outboxId, 1, "-1 second");
+    await makeRetryWait(third.outboxId, 2, "-1 second");
+
+    await context.recovery.runOnce();
+
+    const cases = [
+      { outboxId: first.outboxId, attempt: 1, nextAttempt: 2, delay: 60_000 },
+      { outboxId: second.outboxId, attempt: 2, nextAttempt: 3, delay: 300_000 },
+      { outboxId: third.outboxId, attempt: 3, nextAttempt: 4, delay: 1_800_000 },
+    ] as const;
+    for (const expected of cases) {
+      await waitFor(async () => {
+        const row = singleRow(
+          await setup.query(
+            `SELECT "status", "attempts" FROM "sync_outbox" WHERE "id" = $1`,
+            [expected.outboxId],
+          ),
+        );
+        return row.status === "retry_wait" && row.attempts === expected.attempt;
+      });
+      const row = singleRow(
+        await setup.query(
+          `SELECT "updatedAt", "nextAttemptAt" FROM "sync_outbox" WHERE "id" = $1`,
+          [expected.outboxId],
+        ),
+      );
+      if (!(row.updatedAt instanceof Date) || !(row.nextAttemptAt instanceof Date)) {
+        throw new Error("Retry timestamps were not returned as dates");
+      }
+      const job = await context.queue.getJob(
+        taskSyncOutboxJobId(expected.outboxId, expected.nextAttempt),
+      );
+      expect(job).toBeDefined();
+      expect(await job?.getState()).toBe("delayed");
+      expect(job?.timestamp).toBe(row.updatedAt.valueOf());
+      expect(job?.delay).toBe(expected.delay);
+      expect(row.nextAttemptAt.valueOf() - row.updatedAt.valueOf()).toBe(expected.delay);
+      // BullMQ normalizes an omitted `attempts` option to zero when hydrating
+      // the stored job. Zero, together with no backoff, proves that Bull owns
+      // no retry state for this delivery.
+      expect(job?.opts.attempts).toBe(0);
+      expect(job?.opts.backoff).toBeUndefined();
+    }
+    expect(socketCalls).toHaveLength(3);
+  });
+
+  it("moves a real short-delay Bull probe from delayed to active", async () => {
+    const queueName = `task-sync-delay-probe-${randomUUID()}`;
+    const probePrefix = `${bullPrefix}-probe`;
+    const queue = new Queue<{ readonly marker: string }>(queueName, {
+      connection: { url: redisUrl },
+      prefix: probePrefix,
+    });
+    let resolveActive: ((marker: string) => void) | undefined;
+    const active = new Promise<string>((resolveMarker) => {
+      resolveActive = resolveMarker;
+    });
+    const worker = new Worker<{ readonly marker: string }>(
+      queueName,
+      async (job) => {
+        resolveActive?.(job.data.marker);
+      },
+      { connection: { url: redisUrl }, prefix: probePrefix },
+    );
+    try {
+      await Promise.all([queue.waitUntilReady(), worker.waitUntilReady()]);
+      const job = await queue.add("probe", { marker: "activated" }, { delay: 150 });
+      expect(await job.getState()).toBe("delayed");
+      await expect(active).resolves.toBe("activated");
+    } finally {
+      await worker.close();
+      await queue.obliterate({ force: true });
+      await queue.close();
+    }
+  });
+
+  it("keeps a delayed stable job across Queue and Worker close then reopen", async () => {
+    const firstContext = await createWorkerContext();
+    const seeded = await seedPendingOutbox();
+    await makeRetryWait(seeded.outboxId, 1, "10 minutes");
+    await firstContext.recovery.runOnce();
+    const jobId = taskSyncOutboxJobId(seeded.outboxId, 2);
+    await waitFor(async () => (await firstContext.queue.getJob(jobId)) !== undefined);
+
+    await closeContext(firstContext);
+    const reopenedQueue = new Queue(TASK_SYNC_OUTBOX_QUEUE_NAME, {
+      connection: { url: redisUrl },
+      prefix: bullPrefix,
+    });
+    try {
+      const persisted = await reopenedQueue.getJob(jobId);
+      expect(persisted).toBeDefined();
+      expect(await persisted?.getState()).toBe("delayed");
+    } finally {
+      await reopenedQueue.close();
+    }
+
+    const secondContext = await createWorkerContext();
+    const stillPersisted = await secondContext.queue.getJob(jobId);
+    expect(stillPersisted).toBeDefined();
+    expect(await stillPersisted?.getState()).toBe("delayed");
   });
 });
