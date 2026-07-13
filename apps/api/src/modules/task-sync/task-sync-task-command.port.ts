@@ -1,0 +1,185 @@
+import { Injectable } from "@nestjs/common";
+import { EntityManager } from "typeorm";
+import { BotActionLog } from "../bot/entities/bot-action-log.entity";
+import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
+import { Member } from "../org/entities/member.entity";
+import { TaskAssignment } from "../task/entities/task-assignment.entity";
+import { TaskStatus } from "../task/entities/task.entity";
+import { TaskService } from "../task/task.service";
+import {
+  TaskSyncTaskCommand,
+  taskSyncCommandRequiresConfirmation,
+} from "./task-sync-task-command";
+
+export type TaskSyncTaskCommandPortErrorCode =
+  | "editor_not_bound"
+  | "editor_inactive"
+  | "confirmation_invalid"
+  | "assignment_task_mismatch";
+
+export class TaskSyncTaskCommandPortError extends Error {
+  constructor(
+    readonly code: TaskSyncTaskCommandPortErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "TaskSyncTaskCommandPortError";
+  }
+}
+
+export interface TaskSyncTaskCommandExecution {
+  readonly taskId: string;
+  readonly status: TaskStatus;
+}
+
+/**
+ * Bitable 任务意图进入 ERP 任务域的唯一写端口。
+ *
+ * 本端口只做三件事：解析飞书编辑人、核验高风险确认事实、把闭合命令委托给
+ * TaskService。它不创建事务、不复制状态机，也不直接写 Task.status；事务边界
+ * 完全由同步批次持有，因而 Task/Assignment/StateLog/Approval 能共同回滚。
+ */
+@Injectable()
+export class TaskSyncTaskCommandPort {
+  constructor(private readonly taskService: TaskService) {}
+
+  async execute(
+    manager: EntityManager,
+    editorOpenId: string,
+    command: TaskSyncTaskCommand,
+  ): Promise<TaskSyncTaskCommandExecution> {
+    const editor = await this.resolveEditor(manager, editorOpenId);
+    if (taskSyncCommandRequiresConfirmation(command)) {
+      await this.assertConfirmation(
+        manager,
+        editor.id,
+        command.taskId,
+        command.confirmationActionLogId,
+      );
+    }
+
+    const service = this.taskService.withEntityManager(manager);
+    switch (command.type) {
+      case "update_fields": {
+        const result = await service.updateTask(editor.id, command.taskId, {
+          ...command.patch,
+        });
+        return { taskId: result.task.id, status: result.task.status };
+      }
+      case "dispatch": {
+        const result = await service.dispatchTask(editor.id, command.taskId, {
+          method: command.method,
+          ...(command.inviteeMemberId === undefined
+            ? {}
+            : { inviteeMemberId: command.inviteeMemberId }),
+          ...(command.requiredHeadcount === undefined
+            ? {}
+            : { requiredHeadcount: command.requiredHeadcount }),
+          ...(command.role === undefined ? {} : { role: command.role }),
+        });
+        return { taskId: result.task.id, status: result.task.status };
+      }
+      case "respond_assignment": {
+        await this.assertAssignmentTargetsTask(manager, command.assignmentId, command.taskId);
+        const result = await service.respondAssignment(editor.id, command.assignmentId, {
+          decision: command.decision,
+          ...(command.decision === "decline" ? { declineReason: command.declineReason } : {}),
+        });
+        return { taskId: result.task.id, status: result.task.status };
+      }
+      case "submit_for_review": {
+        const result = await service.submitForReview(editor.id, command.taskId, {
+          deliverableUrl: command.deliverableUrl,
+        });
+        return { taskId: result.task.id, status: result.task.status };
+      }
+      case "review": {
+        const result = await service.reviewTask(editor.id, command.taskId, {
+          decision: command.decision,
+          ...(command.comment === undefined ? {} : { comment: command.comment }),
+          ...(command.extendDeadline === undefined
+            ? {}
+            : { extendDeadline: command.extendDeadline }),
+        });
+        return { taskId: result.task.id, status: result.task.status };
+      }
+      case "reassign": {
+        const result = await service.reassignTask(editor.id, command.taskId, {
+          newAssigneeMemberId: command.newAssigneeMemberId,
+          reason: command.reason,
+        });
+        return { taskId: result.task.id, status: result.task.status };
+      }
+      case "cancel": {
+        const result = await service.cancelTask(editor.id, command.taskId, {
+          reason: command.reason,
+        });
+        return { taskId: result.task.id, status: result.task.status };
+      }
+    }
+  }
+
+  private async resolveEditor(manager: EntityManager, editorOpenId: string): Promise<Member> {
+    const binding = await manager.getRepository(ImAccountBinding).findOneBy({
+      imChannel: "feishu",
+      imUserId: editorOpenId,
+    });
+    if (!binding) {
+      throw new TaskSyncTaskCommandPortError(
+        "editor_not_bound",
+        "飞书编辑人尚未绑定 ERP 成员账号，拒绝执行任务命令",
+      );
+    }
+
+    const member = await manager.getRepository(Member).findOneBy({ id: binding.memberId });
+    if (!member || member.status !== "active") {
+      throw new TaskSyncTaskCommandPortError(
+        "editor_inactive",
+        "飞书编辑人对应的 ERP 成员不存在或当前不可执行任务命令",
+      );
+    }
+    return member;
+  }
+
+  private async assertConfirmation(
+    manager: EntityManager,
+    editorMemberId: string,
+    taskId: string,
+    actionLogId: string,
+  ): Promise<void> {
+    const log = await manager.getRepository(BotActionLog).findOne({
+      where: { id: actionLogId },
+      relations: { session: true },
+    });
+    const valid =
+      log !== null &&
+      log.riskLevel === "high" &&
+      log.requiresConfirmation &&
+      log.confirmedAt !== null &&
+      log.status === "executed" &&
+      log.targetEntityType === "Task" &&
+      log.targetEntityId === taskId &&
+      log.session.memberId === editorMemberId &&
+      log.session.imChannel === "feishu";
+    if (!valid) {
+      throw new TaskSyncTaskCommandPortError(
+        "confirmation_invalid",
+        "高风险任务命令缺少同一编辑人、同一任务的有效确认事实",
+      );
+    }
+  }
+
+  private async assertAssignmentTargetsTask(
+    manager: EntityManager,
+    assignmentId: string,
+    taskId: string,
+  ): Promise<void> {
+    const assignment = await manager.getRepository(TaskAssignment).findOneBy({ id: assignmentId });
+    if (!assignment || assignment.taskId !== taskId) {
+      throw new TaskSyncTaskCommandPortError(
+        "assignment_task_mismatch",
+        "任务邀请与当前同步任务不匹配，拒绝执行响应命令",
+      );
+    }
+  }
+}

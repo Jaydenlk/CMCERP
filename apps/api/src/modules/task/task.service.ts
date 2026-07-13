@@ -22,7 +22,7 @@
 import { Injectable } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { InjectRepository } from "@nestjs/typeorm";
-import { IsNull, Repository } from "typeorm";
+import { EntityManager, IsNull, Repository } from "typeorm";
 import { Member, MemberBaseRole } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { TimetableSlot, Weekday } from "../org/timetable/entities/timetable-slot.entity";
@@ -161,6 +161,26 @@ export class TaskService {
     private readonly availabilityOverrideRepo: Repository<AvailabilityOverride>,
     private readonly approvalService: ApprovalService,
   ) {}
+
+  /**
+   * 复用完整任务业务规则，但把全部 Repository 绑定到调用方现有事务。
+   * 返回新实例而不修改 Nest 单例，保证并发同步批次之间没有共享可变状态。
+   */
+  withEntityManager(manager: EntityManager): TaskService {
+    return new TaskService(
+      manager.getRepository(Member),
+      manager.getRepository(RoleAssignment),
+      manager.getRepository(Task),
+      manager.getRepository(TaskType),
+      manager.getRepository(TaskAssignment),
+      manager.getRepository(TaskStateLog),
+      manager.getRepository(TaskChecklistItem),
+      manager.getRepository(TimetableSlot),
+      manager.getRepository(TimetableSubmission),
+      manager.getRepository(AvailabilityOverride),
+      this.approvalService.withEntityManager(manager),
+    );
+  }
 
   // ---------------------------------------------------------------------
   // POST /tasks（《接口》§3.2 行1）

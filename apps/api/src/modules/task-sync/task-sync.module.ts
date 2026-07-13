@@ -8,9 +8,34 @@ import { SyncSnapshot } from "./entities/sync-snapshot.entity";
 import { SyncBatch } from "./entities/sync-batch.entity";
 import { SyncIncident } from "./entities/sync-incident.entity";
 import { SyncConflictResolution } from "./entities/sync-conflict-resolution.entity";
+import { TaskModule } from "../task/task.module";
+import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
+import { Member } from "../org/entities/member.entity";
+import { BotActionLog } from "../bot/entities/bot-action-log.entity";
+import { ConversationSession } from "../bot/entities/conversation-session.entity";
+import { TaskAssignment } from "../task/entities/task-assignment.entity";
+import { TaskSyncTaskCommandPort } from "./task-sync-task-command.port";
 
 @Module({
-  imports: [TypeOrmModule.forFeature([TaskSyncBinding, SyncOutbox, SyncRun, SyncConflict, SyncSnapshot, SyncBatch, SyncIncident, SyncConflictResolution])],
-  exports: [TypeOrmModule],
+  imports: [
+    TaskModule,
+    TypeOrmModule.forFeature([
+      TaskSyncBinding,
+      SyncOutbox,
+      SyncRun,
+      SyncConflict,
+      SyncSnapshot,
+      SyncBatch,
+      SyncIncident,
+      SyncConflictResolution,
+      ImAccountBinding,
+      Member,
+      BotActionLog,
+      ConversationSession,
+      TaskAssignment,
+    ]),
+  ],
+  providers: [TaskSyncTaskCommandPort],
+  exports: [TypeOrmModule, TaskSyncTaskCommandPort],
 })
 export class TaskSyncModule {}

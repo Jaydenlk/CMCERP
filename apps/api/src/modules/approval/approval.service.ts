@@ -21,7 +21,7 @@
 // 角色上下文，重复实现一份等价逻辑到本服务反而制造重复真相源）。
 import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { EntityManager, Repository } from "typeorm";
 import {
   ApprovalDecision,
   ApprovalRecord,
@@ -84,6 +84,16 @@ export class ApprovalService {
     // 注释），不在本服务重新实现一套幂等/阈值判定。
     private readonly escalationService: EscalationService,
   ) {}
+
+  /**
+   * 将同一套审批规则绑定到调用方已经开启的事务。
+   *
+   * 服务实例本身保持不可变，避免并发请求之间互相覆盖 Repository；同步引擎
+   * 只负责提供 EntityManager，审批校验与写入仍走本服务唯一实现。
+   */
+  withEntityManager(manager: EntityManager): ApprovalService {
+    return new ApprovalService(manager.getRepository(ApprovalRecord), this.escalationService);
+  }
 
   /**
    * 唯一写入口——创建即决策（见文件头注释）。校验顺序：`reviewRound` 与
