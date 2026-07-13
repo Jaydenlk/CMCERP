@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DataSource, QueryFailedError, type QueryRunner } from "typeorm";
+import { ALL_ENTITIES } from "../src/entities";
 import { TaskSyncOutboxExecutionError } from "../src/modules/task-sync/task-sync-outbox-contracts";
 import { TaskSyncOutboxStore } from "../src/modules/task-sync/task-sync-outbox.store";
 
@@ -42,16 +43,32 @@ function quoteSchema(schema: string): string {
   return `"${schema}"`;
 }
 
+function quoteDatabase(database: string): string {
+  if (!/^task_sync_store_[0-9a-f]+$/u.test(database)) {
+    throw new Error("Unsafe test database name");
+  }
+  return `"${database}"`;
+}
+
+function databaseUrlFor(baseUrl: string, database: string): string {
+  const url = new URL(baseUrl);
+  url.pathname = `/${database}`;
+  return url.toString();
+}
+
 describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
-  jest.setTimeout(30_000);
+  jest.setTimeout(60_000);
 
   let admin: DataSource;
+  let setup: DataSource;
   let dataSource: DataSource;
   let store: TaskSyncOutboxStore;
   let schema: string;
+  let database: string;
 
   beforeAll(async () => {
     schema = `task_sync_store_${randomUUID().replaceAll("-", "")}`;
+    database = `task_sync_store_${randomUUID().replaceAll("-", "")}`;
     admin = new DataSource({
       type: "postgres",
       url: databaseUrl(),
@@ -60,123 +77,26 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
       logging: false,
     });
     await admin.initialize();
+    await admin.query(`CREATE DATABASE ${quoteDatabase(database)}`);
+    const testDatabaseUrl = databaseUrlFor(databaseUrl(), database);
+    setup = new DataSource({
+      type: "postgres",
+      url: testDatabaseUrl,
+      entities: [],
+      synchronize: false,
+      logging: false,
+    });
+    await setup.initialize();
     const identifier = quoteSchema(schema);
-    await admin.query(`CREATE SCHEMA ${identifier}`);
-    await admin.query(
-      `CREATE TYPE ${identifier}."sync_outbox_status_enum" AS ENUM ('pending', 'processing', 'succeeded', 'retry_wait', 'failed', 'archived')`,
-    );
-    await admin.query(
-      `CREATE TYPE ${identifier}."sync_outbox_operation_enum" AS ENUM ('upsert', 'archive')`,
-    );
-    await admin.query(
-      `CREATE FUNCTION ${identifier}."is_sync_outbox_string_array"(value jsonb)
-       RETURNS boolean
-       LANGUAGE sql
-       IMMUTABLE
-       RETURNS NULL ON NULL INPUT
-       AS $$
-         SELECT jsonb_typeof(value) = 'array'
-           AND NOT EXISTS (
-             SELECT 1 FROM jsonb_array_elements(value) AS element
-             WHERE jsonb_typeof(element) <> 'string'
-           )
-       $$`,
-    );
-    await admin.query(
-      `CREATE TABLE ${identifier}."tasks" ("id" uuid PRIMARY KEY)`,
-    );
-    await admin.query(
-      `CREATE TABLE ${identifier}."task_sync_bindings" (
-        "id" uuid PRIMARY KEY,
-        "taskId" uuid NOT NULL UNIQUE REFERENCES ${identifier}."tasks"("id")
-      )`,
-    );
-    await admin.query(
-      `CREATE TABLE ${identifier}."sync_runs" (
-        "id" uuid NOT NULL,
-        "bindingId" uuid NOT NULL REFERENCES ${identifier}."task_sync_bindings"("id"),
-        PRIMARY KEY ("id"),
-        CONSTRAINT "uq_sync_runs_id_binding" UNIQUE ("id", "bindingId")
-      )`,
-    );
-    await admin.query(
-      `CREATE TABLE ${identifier}."sync_outbox" (
-        "id" uuid NOT NULL PRIMARY KEY,
-        "bindingId" uuid NOT NULL REFERENCES ${identifier}."task_sync_bindings"("id"),
-        "runId" uuid NOT NULL,
-        "generation" integer NOT NULL CHECK ("generation" > 0),
-        "desiredPatch" jsonb NOT NULL CHECK (jsonb_typeof("desiredPatch") = 'object'),
-        "expectedTargetVersionOrFingerprint" varchar(255),
-        "operation" ${identifier}."sync_outbox_operation_enum" NOT NULL,
-        "payload" jsonb NOT NULL,
-        "idempotencyKey" varchar(255) NOT NULL UNIQUE,
-        "attempts" integer NOT NULL DEFAULT 0,
-        "nextAttemptAt" timestamptz,
-        "status" ${identifier}."sync_outbox_status_enum" NOT NULL DEFAULT 'pending',
-        "lastErrorSummary" varchar(500),
-        "lastErrorKind" varchar(64),
-        "lastErrorRetriable" boolean,
-        "processedAt" timestamptz,
-        "leaseUntil" timestamptz,
-        "claimedBy" varchar(100),
-        "providerReceipt" jsonb,
-        "providerRequestId" varchar(255),
-        "createdAt" timestamptz NOT NULL DEFAULT clock_timestamp(),
-        "updatedAt" timestamptz NOT NULL DEFAULT clock_timestamp(),
-        CONSTRAINT "FK_sync_outbox_run_binding" FOREIGN KEY ("runId", "bindingId") REFERENCES ${identifier}."sync_runs"("id", "bindingId"),
-        CONSTRAINT "chk_sync_outbox_attempts_lifecycle" CHECK (
-          ("status" = 'pending' AND "attempts" = 0)
-          OR ("status" = 'retry_wait' AND "attempts" BETWEEN 1 AND 3)
-          OR ("status" IN ('processing', 'succeeded', 'failed') AND "attempts" BETWEEN 1 AND 4)
-          OR ("status" = 'archived' AND "attempts" BETWEEN 0 AND 4)
-        ),
-        CONSTRAINT "chk_sync_outbox_retry_time" CHECK (
-          ("status" = 'retry_wait' AND "nextAttemptAt" IS NOT NULL)
-          OR ("status" <> 'retry_wait' AND "nextAttemptAt" IS NULL)
-        ),
-        CONSTRAINT "chk_sync_outbox_processed_time" CHECK (
-          ("status" IN ('succeeded', 'failed', 'archived') AND "processedAt" IS NOT NULL)
-          OR ("status" NOT IN ('succeeded', 'failed', 'archived') AND "processedAt" IS NULL)
-        ),
-        CONSTRAINT "chk_sync_outbox_lease" CHECK (
-          ("status" = 'processing' AND "leaseUntil" IS NOT NULL AND "claimedBy" IS NOT NULL)
-          OR ("status" <> 'processing' AND "leaseUntil" IS NULL AND "claimedBy" IS NULL)
-        ),
-        CONSTRAINT "chk_sync_outbox_error_facts" CHECK (
-          ("status" IN ('retry_wait', 'failed') AND "lastErrorSummary" IS NOT NULL AND "lastErrorKind" IS NOT NULL AND "lastErrorRetriable" IS NOT NULL)
-          OR ("status" NOT IN ('retry_wait', 'failed') AND "lastErrorSummary" IS NULL AND "lastErrorKind" IS NULL AND "lastErrorRetriable" IS NULL)
-        ),
-        CONSTRAINT "chk_sync_outbox_payload_shape" CHECK (
-          jsonb_typeof("payload") = 'object'
-          AND "payload" ? 'operation'
-          AND "payload" ? 'target'
-          AND "payload"->>'operation' IS NOT NULL
-          AND "payload"->>'target' IS NOT NULL
-          AND "payload"->>'operation' = "operation"::text
-          AND "payload"->>'target' IN ('document', 'bitable')
-          AND (
-            ("operation" = 'upsert' AND ${identifier}."is_sync_outbox_string_array"("payload"->'changedFields'))
-            OR ("operation" = 'archive' AND NOT ("payload" ? 'changedFields'))
-          )
-        ),
-        CONSTRAINT "chk_sync_outbox_provider_receipt_safe" CHECK (
-          "providerReceipt" IS NULL OR (
-            jsonb_typeof("providerReceipt") = 'object'
-            AND ("providerReceipt" - 'resourceId' - 'revision') = '{}'::jsonb
-            AND (NOT ("providerReceipt" ? 'resourceId') OR jsonb_typeof("providerReceipt"->'resourceId') = 'string')
-            AND (NOT ("providerReceipt" ? 'revision') OR (
-              jsonb_typeof("providerReceipt"->'revision') = 'number'
-              AND "providerReceipt"->>'revision' ~ '^(0|[1-9][0-9]*)$'
-            ))
-          )
-        )
-      )`,
-    );
+    await setup.query(`CREATE SCHEMA ${identifier}`);
+    await setup.destroy();
 
     dataSource = new DataSource({
       type: "postgres",
-      url: databaseUrl(),
-      entities: [],
+      url: testDatabaseUrl,
+      entities: [...ALL_ENTITIES],
+      migrations: [resolve(__dirname, "../src/migrations/*.{ts,js}")],
+      migrationsTableName: "typeorm_migrations",
       synchronize: false,
       logging: false,
       extra: {
@@ -184,33 +104,78 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
       },
     });
     await dataSource.initialize();
+    const migrations = await dataSource.runMigrations({ transaction: "each" });
+    if (
+      !migrations.some(
+        (migration) => migration.name === "HardenSyncOutboxWorker1783310000000",
+      )
+    ) {
+      throw new Error("TaskSync Outbox store suite did not execute the full migration chain");
+    }
     store = new TaskSyncOutboxStore(dataSource);
   });
 
   afterEach(async () => {
-    await dataSource.query(`TRUNCATE "sync_outbox", "sync_runs", "task_sync_bindings", "tasks" CASCADE`);
+    await dataSource.query(
+      `TRUNCATE "sync_outbox", "sync_runs", "task_sync_bindings", "tasks", "task_types", "members" CASCADE`,
+    );
   });
 
   afterAll(async () => {
     if (dataSource?.isInitialized) await dataSource.destroy();
+    if (setup?.isInitialized) await setup.destroy();
     if (admin?.isInitialized) {
-      await admin.query(`DROP SCHEMA IF EXISTS ${quoteSchema(schema)} CASCADE`);
+      await admin.query(
+        `SELECT pg_terminate_backend("pid")
+         FROM "pg_stat_activity"
+         WHERE "datname" = $1
+           AND "pid" <> pg_backend_pid()`,
+        [database],
+      );
+      await admin.query(`DROP DATABASE IF EXISTS ${quoteDatabase(database)}`);
       await admin.destroy();
     }
   });
 
-  async function seedPendingOutbox(): Promise<SeededOutbox> {
+  async function seedPendingOutbox(
+    desiredPatch: Readonly<Record<string, unknown>> = { title: "deliver" },
+  ): Promise<SeededOutbox> {
+    const memberId = randomUUID();
+    const taskTypeId = randomUUID();
     const taskId = randomUUID();
     const bindingId = randomUUID();
     const runId = randomUUID();
     const outboxId = randomUUID();
-    await dataSource.query(`INSERT INTO "tasks" ("id") VALUES ($1)`, [taskId]);
+    const uniqueDigits = taskId.replace(/\D/gu, "").padEnd(10, "0").slice(0, 10);
+    await dataSource.query(
+      `INSERT INTO "members" (
+        "id", "name", "studentId", "grade", "phone", "department", "baseRole", "authProvider"
+      ) VALUES ($1, $2, $3, '2026', $4, 'photo', 'staff', 'feishu_oauth')`,
+      [memberId, "TaskSync Store Member", `student-${memberId}`, `1${uniqueDigits}`],
+    );
+    await dataSource.query(
+      `INSERT INTO "task_types" (
+        "id", "code", "displayName", "deliveryReviewMode"
+      ) VALUES ($1, $2, 'TaskSync Store Type', 'department_head_only')`,
+      [taskTypeId, `store-${taskTypeId}`],
+    );
+    await dataSource.query(
+      `INSERT INTO "tasks" (
+        "id", "taskNo", "title", "taskTypeId", "shootStartAt", "shootLocation",
+        "deliverableType", "deliverableDeadline", "priority", "sourceChannel",
+        "createdByMemberId"
+      ) VALUES (
+        $1, $2, 'TaskSync Store Task', $3, clock_timestamp(), 'test location',
+        'document', clock_timestamp() + interval '1 day', 'medium', 'web_manual', $4
+      )`,
+      [taskId, `TASK-${taskId}`, taskTypeId, memberId],
+    );
     await dataSource.query(
       `INSERT INTO "task_sync_bindings" ("id", "taskId") VALUES ($1, $2)`,
       [bindingId, taskId],
     );
     await dataSource.query(
-      `INSERT INTO "sync_runs" ("id", "bindingId") VALUES ($1, $2)`,
+      `INSERT INTO "sync_runs" ("id", "bindingId", "scope", "source") VALUES ($1, $2, 'full', 'system')`,
       [runId, bindingId],
     );
     await dataSource.query(
@@ -222,7 +187,7 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
         outboxId,
         bindingId,
         runId,
-        JSON.stringify({ title: "deliver" }),
+        JSON.stringify(desiredPatch),
         JSON.stringify({ operation: "upsert", target: "document", changedFields: ["title"] }),
         `outbox-${outboxId}`,
       ],
@@ -346,13 +311,7 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
   });
 
   it("claims atomically from PostgreSQL time and returns a deeply immutable operation snapshot", async () => {
-    const { outboxId } = await seedPendingOutbox();
-    await dataSource.query(
-      `UPDATE "sync_outbox"
-       SET "desiredPatch" = '{"nested":{"items":["one"]}}'::jsonb
-       WHERE "id" = $1`,
-      [outboxId],
-    );
+    const { outboxId } = await seedPendingOutbox({ nested: { items: ["one"] } });
     const fencingToken = randomUUID();
     const claimed = await store.claimOne(outboxId, 1, fencingToken, 120);
     expect(claimed).not.toBeNull();
@@ -572,7 +531,18 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
     const first = await seedPendingOutbox();
     const second = await seedPendingOutbox();
     await expect(
-      dataSource.query(`UPDATE "sync_outbox" SET "runId" = $2 WHERE "id" = $1`, [first.outboxId, second.runId]),
+      dataSource.query(
+        `INSERT INTO "sync_outbox" (
+          "id", "bindingId", "runId", "generation", "desiredPatch", "operation", "payload", "idempotencyKey"
+        ) VALUES ($1, $2, $3, 1, '{}'::jsonb, 'upsert', $4::jsonb, $5)`,
+        [
+          randomUUID(),
+          first.bindingId,
+          second.runId,
+          JSON.stringify({ operation: "upsert", target: "document", changedFields: [] }),
+          `cross-binding-${randomUUID()}`,
+        ],
+      ),
     ).rejects.toBeInstanceOf(QueryFailedError);
     await expect(
       dataSource.query(
@@ -584,14 +554,30 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
     ).rejects.toBeInstanceOf(QueryFailedError);
     await expect(
       dataSource.query(
-        `UPDATE "sync_outbox" SET "payload" = '{"operation":"upsert","target":"document","changedFields":[7]}'::jsonb WHERE "id" = $1`,
-        [first.outboxId],
+        `INSERT INTO "sync_outbox" (
+          "id", "bindingId", "runId", "generation", "desiredPatch", "operation", "payload", "idempotencyKey"
+        ) VALUES ($1, $2, $3, 1, '{}'::jsonb, 'upsert', $4::jsonb, $5)`,
+        [
+          randomUUID(),
+          first.bindingId,
+          first.runId,
+          JSON.stringify({ operation: "upsert", target: "document", changedFields: [7] }),
+          `invalid-payload-${randomUUID()}`,
+        ],
       ),
     ).rejects.toBeInstanceOf(QueryFailedError);
     await expect(
       dataSource.query(
-        `UPDATE "sync_outbox" SET "payload" = '{"target":"document","changedFields":["title"]}'::jsonb WHERE "id" = $1`,
-        [first.outboxId],
+        `INSERT INTO "sync_outbox" (
+          "id", "bindingId", "runId", "generation", "desiredPatch", "operation", "payload", "idempotencyKey"
+        ) VALUES ($1, $2, $3, 1, '{}'::jsonb, 'upsert', $4::jsonb, $5)`,
+        [
+          randomUUID(),
+          first.bindingId,
+          first.runId,
+          JSON.stringify({ target: "document", changedFields: ["title"] }),
+          `missing-operation-${randomUUID()}`,
+        ],
       ),
     ).rejects.toBeInstanceOf(QueryFailedError);
     await expect(
