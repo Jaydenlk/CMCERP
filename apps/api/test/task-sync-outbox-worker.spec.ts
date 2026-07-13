@@ -1,5 +1,7 @@
 import "reflect-metadata";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -12,6 +14,7 @@ import { ALL_ENTITIES } from "../src/entities";
 import { resolveTaskSyncWorkerConfig } from "../src/config/external-integrations";
 import {
   TASK_SYNC_OUTBOX_EXECUTION_PORT,
+  TASK_SYNC_OUTBOX_JOB_NAME,
   TaskSyncOutboxExecutionError,
   type TaskSyncOutboxExecutionClaim,
   type TaskSyncOutboxExecutionPort,
@@ -22,6 +25,7 @@ import {
   TaskSyncOutboxQueue,
 } from "../src/modules/task-sync/task-sync-outbox.queue";
 import { TaskSyncOutboxRecoveryService } from "../src/modules/task-sync/task-sync-outbox-recovery.service";
+import { TaskSyncOutboxStore } from "../src/modules/task-sync/task-sync-outbox.store";
 import { TaskSyncWorkerModule } from "../src/modules/task-sync/task-sync-worker.module";
 import { TaskSyncOutboxWorker } from "../src/modules/task-sync/task-sync.worker";
 import { taskSyncOutboxJobId } from "../src/modules/task-sync/task-sync-outbox-policy";
@@ -35,6 +39,20 @@ interface WorkerContext {
   readonly queue: Queue;
   readonly outboxQueue: TaskSyncOutboxQueue;
   readonly recovery: TaskSyncOutboxRecoveryService;
+}
+
+interface WorkerTiming {
+  readonly leaseSeconds?: number;
+  readonly executionTimeoutSeconds?: number;
+  readonly recoveryBatchSize?: number;
+}
+
+interface ProviderResult {
+  readonly receipt: {
+    readonly resourceId: string;
+    readonly revision: number;
+  };
+  readonly providerRequestId: string;
 }
 
 function envValue(name: string): string {
@@ -80,6 +98,18 @@ async function waitFor(
   while (!(await predicate())) {
     if (performance.now() >= deadline) throw new Error("Timed out waiting for worker state");
     await new Promise<void>((resolveWait) => setTimeout(resolveWait, 20));
+  }
+}
+
+async function within<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("Operation exceeded its test deadline")), timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -144,6 +174,9 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
   let endpoint: URL;
   let socketCalls: readonly Readonly<Record<string, unknown>>[] = [];
   const retriableOutboxes = new Set<string>();
+  const slowOutboxes = new Set<string>();
+  const providerResults = new Map<string, ProviderResult>();
+  let providerSideEffects = 0;
   const contexts: WorkerContext[] = [];
 
   beforeAll(async () => {
@@ -189,13 +222,27 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
           response.end('{"error":"synthetic local provider outage"}');
           return;
         }
+        if (typeof body.outboxId === "string" && slowOutboxes.has(body.outboxId)) {
+          return;
+        }
+        if (typeof body.idempotencyKey !== "string") {
+          response.writeHead(400).end();
+          return;
+        }
+        let providerResult = providerResults.get(body.idempotencyKey);
+        if (!providerResult) {
+          providerSideEffects += 1;
+          providerResult = Object.freeze({
+            receipt: Object.freeze({
+              resourceId: `resource-${String(body.outboxId)}`,
+              revision: 1,
+            }),
+            providerRequestId: `request-${providerSideEffects}`,
+          });
+          providerResults.set(body.idempotencyKey, providerResult);
+        }
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            receipt: { resourceId: `resource-${String(body.outboxId)}`, revision: 1 },
-            providerRequestId: `request-${socketCalls.length}`,
-          }),
-        );
+        response.end(JSON.stringify(providerResult));
       });
     });
     await new Promise<void>((resolveListen, rejectListen) => {
@@ -217,6 +264,9 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     await cleanup.close();
     socketCalls = [];
     retriableOutboxes.clear();
+    slowOutboxes.clear();
+    providerResults.clear();
+    providerSideEffects = 0;
     await setup.query(
       `TRUNCATE "sync_outbox", "sync_runs", "task_sync_bindings", "tasks", "task_types", "members" CASCADE`,
     );
@@ -241,14 +291,19 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
 
   async function createWorkerContext(
     executor: TaskSyncOutboxExecutionPort = new SocketExecutor(endpoint),
+    timing: WorkerTiming = {},
   ): Promise<WorkerContext> {
     const config = resolveTaskSyncWorkerConfig({
       REDIS_URL: redisUrl,
       TASK_SYNC_RETRY_SECONDS: "60,300,1800",
-      TASK_SYNC_OUTBOX_LEASE_SECONDS: "120",
-      TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "90",
+      TASK_SYNC_OUTBOX_LEASE_SECONDS: String(timing.leaseSeconds ?? 120),
+      TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: String(
+        timing.executionTimeoutSeconds ?? 90,
+      ),
       TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS: "300",
-      TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE: "100",
+      TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE: String(
+        timing.recoveryBatchSize ?? 100,
+      ),
     });
     const module = await Test.createTestingModule({
       imports: [
@@ -341,6 +396,84 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
            "claimedBy" = NULL
        WHERE "id" = $1`,
       [outboxId, attempts, interval],
+    );
+  }
+
+  async function makeProcessing(
+    outboxId: string,
+    attempts: 1 | 2 | 3 | 4,
+    fencingToken: string,
+    lease: "active" | "expired",
+  ): Promise<void> {
+    await setup.query(
+      `UPDATE "sync_outbox"
+       SET "status" = 'processing',
+           "attempts" = $2,
+           "nextAttemptAt" = NULL,
+           "lastErrorSummary" = NULL,
+           "lastErrorKind" = NULL,
+           "lastErrorRetriable" = NULL,
+           "processedAt" = NULL,
+           "leaseUntil" = clock_timestamp() + CASE WHEN $4 = 'active' THEN interval '10 minutes' ELSE interval '-1 second' END,
+           "claimedBy" = $3
+       WHERE "id" = $1`,
+      [outboxId, attempts, fencingToken, lease],
+    );
+  }
+
+  async function databaseClock(): Promise<Date> {
+    const row = singleRow(await setup.query(`SELECT clock_timestamp() AS "dbNow"`));
+    if (!(row.dbNow instanceof Date)) throw new Error("PostgreSQL clock was not a Date");
+    return row.dbNow;
+  }
+
+  function nextWorkerFailure(context: WorkerContext): Promise<Error> {
+    const worker = context.module.get(TaskSyncOutboxWorker).worker;
+    return new Promise<Error>((resolveFailure) => {
+      worker.once("failed", (_job, error) => resolveFailure(error));
+    });
+  }
+
+  function spawnCrashWorker(): ChildProcess {
+    return spawn(
+      process.execPath,
+      [
+        "-r",
+        "ts-node/register",
+        resolve(__dirname, "../test-support/task-sync-crash-worker.ts"),
+      ],
+      {
+        cwd: resolve(__dirname, ".."),
+        env: {
+          ...process.env,
+          NODE_ENV: "test",
+          REDIS_URL: redisUrl,
+          TASK_SYNC_CRASH_DATABASE_URL: testDatabaseUrl,
+          TASK_SYNC_CRASH_BULL_PREFIX: bullPrefix,
+          TASK_SYNC_CRASH_ENDPOINT: endpoint.toString(),
+        },
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+      },
+    );
+  }
+
+  function waitForChildEvent(
+    child: ChildProcess,
+    event: string,
+  ): Promise<Readonly<Record<string, unknown>>> {
+    return within(
+      new Promise((resolveMessage, rejectMessage) => {
+        const onExit = (code: number | null): void => {
+          rejectMessage(new Error(`Crash worker exited before ${event} (code=${String(code)})`));
+        };
+        child.once("exit", onExit);
+        child.on("message", (message: unknown) => {
+          if (!isRecord(message) || message.event !== event) return;
+          child.off("exit", onExit);
+          resolveMessage(message);
+        });
+      }),
+      30_000,
     );
   }
 
@@ -527,5 +660,390 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     const stillPersisted = await secondContext.queue.getJob(jobId);
     expect(stillPersisted).toBeDefined();
     expect(await stillPersisted?.getState()).toBe("delayed");
+  });
+
+  it("recovers an expired lease, rejects its stale owner and schedules the next stable attempt", async () => {
+    const context = await createWorkerContext();
+    const seeded = await seedPendingOutbox();
+    const staleFence = randomUUID();
+    await makeProcessing(seeded.outboxId, 1, staleFence, "expired");
+
+    await context.recovery.runOnce();
+
+    const row = singleRow(
+      await setup.query(
+        `SELECT "status", "attempts", "nextAttemptAt", "claimedBy", "lastErrorKind"
+         FROM "sync_outbox" WHERE "id" = $1`,
+        [seeded.outboxId],
+      ),
+    );
+    expect(row).toMatchObject({
+      status: "retry_wait",
+      attempts: 1,
+      claimedBy: null,
+      lastErrorKind: "lease_expired",
+    });
+    expect(row.nextAttemptAt).toBeInstanceOf(Date);
+    const nextJob = await context.queue.getJob(taskSyncOutboxJobId(seeded.outboxId, 2));
+    expect(nextJob).toBeDefined();
+    expect(await nextJob?.getState()).toBe("delayed");
+    const staleSettlement = await context.module.get(TaskSyncOutboxStore).settleSuccess(
+      seeded.outboxId,
+      1,
+      staleFence,
+      { resourceId: "stale-resource", revision: 99 },
+      "stale-request",
+    );
+    expect(staleSettlement).toBeNull();
+    expect(socketCalls).toHaveLength(0);
+  });
+
+  it("treats stale, future and early Bull jobs as no-ops then repairs the legitimate delayed wakeup", async () => {
+    const context = await createWorkerContext();
+    const seeded = await seedPendingOutbox();
+    await makeRetryWait(seeded.outboxId, 1, "10 minutes");
+    const options = { removeOnComplete: true, removeOnFail: true } as const;
+
+    await Promise.all([
+      context.queue.add(
+        TASK_SYNC_OUTBOX_JOB_NAME,
+        { outboxId: seeded.outboxId, expectedAttempt: 1 },
+        { ...options, jobId: taskSyncOutboxJobId(seeded.outboxId, 1) },
+      ),
+      context.queue.add(
+        TASK_SYNC_OUTBOX_JOB_NAME,
+        { outboxId: seeded.outboxId, expectedAttempt: 2 },
+        { ...options, jobId: taskSyncOutboxJobId(seeded.outboxId, 2) },
+      ),
+      context.queue.add(
+        TASK_SYNC_OUTBOX_JOB_NAME,
+        { outboxId: seeded.outboxId, expectedAttempt: 3 },
+        { ...options, jobId: taskSyncOutboxJobId(seeded.outboxId, 3) },
+      ),
+    ]);
+    await waitFor(async () => {
+      const jobs = await Promise.all([
+        context.queue.getJob(taskSyncOutboxJobId(seeded.outboxId, 1)),
+        context.queue.getJob(taskSyncOutboxJobId(seeded.outboxId, 2)),
+        context.queue.getJob(taskSyncOutboxJobId(seeded.outboxId, 3)),
+      ]);
+      return jobs.every((job) => job === undefined);
+    });
+    const noOpRow = singleRow(
+      await setup.query(
+        `SELECT "status", "attempts" FROM "sync_outbox" WHERE "id" = $1`,
+        [seeded.outboxId],
+      ),
+    );
+    expect(noOpRow).toMatchObject({ status: "retry_wait", attempts: 1 });
+    expect(socketCalls).toHaveLength(0);
+
+    await context.recovery.runOnce();
+    const repaired = await context.queue.getJob(taskSyncOutboxJobId(seeded.outboxId, 2));
+    expect(repaired).toBeDefined();
+    expect(await repaired?.getState()).toBe("delayed");
+  });
+
+  it("makes an expired fourth attempt terminal and never creates an attempt-five job", async () => {
+    const context = await createWorkerContext();
+    const seeded = await seedPendingOutbox();
+    await makeProcessing(seeded.outboxId, 4, randomUUID(), "expired");
+
+    await context.recovery.runOnce();
+
+    const row = singleRow(
+      await setup.query(
+        `SELECT "status", "attempts", "nextAttemptAt", "processedAt", "lastErrorKind"
+         FROM "sync_outbox" WHERE "id" = $1`,
+        [seeded.outboxId],
+      ),
+    );
+    expect(row).toMatchObject({
+      status: "failed",
+      attempts: 4,
+      nextAttemptAt: null,
+      lastErrorKind: "lease_expired",
+    });
+    expect(row.processedAt).toBeInstanceOf(Date);
+    expect(await context.queue.getJobCounts()).toMatchObject({
+      active: 0,
+      delayed: 0,
+      waiting: 0,
+    });
+    expect(() => taskSyncOutboxJobId(seeded.outboxId, 5)).toThrow(
+      "attempt must be an integer from 1 through 4",
+    );
+    expect(socketCalls).toHaveLength(0);
+  });
+
+  it("repairs multiple PostgreSQL-only batches but bounds each recovery tick", async () => {
+    const context = await createWorkerContext(new SocketExecutor(endpoint), {
+      recoveryBatchSize: 2,
+    });
+    await context.module.get(TaskSyncOutboxWorker).worker.pause(true);
+    const seeded = await Promise.all(
+      Array.from({ length: 21 }, () => seedPendingOutbox()),
+    );
+    for (const outbox of seeded) {
+      expect(
+        await context.queue.getJob(taskSyncOutboxJobId(outbox.outboxId, 1)),
+      ).toBeUndefined();
+    }
+
+    await context.recovery.runOnce();
+
+    let repairedCount = 0;
+    for (const outbox of seeded) {
+      const repaired = await context.queue.getJob(
+        taskSyncOutboxJobId(outbox.outboxId, 1),
+      );
+      if (repaired) {
+        repairedCount += 1;
+        expect(await repaired.getState()).toBe("waiting");
+      }
+    }
+    expect(repairedCount).toBe(20);
+    context.module.get(TaskSyncOutboxWorker).worker.resume();
+    await waitFor(async () => {
+      const rows: unknown = await setup.query(
+        `SELECT "status", count(*)::integer AS "count"
+         FROM "sync_outbox" WHERE "id" = ANY($1::uuid[]) GROUP BY "status"`,
+        [seeded.map((outbox) => outbox.outboxId)],
+      );
+      return (
+        Array.isArray(rows) &&
+        rows.some((row) => isRecord(row) && row.status === "succeeded" && row.count === 20) &&
+        rows.some((row) => isRecord(row) && row.status === "pending" && row.count === 1)
+      );
+    });
+    expect(socketCalls).toHaveLength(20);
+  });
+
+  it("removes a pre-claim infrastructure failure so recovery can re-add the same stable ID", async () => {
+    const context = await createWorkerContext();
+    const seeded = await seedPendingOutbox();
+    const dbNow = await databaseClock();
+    const jobId = taskSyncOutboxJobId(seeded.outboxId, 1);
+    const failed = nextWorkerFailure(context);
+    await setup.query(`ALTER TABLE "sync_outbox" RENAME TO "sync_outbox_unavailable"`);
+    try {
+      await context.outboxQueue.enqueue({
+        outboxId: seeded.outboxId,
+        expectedAttempt: 1,
+        dbNow,
+        nextAttemptAt: dbNow,
+      });
+      await expect(failed).resolves.toBeInstanceOf(Error);
+      await waitFor(async () => (await context.queue.getJob(jobId)) === undefined);
+    } finally {
+      await setup.query(`ALTER TABLE "sync_outbox_unavailable" RENAME TO "sync_outbox"`);
+    }
+    const untouched = singleRow(
+      await setup.query(
+        `SELECT "status", "attempts" FROM "sync_outbox" WHERE "id" = $1`,
+        [seeded.outboxId],
+      ),
+    );
+    expect(untouched).toMatchObject({ status: "pending", attempts: 0 });
+
+    await context.recovery.runOnce();
+    await waitFor(async () => {
+      const row = singleRow(
+        await setup.query(`SELECT "status" FROM "sync_outbox" WHERE "id" = $1`, [seeded.outboxId]),
+      );
+      return row.status === "succeeded";
+    });
+    expect(socketCalls).toHaveLength(1);
+  });
+
+  it("fails unsupported job names closed without touching PostgreSQL or HTTP", async () => {
+    const context = await createWorkerContext();
+    const seeded = await seedPendingOutbox();
+    const failed = nextWorkerFailure(context);
+    const unsupportedId = `unsupported-${randomUUID()}`;
+
+    await context.queue.add(
+      "task-sync-unsupported",
+      { outboxId: seeded.outboxId, expectedAttempt: 1 },
+      { jobId: unsupportedId, removeOnComplete: true, removeOnFail: true },
+    );
+
+    await expect(failed).resolves.toThrow("job contract is invalid");
+    await waitFor(async () => (await context.queue.getJob(unsupportedId)) === undefined);
+    expect(
+      singleRow(
+        await setup.query(
+          `SELECT "status", "attempts" FROM "sync_outbox" WHERE "id" = $1`,
+          [seeded.outboxId],
+        ),
+      ),
+    ).toMatchObject({ status: "pending", attempts: 0 });
+    expect(socketCalls).toHaveLength(0);
+  });
+
+  it("re-delivers one provider effect after a child crashes between HTTP success and settlement", async () => {
+    const seeded = await seedPendingOutbox();
+    const child = spawnCrashWorker();
+    try {
+      const success = await waitForChildEvent(child, "provider_success");
+      expect(success).toMatchObject({
+        outboxId: seeded.outboxId,
+        idempotencyKey: `outbox-${seeded.outboxId}`,
+      });
+      await waitFor(async () => {
+        const row = singleRow(
+          await setup.query(
+            `SELECT "status", "attempts" FROM "sync_outbox" WHERE "id" = $1`,
+            [seeded.outboxId],
+          ),
+        );
+        return row.status === "processing" && row.attempts === 1;
+      });
+      expect(providerSideEffects).toBe(1);
+      expect(child.kill("SIGKILL")).toBe(true);
+      await within(once(child, "exit").then(() => undefined), 10_000);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+
+    expect(
+      singleRow(
+        await setup.query(
+          `SELECT "status", "attempts", "providerReceipt", "providerRequestId"
+           FROM "sync_outbox" WHERE "id" = $1`,
+          [seeded.outboxId],
+        ),
+      ),
+    ).toMatchObject({
+      status: "processing",
+      attempts: 1,
+      providerReceipt: null,
+      providerRequestId: null,
+    });
+
+    await setup.query(
+      `UPDATE "sync_outbox" SET "leaseUntil" = clock_timestamp() - interval '1 second' WHERE "id" = $1`,
+      [seeded.outboxId],
+    );
+    const context = await createWorkerContext();
+    const retryJobId = taskSyncOutboxJobId(seeded.outboxId, 2);
+    const delayed = await context.queue.getJob(retryJobId);
+    expect(delayed).toBeDefined();
+    expect(await delayed?.getState()).toBe("delayed");
+    await delayed?.remove();
+    await setup.query(
+      `UPDATE "sync_outbox" SET "nextAttemptAt" = clock_timestamp() - interval '1 second' WHERE "id" = $1`,
+      [seeded.outboxId],
+    );
+
+    await context.recovery.runOnce();
+
+    await waitFor(async () => {
+      const row = singleRow(
+        await setup.query(
+          `SELECT "status", "attempts" FROM "sync_outbox" WHERE "id" = $1`,
+          [seeded.outboxId],
+        ),
+      );
+      return row.status === "succeeded" && row.attempts === 2;
+    });
+    expect(providerSideEffects).toBe(1);
+    expect(socketCalls).toHaveLength(2);
+    expect(socketCalls.map((call) => call.idempotencyKey)).toEqual([
+      `outbox-${seeded.outboxId}`,
+      `outbox-${seeded.outboxId}`,
+    ]);
+    expect(
+      singleRow(
+        await setup.query(
+          `SELECT "providerReceipt", "providerRequestId" FROM "sync_outbox" WHERE "id" = $1`,
+          [seeded.outboxId],
+        ),
+      ),
+    ).toMatchObject({
+      providerReceipt: { resourceId: `resource-${seeded.outboxId}`, revision: 1 },
+      providerRequestId: "request-1",
+    });
+  });
+
+  it("aborts a slow socket before lease expiry while recovery leaves the active lease alone", async () => {
+    const context = await createWorkerContext(new SocketExecutor(endpoint), {
+      leaseSeconds: 30,
+      executionTimeoutSeconds: 5,
+    });
+    const seeded = await seedPendingOutbox();
+    slowOutboxes.add(seeded.outboxId);
+    await context.recovery.runOnce();
+    let leaseUntil: Date | undefined;
+    await waitFor(async () => {
+      const row = singleRow(
+        await setup.query(
+          `SELECT "status", "leaseUntil" FROM "sync_outbox" WHERE "id" = $1`,
+          [seeded.outboxId],
+        ),
+      );
+      if (row.status !== "processing" || !(row.leaseUntil instanceof Date)) return false;
+      leaseUntil = row.leaseUntil;
+      return true;
+    });
+    const dbNow = await databaseClock();
+    if (!leaseUntil) throw new Error("Expected active execution lease");
+    expect(leaseUntil.valueOf() - dbNow.valueOf()).toBeGreaterThan(15_000);
+
+    await context.recovery.runOnce();
+
+    expect(
+      singleRow(
+        await setup.query(
+          `SELECT "status", "attempts" FROM "sync_outbox" WHERE "id" = $1`,
+          [seeded.outboxId],
+        ),
+      ),
+    ).toMatchObject({ status: "processing", attempts: 1 });
+    await waitFor(async () => {
+      const row = singleRow(
+        await setup.query(
+          `SELECT "status", "lastErrorKind" FROM "sync_outbox" WHERE "id" = $1`,
+          [seeded.outboxId],
+        ),
+      );
+      return row.status === "retry_wait" && row.lastErrorKind === "execution_timeout";
+    }, 10_000);
+    expect(socketCalls).toHaveLength(1);
+    expect(providerSideEffects).toBe(0);
+    const retry = await context.queue.getJob(taskSyncOutboxJobId(seeded.outboxId, 2));
+    expect(retry).toBeDefined();
+    expect(await retry?.getState()).toBe("delayed");
+  });
+
+  it("requires an explicit executor and closes Queue, Worker and recovery timer cleanly", async () => {
+    const config = resolveTaskSyncWorkerConfig({
+      REDIS_URL: redisUrl,
+      TASK_SYNC_RETRY_SECONDS: "60,300,1800",
+      TASK_SYNC_OUTBOX_LEASE_SECONDS: "120",
+      TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "90",
+      TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS: "300",
+      TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE: "100",
+    });
+    expect(() =>
+      TaskSyncWorkerModule.register({
+        config,
+        bullPrefix,
+        executorProvider: {
+          provide: Symbol("wrong-executor-token"),
+          useValue: new SocketExecutor(endpoint),
+        },
+      }),
+    ).toThrow("requires an explicit TaskSync Outbox executor provider");
+
+    const context = await createWorkerContext();
+    await context.module.get(TaskSyncOutboxWorker).worker.waitUntilReady();
+    await within(closeContext(context), 5_000);
+    const reopened = new Queue(TASK_SYNC_OUTBOX_QUEUE_NAME, {
+      connection: { url: redisUrl },
+      prefix: bullPrefix,
+    });
+    await within(reopened.waitUntilReady().then(() => undefined), 5_000);
+    await within(reopened.close(), 5_000);
   });
 });

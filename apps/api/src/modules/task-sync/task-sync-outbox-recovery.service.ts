@@ -12,6 +12,9 @@ import {
 } from "./task-sync-outbox.queue";
 import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
 
+const TASK_SYNC_OUTBOX_RECOVERY_MAX_BATCHES = 10;
+const TASK_SYNC_OUTBOX_STORE_MAX_BATCH_SIZE = 1_000;
+
 @Injectable()
 export class TaskSyncOutboxRecoveryService
   implements OnApplicationBootstrap, OnApplicationShutdown
@@ -54,14 +57,39 @@ export class TaskSyncOutboxRecoveryService
   }
 
   private async recoverAndEnqueue(): Promise<void> {
-    const recovered = await this.store.recoverExpiredLeases(
-      this.config.recoveryBatchSize,
+    let recoveredCount = 0;
+    for (
+      let batch = 0;
+      batch < TASK_SYNC_OUTBOX_RECOVERY_MAX_BATCHES;
+      batch += 1
+    ) {
+      const recovered = await this.store.recoverExpiredLeases(
+        this.config.recoveryBatchSize,
+      );
+      recoveredCount += recovered.length;
+      if (recovered.length < this.config.recoveryBatchSize) break;
+    }
+
+    const maximumWakeups = Math.min(
+      this.config.recoveryBatchSize * TASK_SYNC_OUTBOX_RECOVERY_MAX_BATCHES,
+      TASK_SYNC_OUTBOX_STORE_MAX_BATCH_SIZE,
     );
-    const wakeups = await this.store.listWakeups(this.config.recoveryBatchSize);
-    for (const wakeup of wakeups) await this.wakeups.enqueue(wakeup);
-    if (recovered.length > 0 || wakeups.length > 0) {
+    const wakeups = await this.store.listWakeups(maximumWakeups);
+    for (
+      let offset = 0;
+      offset < wakeups.length;
+      offset += this.config.recoveryBatchSize
+    ) {
+      const batch = wakeups.slice(
+        offset,
+        offset + this.config.recoveryBatchSize,
+      );
+      for (const wakeup of batch) await this.wakeups.enqueue(wakeup);
+      if (batch.length < this.config.recoveryBatchSize) break;
+    }
+    if (recoveredCount > 0 || wakeups.length > 0) {
       this.logger.log(
-        `TaskSync Outbox recovery recovered=${recovered.length} wakeups=${wakeups.length}`,
+        `TaskSync Outbox recovery recovered=${recoveredCount} wakeups=${wakeups.length}`,
       );
     }
   }

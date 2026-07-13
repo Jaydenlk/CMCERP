@@ -37,23 +37,29 @@ async function executeWithTimeout(
 ): Promise<ReturnType<typeof requireTaskSyncOutboxExecutionResult>> {
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
+  let timedOut = false;
+  const timeoutError = TaskSyncOutboxExecutionError.create({
+    source: "local",
+    kind: "execution_timeout",
+  });
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
+      timedOut = true;
       controller.abort();
-      reject(
-        TaskSyncOutboxExecutionError.create({
-          source: "local",
-          kind: "execution_timeout",
-        }),
-      );
+      reject(timeoutError);
     }, timeoutSeconds * 1_000);
   });
   try {
-    const result = await Promise.race([
-      executor.execute(claim, controller.signal),
-      timeout,
-    ]);
-    return requireTaskSyncOutboxExecutionResult(result);
+    try {
+      const result = await Promise.race([
+        executor.execute(claim, controller.signal),
+        timeout,
+      ]);
+      return requireTaskSyncOutboxExecutionResult(result);
+    } catch (error) {
+      if (timedOut) throw timeoutError;
+      throw error;
+    }
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
