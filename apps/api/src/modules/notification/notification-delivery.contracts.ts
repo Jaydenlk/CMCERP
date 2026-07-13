@@ -18,6 +18,11 @@ export type NotificationDeliveryRequest =
 
 export const REQUIRED_DELIVERY_MAX_ATTEMPTS = 4;
 
+export interface IncidentDeduplicationKeyPrefix {
+  readonly incidentId: string;
+  readonly phase: IncidentNotificationPhase;
+}
+
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/u;
@@ -98,6 +103,19 @@ export function requireNotificationDeliveryRequest(
     });
   }
   throw new Error("Notification delivery request is invalid");
+}
+
+export function parseIncidentDeduplicationKeyPrefix(
+  value: string,
+): IncidentDeduplicationKeyPrefix {
+  if (!isDeduplicationKeyPrefix(value)) {
+    throw new Error("Notification delivery deduplicationKeyPrefix is invalid");
+  }
+  const separator = value.lastIndexOf("/");
+  return Object.freeze({
+    incidentId: requireUuid(value.slice(0, separator), "incidentId"),
+    phase: value.slice(separator + 1) as IncidentNotificationPhase,
+  });
 }
 
 export function incidentDeliveryKey(

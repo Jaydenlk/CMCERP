@@ -49,6 +49,7 @@ import { NotificationRecord } from "../../../notification/entities/notification-
 import { EscalationRecord } from "../../../notification/entities/escalation-record.entity";
 import { EscalationService } from "../../../notification/escalation/escalation.service";
 import { NotificationService } from "../../../notification/notification.service";
+import { notificationDeliveryTestProviders } from "../../../notification/test-support/notification-delivery-test.providers";
 import { RulesEngineService } from "../../../notification/rules-engine/rules-engine.service";
 import { QuietHoursService } from "../../../notification/quiet-hours/quiet-hours.service";
 import { DailyDigestBufferService } from "../../../notification/quiet-hours/daily-digest-buffer.service";
@@ -250,6 +251,7 @@ async function buildHarness(ocrParser: TimetableOcrParser): Promise<Harness> {
       ApprovalService,
       EscalationService,
       NotificationService,
+      ...notificationDeliveryTestProviders(),
       RulesEngineService,
       QuietHoursService,
       DailyDigestBufferService,

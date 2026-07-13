@@ -2,6 +2,7 @@ import {
   INCIDENT_REQUIRED_CHANNELS,
   REQUIRED_DELIVERY_MAX_ATTEMPTS,
   incidentDeliveryKey,
+  parseIncidentDeduplicationKeyPrefix,
   providerIdempotencyKey,
   providerIdempotencyWindowSeconds,
   requireNotificationDeliveryRequest,
@@ -69,6 +70,15 @@ describe("incident notification delivery contracts", () => {
         "email",
       ),
     ).toBe(`${INCIDENT_ID}/recovered/${RECIPIENT_ID}/email`);
+  });
+
+  it("parses the canonical incident prefix once for orchestration", () => {
+    expect(
+      parseIncidentDeduplicationKeyPrefix(`${INCIDENT_ID.toUpperCase()}/recovered`),
+    ).toEqual({ incidentId: INCIDENT_ID, phase: "recovered" });
+    expect(() =>
+      parseIncidentDeduplicationKeyPrefix(`${INCIDENT_ID}/open/extra`),
+    ).toThrow("deduplicationKeyPrefix");
   });
 
   it("requires UUID incident and recipient inputs", () => {

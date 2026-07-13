@@ -1,6 +1,9 @@
 import {
   resolveExternalIntegrationsConfig,
+  resolveNotificationEmailDeliveryConfig,
   resolveNotificationDeliveryConfig,
+  resolveNotificationFeishuDeliveryConfig,
+  resolveNotificationDeliveryRuntimeConfig,
   resolveTaskSyncWorkerConfig,
 } from "./external-integrations";
 
@@ -469,6 +472,35 @@ describe("resolveNotificationDeliveryConfig", () => {
     NOTIFICATION_DELIVERY_RECOVERY_BATCH_SIZE: "100",
   };
 
+  it("uses production-safe internal defaults without external credentials", () => {
+    expect(resolveNotificationDeliveryRuntimeConfig({})).toEqual({
+      sendTimeoutSeconds: 10,
+      deliveryLeaseSeconds: 60,
+      recoveryIntervalSeconds: 15,
+      recoveryBatchSize: 100,
+    });
+  });
+
+  it("resolves Resend delivery without requiring Feishu credentials", () => {
+    const config = resolveNotificationEmailDeliveryConfig({
+      NODE_ENV: "test",
+      RESEND_API_KEY: "resend-only-key",
+      RESEND_BASE_URL: "http://127.0.0.1:53121/",
+      RESEND_FROM_EMAIL: "CMC ERP <notifications@example.test>",
+    });
+    expect(config.apiKey).toBe("resend-only-key");
+  });
+
+  it("resolves Feishu delivery without requiring Resend credentials", () => {
+    const config = resolveNotificationFeishuDeliveryConfig({
+      NODE_ENV: "test",
+      FEISHU_APP_ID: "feishu-only-id",
+      FEISHU_APP_SECRET: "feishu-only-secret",
+      FEISHU_BASE_URL: "http://127.0.0.1:53122/open-apis/",
+    });
+    expect(config.appId).toBe("feishu-only-id");
+  });
+
   it("parses an immutable standalone notification delivery configuration", () => {
     const config = resolveNotificationDeliveryConfig(DELIVERY_ENV);
 
@@ -517,14 +549,24 @@ describe("resolveNotificationDeliveryConfig", () => {
     "RESEND_API_KEY",
     "RESEND_BASE_URL",
     "RESEND_FROM_EMAIL",
-    "NOTIFICATION_SEND_TIMEOUT_SECONDS",
-    "NOTIFICATION_DELIVERY_LEASE_SECONDS",
-    "NOTIFICATION_DELIVERY_RECOVERY_INTERVAL_SECONDS",
-    "NOTIFICATION_DELIVERY_RECOVERY_BATCH_SIZE",
   ])("rejects missing or blank standalone %s", (name) => {
     expect(() =>
       resolveNotificationDeliveryConfig({ ...DELIVERY_ENV, [name]: undefined }),
     ).toThrow(name);
+    expect(() =>
+      resolveNotificationDeliveryConfig({ ...DELIVERY_ENV, [name]: "   " }),
+    ).toThrow(name);
+  });
+
+  it.each([
+    "NOTIFICATION_SEND_TIMEOUT_SECONDS",
+    "NOTIFICATION_DELIVERY_LEASE_SECONDS",
+    "NOTIFICATION_DELIVERY_RECOVERY_INTERVAL_SECONDS",
+    "NOTIFICATION_DELIVERY_RECOVERY_BATCH_SIZE",
+  ])("uses the default when %s is absent but rejects blank values", (name) => {
+    expect(() =>
+      resolveNotificationDeliveryConfig({ ...DELIVERY_ENV, [name]: undefined }),
+    ).not.toThrow();
     expect(() =>
       resolveNotificationDeliveryConfig({ ...DELIVERY_ENV, [name]: "   " }),
     ).toThrow(name);

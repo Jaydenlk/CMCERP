@@ -61,6 +61,25 @@ export interface NotificationDeliveryConfig {
   readonly recoveryBatchSize: number;
 }
 
+export interface NotificationDeliveryRuntimeConfig {
+  readonly sendTimeoutSeconds: number;
+  readonly deliveryLeaseSeconds: number;
+  readonly recoveryIntervalSeconds: number;
+  readonly recoveryBatchSize: number;
+}
+
+export interface NotificationFeishuDeliveryConfig {
+  readonly appId: string;
+  readonly appSecret: string;
+  readonly baseUrl: URL;
+}
+
+export interface NotificationEmailDeliveryConfig {
+  readonly apiKey: string;
+  readonly baseUrl: URL;
+  readonly fromEmail: string;
+}
+
 const VERIFIED_GLM_BASE_URL = new URL(
   "https://open.bigmodel.cn/api/paas/v4/",
 ).toString();
@@ -139,6 +158,18 @@ function boundedInteger(
     );
   }
   return parsed;
+}
+
+function boundedIntegerWithDefault(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  minimum: number,
+  maximum: number,
+  defaultValue: number,
+): number {
+  return env[name] === undefined
+    ? defaultValue
+    : boundedInteger(env, name, minimum, maximum);
 }
 
 function feishuBaseUrl(env: NodeJS.ProcessEnv): string {
@@ -309,58 +340,81 @@ export function resolveTaskSyncWorkerConfig(
   });
 }
 
-export function resolveNotificationDeliveryConfig(
+export function resolveNotificationDeliveryRuntimeConfig(
   env: NodeJS.ProcessEnv = process.env,
-): NotificationDeliveryConfig {
-  const feishuBaseUrlHref = feishuBaseUrl(env);
-  const resendBaseUrlHref = resendBaseUrl(env);
-  const sendTimeoutSeconds = boundedInteger(
+): NotificationDeliveryRuntimeConfig {
+  const sendTimeoutSeconds = boundedIntegerWithDefault(
     env,
     "NOTIFICATION_SEND_TIMEOUT_SECONDS",
     5,
     30,
+    10,
   );
-  const deliveryLeaseSeconds = boundedInteger(
+  const deliveryLeaseSeconds = boundedIntegerWithDefault(
     env,
     "NOTIFICATION_DELIVERY_LEASE_SECONDS",
     30,
     300,
+    60,
   );
   if (deliveryLeaseSeconds < sendTimeoutSeconds + 15) {
     throw new Error(
       "External integration configuration NOTIFICATION_DELIVERY_LEASE_SECONDS must exceed NOTIFICATION_SEND_TIMEOUT_SECONDS by at least 15 seconds",
     );
   }
-  const feishu = Object.freeze({
-    appId: required(env, "FEISHU_APP_ID"),
-    appSecret: required(env, "FEISHU_APP_SECRET"),
-    get baseUrl(): URL {
-      return new URL(feishuBaseUrlHref);
-    },
-  });
-  const resend = Object.freeze({
-    apiKey: required(env, "RESEND_API_KEY"),
-    get baseUrl(): URL {
-      return new URL(resendBaseUrlHref);
-    },
-    fromEmail: required(env, "RESEND_FROM_EMAIL"),
-  });
   return Object.freeze({
-    feishu,
-    resend,
     sendTimeoutSeconds,
     deliveryLeaseSeconds,
-    recoveryIntervalSeconds: boundedInteger(
+    recoveryIntervalSeconds: boundedIntegerWithDefault(
       env,
       "NOTIFICATION_DELIVERY_RECOVERY_INTERVAL_SECONDS",
       5,
       60,
+      15,
     ),
-    recoveryBatchSize: boundedInteger(
+    recoveryBatchSize: boundedIntegerWithDefault(
       env,
       "NOTIFICATION_DELIVERY_RECOVERY_BATCH_SIZE",
       1,
       1_000,
+      100,
     ),
+  });
+}
+
+export function resolveNotificationFeishuDeliveryConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): NotificationFeishuDeliveryConfig {
+  const baseUrlHref = feishuBaseUrl(env);
+  return Object.freeze({
+    appId: required(env, "FEISHU_APP_ID"),
+    appSecret: required(env, "FEISHU_APP_SECRET"),
+    get baseUrl(): URL {
+      return new URL(baseUrlHref);
+    },
+  });
+}
+
+export function resolveNotificationEmailDeliveryConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): NotificationEmailDeliveryConfig {
+  const baseUrlHref = resendBaseUrl(env);
+  return Object.freeze({
+    apiKey: required(env, "RESEND_API_KEY"),
+    get baseUrl(): URL {
+      return new URL(baseUrlHref);
+    },
+    fromEmail: required(env, "RESEND_FROM_EMAIL"),
+  });
+}
+
+export function resolveNotificationDeliveryConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): NotificationDeliveryConfig {
+  const runtime = resolveNotificationDeliveryRuntimeConfig(env);
+  return Object.freeze({
+    feishu: resolveNotificationFeishuDeliveryConfig(env),
+    resend: resolveNotificationEmailDeliveryConfig(env),
+    ...runtime,
   });
 }
