@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { DataSource } from "typeorm";
+import { TASK_SYNC_OUTBOX_MAX_BATCH_SIZE } from "../../config/task-sync-worker.constants";
 import {
   isTaskSyncOutboxAttempt,
   isTaskSyncOutboxId,
@@ -277,8 +278,14 @@ function requireLeaseSeconds(value: number): number {
 }
 
 function requireBatchSize(value: number): number {
-  if (!Number.isSafeInteger(value) || value < 1 || value > 1_000) {
-    throw new Error("TaskSync Outbox batch size must be from 1 through 1000");
+  if (
+    !Number.isSafeInteger(value) ||
+    value < 1 ||
+    value > TASK_SYNC_OUTBOX_MAX_BATCH_SIZE
+  ) {
+    throw new Error(
+      `TaskSync Outbox batch size must be from 1 through ${TASK_SYNC_OUTBOX_MAX_BATCH_SIZE}`,
+    );
   }
   return value;
 }

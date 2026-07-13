@@ -6,6 +6,7 @@ import {
   type OnApplicationShutdown,
 } from "@nestjs/common";
 import type { TaskSyncWorkerConfig } from "../../config/external-integrations";
+import { TASK_SYNC_OUTBOX_MAX_BATCH_SIZE } from "../../config/task-sync-worker.constants";
 import {
   TASK_SYNC_WORKER_CONFIG,
   TaskSyncOutboxQueue,
@@ -13,7 +14,6 @@ import {
 import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
 
 const TASK_SYNC_OUTBOX_RECOVERY_MAX_BATCHES = 10;
-const TASK_SYNC_OUTBOX_STORE_MAX_BATCH_SIZE = 1_000;
 
 @Injectable()
 export class TaskSyncOutboxRecoveryService
@@ -57,24 +57,26 @@ export class TaskSyncOutboxRecoveryService
   }
 
   private async recoverAndEnqueue(): Promise<void> {
+    const maximumItems = Math.min(
+      this.config.recoveryBatchSize * TASK_SYNC_OUTBOX_RECOVERY_MAX_BATCHES,
+      TASK_SYNC_OUTBOX_MAX_BATCH_SIZE,
+    );
     let recoveredCount = 0;
-    for (
-      let batch = 0;
-      batch < TASK_SYNC_OUTBOX_RECOVERY_MAX_BATCHES;
-      batch += 1
-    ) {
-      const recovered = await this.store.recoverExpiredLeases(
+    let remainingItems = maximumItems;
+    while (remainingItems > 0) {
+      const batchSize = Math.min(
         this.config.recoveryBatchSize,
+        remainingItems,
+      );
+      const recovered = await this.store.recoverExpiredLeases(
+        batchSize,
       );
       recoveredCount += recovered.length;
-      if (recovered.length < this.config.recoveryBatchSize) break;
+      remainingItems -= recovered.length;
+      if (recovered.length < batchSize) break;
     }
 
-    const maximumWakeups = Math.min(
-      this.config.recoveryBatchSize * TASK_SYNC_OUTBOX_RECOVERY_MAX_BATCHES,
-      TASK_SYNC_OUTBOX_STORE_MAX_BATCH_SIZE,
-    );
-    const wakeups = await this.store.listWakeups(maximumWakeups);
+    const wakeups = await this.store.listWakeups(maximumItems);
     for (
       let offset = 0;
       offset < wakeups.length;

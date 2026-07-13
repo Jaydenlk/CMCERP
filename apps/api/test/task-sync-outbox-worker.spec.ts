@@ -29,9 +29,12 @@ import { TaskSyncOutboxStore } from "../src/modules/task-sync/task-sync-outbox.s
 import { TaskSyncWorkerModule } from "../src/modules/task-sync/task-sync-worker.module";
 import { TaskSyncOutboxWorker } from "../src/modules/task-sync/task-sync.worker";
 import { taskSyncOutboxJobId } from "../src/modules/task-sync/task-sync-outbox-policy";
+import { TaskSyncModule } from "../src/modules/task-sync/task-sync.module";
 
 interface SeededOutbox {
   readonly outboxId: string;
+  readonly bindingId: string;
+  readonly runId: string;
 }
 
 interface WorkerContext {
@@ -159,13 +162,35 @@ class SocketExecutor implements TaskSyncOutboxExecutionPort {
   }
 }
 
+class ResolveSynchronouslyOnAbortExecutor
+  implements TaskSyncOutboxExecutionPort
+{
+  execute(
+    _claim: TaskSyncOutboxExecutionClaim,
+    signal: AbortSignal,
+  ): Promise<TaskSyncOutboxExecutionResult> {
+    return new Promise((resolveResult) => {
+      const resolveOnAbort = (): void => {
+        resolveResult({
+          receipt: {
+            resourceId: "deadline-race-must-not-persist",
+            revision: 1,
+          },
+          providerRequestId: "deadline-race-request",
+        });
+      };
+      if (signal.aborted) resolveOnAbort();
+      else signal.addEventListener("abort", resolveOnAbort, { once: true });
+    });
+  }
+}
+
 describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () => {
   jest.setTimeout(120_000);
 
   const baseDatabaseUrl = envValue("DATABASE_URL");
   const redisUrl = envValue("REDIS_URL");
   const bullPrefix = `task-sync-worker-${randomUUID()}`;
-  const originalRedisUrl = process.env.REDIS_URL;
   let admin: DataSource;
   let setup: DataSource;
   let database: string;
@@ -182,7 +207,6 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
   const contexts: WorkerContext[] = [];
 
   beforeAll(async () => {
-    process.env.REDIS_URL = redisUrl;
     database = `task_sync_worker_${randomUUID().replaceAll("-", "")}`;
     admin = new DataSource({
       type: "postgres",
@@ -297,8 +321,6 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
       await admin.query(`DROP DATABASE IF EXISTS ${quoteDatabase(database)}`);
       await admin.destroy();
     }
-    if (originalRedisUrl === undefined) delete process.env.REDIS_URL;
-    else process.env.REDIS_URL = originalRedisUrl;
   });
 
   async function createWorkerContext(
@@ -387,7 +409,56 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
          '{"operation":"upsert","target":"document","changedFields":["title"]}'::jsonb, $4)`,
       [outboxId, bindingId, runId, `outbox-${outboxId}`],
     );
-    return { outboxId };
+    return { outboxId, bindingId, runId };
+  }
+
+  async function seedExpiredProcessingBacklog(
+    total: number,
+  ): Promise<readonly string[]> {
+    if (!Number.isSafeInteger(total) || total < 1) {
+      throw new Error("Expired backlog total must be a positive integer");
+    }
+    const seeded = await seedPendingOutbox();
+    await makeProcessing(seeded.outboxId, 1, randomUUID(), "expired");
+    if (total === 1) return [seeded.outboxId];
+    const rows: unknown = await setup.query(
+      `INSERT INTO "sync_outbox" (
+         "bindingId", "runId", "generation", "desiredPatch", "operation",
+         "payload", "idempotencyKey", "status", "attempts", "leaseUntil", "claimedBy"
+       )
+       SELECT
+         $1::uuid,
+         $2::uuid,
+         1,
+         '{"title":"bulk recovery"}'::jsonb,
+         'upsert'::"sync_outbox_operation_enum",
+         '{"operation":"upsert","target":"document","changedFields":["title"]}'::jsonb,
+         $3 || "series"."value"::text,
+         'processing'::"sync_outbox_status_enum",
+         1,
+         clock_timestamp() - interval '1 second',
+         gen_random_uuid()::text
+       FROM generate_series(1, $4::integer) AS "series"("value")
+       RETURNING "id"`,
+      [
+        seeded.bindingId,
+        seeded.runId,
+        `bulk-cap-${seeded.outboxId}-`,
+        total - 1,
+      ],
+    );
+    if (!Array.isArray(rows) || rows.length !== total - 1) {
+      throw new Error("Failed to seed the complete expired backlog");
+    }
+    return Object.freeze([
+      seeded.outboxId,
+      ...rows.map((row) => {
+        if (!isRecord(row) || typeof row.id !== "string") {
+          throw new Error("Expired backlog row did not return an ID");
+        }
+        return row.id;
+      }),
+    ]);
   }
 
   async function makeRetryWait(
@@ -532,6 +603,48 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
         expectedAttempt: 1,
       },
     ]);
+  });
+
+  it("owns only the Outbox store and explicit Redis config without the TaskSync module chain", async () => {
+    const config = resolveTaskSyncWorkerConfig({
+      REDIS_URL: redisUrl,
+      TASK_SYNC_RETRY_SECONDS: "60,300,1800",
+      TASK_SYNC_OUTBOX_LEASE_SECONDS: "120",
+      TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "90",
+      TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS: "300",
+      TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE: "100",
+    });
+    const registered = TaskSyncWorkerModule.register({
+      config,
+      bullPrefix,
+      executorProvider: {
+        provide: TASK_SYNC_OUTBOX_EXECUTION_PORT,
+        useValue: new SocketExecutor(endpoint),
+      },
+    });
+    expect(registered.imports ?? []).not.toContain(TaskSyncModule);
+    expect(registered.providers ?? []).toContain(TaskSyncOutboxStore);
+
+    const originalRedisUrl = process.env.REDIS_URL;
+    process.env.REDIS_URL = "redis://127.0.0.1:1/15";
+    try {
+      const context = await createWorkerContext();
+      const seeded = await seedPendingOutbox();
+      await context.recovery.runOnce();
+      await waitFor(async () => {
+        const row = singleRow(
+          await setup.query(
+            `SELECT "status" FROM "sync_outbox" WHERE "id" = $1`,
+            [seeded.outboxId],
+          ),
+        );
+        return row.status === "succeeded";
+      });
+      expect(socketCalls).toHaveLength(1);
+    } finally {
+      if (originalRedisUrl === undefined) delete process.env.REDIS_URL;
+      else process.env.REDIS_URL = originalRedisUrl;
+    }
   });
 
   it("delivers duplicate transport jobs to two real workers while PostgreSQL claims and executes once", async () => {
@@ -880,6 +993,32 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     expect(socketCalls).toHaveLength(20);
   });
 
+  it("caps a large expired-lease batch at the same schedulable wakeup limit", async () => {
+    const context = await createWorkerContext(new SocketExecutor(endpoint), {
+      recoveryBatchSize: 1_000,
+    });
+    await context.module.get(TaskSyncOutboxWorker).worker.pause(true);
+    await seedExpiredProcessingBacklog(1_001);
+
+    await context.recovery.runOnce();
+
+    const counts = singleRow(
+      await setup.query(
+        `SELECT
+           count(*) FILTER (WHERE "status" = 'retry_wait')::integer AS "retryWait",
+           count(*) FILTER (WHERE "status" = 'processing')::integer AS "processing"
+         FROM "sync_outbox"`,
+      ),
+    );
+    expect(counts).toMatchObject({ retryWait: 1_000, processing: 1 });
+    expect(await context.queue.getJobCounts()).toMatchObject({
+      active: 0,
+      delayed: 1_000,
+      waiting: 0,
+    });
+    expect(socketCalls).toHaveLength(0);
+  });
+
   it("removes a pre-claim infrastructure failure so recovery can re-add the same stable ID", async () => {
     const context = await createWorkerContext();
     const seeded = await seedPendingOutbox();
@@ -1075,6 +1214,39 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     const retry = await context.queue.getJob(taskSyncOutboxJobId(seeded.outboxId, 2));
     expect(retry).toBeDefined();
     expect(await retry?.getState()).toBe("delayed");
+  });
+
+  it("keeps the timeout authoritative when an abort handler synchronously resolves a valid result", async () => {
+    const context = await createWorkerContext(
+      new ResolveSynchronouslyOnAbortExecutor(),
+      { leaseSeconds: 30, executionTimeoutSeconds: 5 },
+    );
+    const seeded = await seedPendingOutbox();
+    await context.recovery.runOnce();
+
+    await waitFor(async () => {
+      const row = singleRow(
+        await setup.query(
+          `SELECT "status" FROM "sync_outbox" WHERE "id" = $1`,
+          [seeded.outboxId],
+        ),
+      );
+      return row.status === "retry_wait" || row.status === "succeeded";
+    }, 10_000);
+    expect(
+      singleRow(
+        await setup.query(
+          `SELECT "status", "lastErrorKind", "providerReceipt", "providerRequestId"
+           FROM "sync_outbox" WHERE "id" = $1`,
+          [seeded.outboxId],
+        ),
+      ),
+    ).toMatchObject({
+      status: "retry_wait",
+      lastErrorKind: "execution_timeout",
+      providerReceipt: null,
+      providerRequestId: null,
+    });
   });
 
   it("requires an explicit executor and closes Queue, Worker and recovery timer cleanly", async () => {

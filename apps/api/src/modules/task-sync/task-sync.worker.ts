@@ -55,6 +55,7 @@ async function executeWithTimeout(
         executor.execute(claim, controller.signal),
         timeout,
       ]);
+      if (timedOut) throw timeoutError;
       return requireTaskSyncOutboxExecutionResult(result);
     } catch (error) {
       if (timedOut) throw timeoutError;

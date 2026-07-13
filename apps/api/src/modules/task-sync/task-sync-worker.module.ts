@@ -18,8 +18,8 @@ import {
   TaskSyncOutboxQueue,
 } from "./task-sync-outbox.queue";
 import { TaskSyncOutboxRecoveryService } from "./task-sync-outbox-recovery.service";
+import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
 import { TaskSyncOutboxWorker } from "./task-sync.worker";
-import { TaskSyncModule } from "./task-sync.module";
 
 export interface TaskSyncWorkerModuleOptions {
   readonly config: TaskSyncWorkerConfig;
@@ -57,7 +57,6 @@ export class TaskSyncWorkerModule {
     return {
       module: TaskSyncWorkerModule,
       imports: [
-        TaskSyncModule,
         BullModule.forRoot(TASK_SYNC_OUTBOX_BULL_CONFIG_KEY, {
           connection: { url: redisUrl },
           prefix: requirePrefix(options.bullPrefix),
@@ -73,6 +72,7 @@ export class TaskSyncWorkerModule {
           useValue: options.config,
         },
         requireExecutorProvider(options.executorProvider),
+        TaskSyncOutboxStore,
         TaskSyncOutboxQueue,
         TaskSyncOutboxWorker,
         TaskSyncOutboxRecoveryService,

@@ -1,4 +1,5 @@
 import {
+  TASK_SYNC_OUTBOX_MAX_BATCH_SIZE,
   TASK_SYNC_RETRY_SECONDS,
   TASK_SYNC_RETRY_SECONDS_ENV,
   type TaskSyncRetrySeconds,
@@ -256,7 +257,7 @@ export function resolveTaskSyncWorkerConfig(
       env,
       "TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE",
       1,
-      1000,
+      TASK_SYNC_OUTBOX_MAX_BATCH_SIZE,
     ),
   });
 }
