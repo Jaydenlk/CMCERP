@@ -41,6 +41,8 @@ export interface BotActionLogPort {
     requiresConfirmation: boolean;
     status: BotActionLog["status"];
     rollbackAvailable: boolean;
+    confirmationPayload?: Record<string, unknown> | null;
+    confirmationPayloadFingerprint?: string | null;
   }): Promise<BotActionLog>;
   findById(id: string): Promise<BotActionLog | null>;
   update(id: string, patch: BotActionLogPatch): Promise<void>;
@@ -85,6 +87,8 @@ export async function submitForConfirmation(
     summary: string;
     chatId?: string;
     imUserId?: string;
+    confirmationPayload?: Record<string, unknown>;
+    confirmationPayloadFingerprint?: string;
   },
 ): Promise<BotActionLog> {
   const log = await logPort.create({
@@ -96,6 +100,8 @@ export async function submitForConfirmation(
     requiresConfirmation: true,
     status: "pending_confirmation",
     rollbackAvailable: true,
+    confirmationPayload: params.confirmationPayload ?? null,
+    confirmationPayloadFingerprint: params.confirmationPayloadFingerprint ?? null,
   });
 
   await cardPort.sendConfirmationCard({
@@ -190,6 +196,10 @@ export async function handleConfirmationDecision(
     const result = await action.execute({
       sessionId: executionContext.sessionId,
       memberId: executionContext.memberId,
+      ...(executionContext.senderImUserId === undefined
+        ? {}
+        : { senderImUserId: executionContext.senderImUserId }),
+      botActionLogId,
       args: executionContext.args ?? {},
     });
     return { status: "executed", result };

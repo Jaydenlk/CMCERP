@@ -91,6 +91,10 @@ export class BotActionLog {
   @Column({ type: "timestamptz", nullable: true })
   rollbackExecutedAt!: Date | null;
 
+  /** 确认卡展示后等待执行的原始结构化参数；点击确认时从日志恢复，禁止靠内存续存。 */
+  @Column({ type: "jsonb", nullable: true })
+  confirmationPayload!: Record<string, unknown> | null;
+
   /** 高风险确认绑定的规范化动作参数指纹；旧动作与无需载荷绑定的动作可为空。 */
   @Column({ type: "varchar", length: 64, nullable: true })
   confirmationPayloadFingerprint!: string | null;

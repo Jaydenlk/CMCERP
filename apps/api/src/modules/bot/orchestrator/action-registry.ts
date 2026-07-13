@@ -64,6 +64,10 @@ export interface ActionExecutionContext {
   sessionId: string;
   /** 发起对话的成员 ID，用于越权校验（如 T30 的 confirm_timetable 越权拦截）。 */
   memberId: string;
+  /** 仅确认卡回调存在；供需要按真实 IM 编辑人再次做 binding 校验的 action 使用。 */
+  senderImUserId?: string;
+  /** 仅确认卡回调存在；把本次执行绑定到被原子认领的 BotActionLog。 */
+  botActionLogId?: string;
   /** GLM 产出的工具入参，各 action 自行按其 JSON Schema 断言/解析。 */
   args: Record<string, unknown>;
 }
@@ -132,6 +136,8 @@ export type BotAction<TRisk extends BotActionRiskLevel = BotActionRiskLevel> = {
    * 统一的 targetEntityId，否则确认卡片/回滚会拿到空串定位不到实体。
    */
   resolveTargetEntityId?(args: Record<string, unknown>): string;
+  /** 高风险 action 可声明参数规范化指纹；确认创建与业务消费必须使用同一函数。 */
+  confirmationPayloadFingerprint?(args: Record<string, unknown>): string;
   execute(context: ActionExecutionContext): Promise<ActionExecutionResult>;
 } & (TRisk extends "high"
   ? { rollback(context: ActionRollbackContext): Promise<void> }

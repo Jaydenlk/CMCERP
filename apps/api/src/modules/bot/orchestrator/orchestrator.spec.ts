@@ -350,11 +350,15 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
   });
 
   it("[2d] handleCardAction 幂等中间件：同一 botActionLogId+decision 的重复 card_action 事件第二次被跳过（不触达 confirmation-flow）", async () => {
-    const executeSpy = jest.fn(async () => ({ published: true, docId: "doc-idem" }));
+    const executeSpy = jest.fn(async () => ({
+      published: true,
+      docId: "doc-idem",
+    }));
     const highAction: AnyBotAction = {
       name: "publish_document",
       riskLevel: "high",
       targetEntityType: "KnowledgeItem",
+      confirmationPayloadFingerprint: (args) => `fp:${String(args.docId)}`,
       execute: executeSpy,
       rollback: jest.fn(async () => {}),
     };
@@ -365,7 +369,10 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
       actionName: "publish_document",
       targetEntityId: "doc-idem",
       summary: "确认发布吗？",
+      args: { docId: "doc-idem", publishMode: "formal" },
     });
+    expect(log.confirmationPayload).toEqual({ docId: "doc-idem", publishMode: "formal" });
+    expect(log.confirmationPayloadFingerprint).toBe("fp:doc-idem");
 
     const cardEvent: NormalizedImEvent = {
       channel: "feishu",
@@ -380,6 +387,12 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
     await orchestrator.handleCardAction(cardEvent);
 
     expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(executeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botActionLogId: log.id,
+        args: { docId: "doc-idem", publishMode: "formal" },
+      }),
+    );
     const persisted = await orchestrator.findById(log.id);
     expect(persisted?.status).toBe("executed");
   });

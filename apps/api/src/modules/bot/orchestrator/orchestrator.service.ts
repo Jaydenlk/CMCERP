@@ -432,6 +432,7 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
 
     const log = await this.actionLogRepo.findOneBy({ id: botActionLogId });
     const action = log ? this.registry.get(log.actionType) : undefined;
+    const session = log ? await this.sessionRepo.findOneBy({ id: log.sessionId }) : null;
 
     await handleConfirmationDecision(
       this,
@@ -440,7 +441,9 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
       decision,
       {
         sessionId: log?.sessionId ?? "",
-        memberId: event.senderImUserId ?? "",
+        memberId: session?.memberId ?? "",
+        senderImUserId: event.senderImUserId,
+        args: log?.confirmationPayload ?? {},
       },
     );
   }
@@ -545,6 +548,7 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
           summary,
           chatId: context.chatId,
           imUserId: context.imUserId,
+          args: call.arguments,
         });
         outcomes.push({
           toolName: call.name,
@@ -674,6 +678,7 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     summary: string;
     chatId?: string;
     imUserId?: string;
+    args?: Record<string, unknown>;
   }): Promise<BotActionLog> {
     const action = this.registry.get(params.actionName);
     if (!action || action.riskLevel !== "high") {
@@ -688,6 +693,8 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
       summary: params.summary,
       chatId: params.chatId,
       imUserId: params.imUserId,
+      confirmationPayload: params.args ?? {},
+      confirmationPayloadFingerprint: action.confirmationPayloadFingerprint?.(params.args ?? {}),
     });
   }
 
@@ -704,6 +711,8 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     requiresConfirmation: boolean;
     status: BotActionLog["status"];
     rollbackAvailable: boolean;
+    confirmationPayload?: Record<string, unknown> | null;
+    confirmationPayloadFingerprint?: string | null;
   }): Promise<BotActionLog> {
     const entity = this.actionLogRepo.create(input);
     return this.actionLogRepo.save(entity);
