@@ -14,8 +14,11 @@ import { Member } from "../org/entities/member.entity";
 import { BotActionLog } from "../bot/entities/bot-action-log.entity";
 import { ConversationSession } from "../bot/entities/conversation-session.entity";
 import { TaskAssignment } from "../task/entities/task-assignment.entity";
+import { Task } from "../task/entities/task.entity";
+import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { TaskSyncTaskCommandPort } from "./task-sync-task-command.port";
 import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
+import { TaskSyncIncidentRecipientsService } from "./task-sync-incident-recipients.service";
 
 @Module({
   imports: [
@@ -34,9 +37,20 @@ import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
       BotActionLog,
       ConversationSession,
       TaskAssignment,
+      Task,
+      RoleAssignment,
     ]),
   ],
-  providers: [TaskSyncTaskCommandPort, TaskSyncOutboxStore],
-  exports: [TypeOrmModule, TaskSyncTaskCommandPort, TaskSyncOutboxStore],
+  providers: [
+    TaskSyncTaskCommandPort,
+    TaskSyncOutboxStore,
+    TaskSyncIncidentRecipientsService,
+  ],
+  exports: [
+    TypeOrmModule,
+    TaskSyncTaskCommandPort,
+    TaskSyncOutboxStore,
+    TaskSyncIncidentRecipientsService,
+  ],
 })
 export class TaskSyncModule {}
