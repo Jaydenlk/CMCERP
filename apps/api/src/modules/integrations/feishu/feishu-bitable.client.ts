@@ -97,11 +97,12 @@ function isReadPerson(value: unknown): value is Record<string, unknown> {
 }
 
 function readPerson(value: Record<string, unknown>): FeishuBitableReadPerson {
+  const email = value.email === "" ? undefined : optionalString(value, "email");
   return {
     openId: requiredString(value, "id"),
     ...(optionalString(value, "name") === undefined ? {} : { name: optionalString(value, "name") }),
     ...(optionalString(value, "en_name") === undefined ? {} : { enName: optionalString(value, "en_name") }),
-    ...(optionalString(value, "email") === undefined ? {} : { email: optionalString(value, "email") }),
+    ...(email === undefined ? {} : { email }),
     ...(optionalString(value, "avatar_url") === undefined
       ? {}
       : { avatarUrl: optionalString(value, "avatar_url") }),
@@ -261,6 +262,7 @@ function fieldsBody(fields: FeishuBitableWriteFields): FeishuJsonObject {
 
 function searchBody(input: FeishuBitableSearchInput): FeishuJsonObject {
   return {
+    automatic_fields: true,
     ...(input.fieldNames ? { field_names: input.fieldNames } : {}),
     ...(input.filter
       ? {

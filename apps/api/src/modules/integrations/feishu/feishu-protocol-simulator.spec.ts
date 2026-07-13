@@ -782,7 +782,10 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       expect(request.url).toBe(
         "/open-apis/bitable/v1/apps/app-a/tables/tbl-a/records/search?user_id_type=open_id",
       );
-      expect(request.body).toEqual({ field_names: ["ERP ID"] });
+      expect(request.body).toEqual({
+        automatic_fields: true,
+        field_names: ["ERP ID"],
+      });
       sendJson(response, 200, {
         code: 0,
         msg: "success",
@@ -825,7 +828,10 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       expect(request.url).toBe(
         "/open-apis/bitable/v1/apps/app-a/tables/tbl-a/records/search?user_id_type=open_id&page_token=next-a",
       );
-      expect(request.body).toEqual({ field_names: ["ERP ID"] });
+      expect(request.body).toEqual({
+        automatic_fields: true,
+        field_names: ["ERP ID"],
+      });
       sendJson(response, 200, {
         code: 0,
         msg: "success",
@@ -949,6 +955,33 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       recordId: "rec-c",
       fields: { Assignee: [{ openId: "ou-d", name: "David" }] },
     });
+  });
+
+  it("normalizes an empty creator email from automatic Bitable fields to absence", async () => {
+    enqueueToken();
+    simulator.enqueue((request, response) => {
+      expect(request.body).toEqual({ automatic_fields: true });
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          items: [{
+            record_id: "rec-empty-email",
+            created_by: { id: "ou-creator", name: "Creator", email: "" },
+            fields: {},
+          }],
+          has_more: false,
+        },
+      });
+    });
+    const { bitable } = clients();
+
+    await expect(bitable.searchAllRecords({ appToken: "app-a", tableId: "tbl-a" }))
+      .resolves.toEqual([{
+        recordId: "rec-empty-email",
+        createdBy: { openId: "ou-creator", name: "Creator" },
+        fields: {},
+      }]);
   });
 
   it("rejects a repeated Bitable page token without looping", async () => {
