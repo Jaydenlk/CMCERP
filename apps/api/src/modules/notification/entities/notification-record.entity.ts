@@ -4,6 +4,7 @@
 // 状态机独立；本实体状态机守卫见 `../notification-record-status.state-machine.ts`，
 // 禁止复用/抽成跨实体通用 `setStatus()`。
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -20,6 +21,7 @@ import type { NotificationChannelName } from "./notification-rule.entity";
 /** 《数据模型》§11.2.1 状态机取值集合，逐字对齐，禁止改写命名。 */
 export type NotificationRecordStatus =
   | "pending"
+  | "processing"
   | "sent"
   | "delivered"
   | "failed"
@@ -31,6 +33,14 @@ export const NOTIFICATION_RECORD_STATUSES: readonly NotificationRecordStatus[] =
   "delivered",
   "failed",
   "escalated_to_email",
+  "processing",
+];
+
+export type NotificationDeliveryMode = "fallback" | "all_required";
+
+export const NOTIFICATION_DELIVERY_MODES: readonly NotificationDeliveryMode[] = [
+  "fallback",
+  "all_required",
 ];
 
 @Entity("notification_records")
@@ -40,6 +50,31 @@ export const NOTIFICATION_RECORD_STATUSES: readonly NotificationRecordStatus[] =
 ])
 @Index("idx_notification_records_channel_status", ["channel", "status"])
 @Index("uq_notification_records_deduplication_key", ["deduplicationKey"], { unique: true, where: '"deduplicationKey" IS NOT NULL' })
+@Index(
+  "uq_notification_records_provider_idempotency_key",
+  ["providerIdempotencyKey"],
+  { unique: true, where: '"deliveryMode" = \'all_required\'' },
+)
+@Index(
+  "idx_notification_records_required_recovery",
+  ["deliveryMode", "status", "leaseUntil", "nextAttemptAt"],
+  {
+    where:
+      '"deliveryMode" = \'all_required\' AND "status" IN (\'pending\', \'processing\')',
+  },
+)
+@Check(
+  "chk_notification_records_delivery_mode",
+  `(("deliveryMode" = 'fallback' AND "status" <> 'processing' AND "providerIdempotencyKey" IS NULL AND "deliveryAttempts" = 0 AND "firstClaimedAt" IS NULL AND "nextAttemptAt" IS NULL AND "leaseUntil" IS NULL AND "claimedBy" IS NULL) OR ("deliveryMode" = 'all_required' AND "channel" IN ('feishu', 'email') AND "status" <> 'escalated_to_email' AND "fallbackFromRecordId" IS NULL AND "deduplicationKey" IS NOT NULL AND "providerIdempotencyKey" IS NOT NULL AND "providerIdempotencyKey" ~ '^[A-Za-z0-9_-]{43}$'))`,
+)
+@Check(
+  "chk_notification_records_delivery_attempts",
+  `("deliveryAttempts" BETWEEN 0 AND 4 AND (("deliveryAttempts" = 0 AND "firstClaimedAt" IS NULL) OR ("deliveryAttempts" BETWEEN 1 AND 4 AND "firstClaimedAt" IS NOT NULL)))`,
+)
+@Check(
+  "chk_notification_records_delivery_claim",
+  `(("status" = 'processing' AND "deliveryMode" = 'all_required' AND "deliveryAttempts" BETWEEN 1 AND 4 AND "claimedBy" IS NOT NULL AND "leaseUntil" IS NOT NULL AND "nextAttemptAt" IS NULL) OR ("status" <> 'processing' AND "claimedBy" IS NULL AND "leaseUntil" IS NULL AND ("status" = 'pending' OR "nextAttemptAt" IS NULL)))`,
+)
 export class NotificationRecord {
   @PrimaryGeneratedColumn("uuid")
   id!: string;
@@ -109,6 +144,32 @@ export class NotificationRecord {
 
   @Column({ type: "varchar", length: 255, nullable: true })
   deduplicationKey!: string | null;
+
+  @Column({
+    type: "enum",
+    enum: NOTIFICATION_DELIVERY_MODES,
+    enumName: "notification_delivery_mode_enum",
+    default: "fallback",
+  })
+  deliveryMode!: NotificationDeliveryMode;
+
+  @Column({ type: "varchar", length: 43, nullable: true })
+  providerIdempotencyKey!: string | null;
+
+  @Column({ type: "int", default: 0 })
+  deliveryAttempts!: number;
+
+  @Column({ type: "timestamptz", nullable: true })
+  firstClaimedAt!: Date | null;
+
+  @Column({ type: "timestamptz", nullable: true })
+  nextAttemptAt!: Date | null;
+
+  @Column({ type: "timestamptz", nullable: true })
+  leaseUntil!: Date | null;
+
+  @Column({ type: "uuid", nullable: true })
+  claimedBy!: string | null;
 
   @CreateDateColumn({ type: "timestamptz" })
   createdAt!: Date;

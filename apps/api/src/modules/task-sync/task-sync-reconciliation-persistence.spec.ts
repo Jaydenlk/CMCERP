@@ -9,10 +9,20 @@ import { SyncIncident } from "./entities/sync-incident.entity";
 import { SyncConflictResolution } from "./entities/sync-conflict-resolution.entity";
 import { AddTaskSyncReconciliationPersistence1783290000000 } from "../../migrations/1783290000000-add-task-sync-reconciliation-persistence";
 import { UpgradeTaskSyncSnapshotIdentity1783320000000 } from "../../migrations/1783320000000-upgrade-task-sync-snapshot-identity";
+import { AddTaskSyncIncidentNotificationRule1783330000000 } from "../../migrations/1783330000000-add-task-sync-incident-notification-rule";
 import { TaskSyncBinding } from "./entities/task-sync-binding.entity";
 import { SyncRun } from "./entities/sync-run.entity";
 import { SyncOutbox } from "./entities/sync-outbox.entity";
-import { NotificationRecord } from "../notification/entities/notification-record.entity";
+import {
+  NOTIFICATION_DELIVERY_MODES,
+  NOTIFICATION_RECORD_STATUSES,
+  NotificationRecord,
+} from "../notification/entities/notification-record.entity";
+import {
+  NOTIFICATION_TRIGGER_EVENTS,
+  NotificationRule,
+} from "../notification/entities/notification-rule.entity";
+import { transitionNotificationRecordStatus } from "../notification/notification-record-status.state-machine";
 
 type EntityClass = new () => object;
 class RecordingQueryRunner {
@@ -100,6 +110,13 @@ describe("TaskSync reconciliation persistence", () => {
     [SyncOutbox, "providerReceipt", "jsonb", true], [SyncOutbox, "providerRequestId", "varchar", true],
     [SyncOutbox, "lastErrorKind", "varchar", true], [SyncOutbox, "lastErrorRetriable", "boolean", true],
     [NotificationRecord, "deduplicationKey", "varchar", true],
+    [NotificationRecord, "deliveryMode", "enum", false],
+    [NotificationRecord, "providerIdempotencyKey", "varchar", true],
+    [NotificationRecord, "deliveryAttempts", "int", false],
+    [NotificationRecord, "firstClaimedAt", "timestamptz", true],
+    [NotificationRecord, "nextAttemptAt", "timestamptz", true],
+    [NotificationRecord, "leaseUntil", "timestamptz", true],
+    [NotificationRecord, "claimedBy", "uuid", true],
   ];
 
   it.each(columnCases)("maps %p.%s to %s nullable=%s", (target, property, type, nullable) => {
@@ -127,6 +144,11 @@ describe("TaskSync reconciliation persistence", () => {
     ["check", SyncOutbox, "chk_sync_outbox_error_facts"],
     ["index", SyncOutbox, "idx_sync_outbox_status_lease"],
     ["index", NotificationRecord, "uq_notification_records_deduplication_key"],
+    ["index", NotificationRecord, "uq_notification_records_provider_idempotency_key"],
+    ["index", NotificationRecord, "idx_notification_records_required_recovery"],
+    ["check", NotificationRecord, "chk_notification_records_delivery_mode"],
+    ["check", NotificationRecord, "chk_notification_records_delivery_attempts"],
+    ["check", NotificationRecord, "chk_notification_records_delivery_claim"],
   ];
   it.each(namedMetadataCases)("registers %s %p.%s", (kind, target, name) => {
     const collection = kind === "check" ? getMetadataArgsStorage().checks : getMetadataArgsStorage().indices;
@@ -232,6 +254,59 @@ describe("TaskSync reconciliation persistence", () => {
       expect.stringContaining('FOREIGN KEY ("currentSnapshotId", "id", "currentGeneration") REFERENCES "sync_snapshots"("id", "bindingId", "generation")'),
       expect.stringContaining(`("providerReceipt" - 'resourceId' - 'revision') = '{}'::jsonb`),
     ]));
+  });
+
+  it("the incident-notification migration owns its additive schema without unsafe enum extension", async () => {
+    const runner = new RecordingQueryRunner();
+    await new AddTaskSyncIncidentNotificationRule1783330000000().up(
+      runner as QueryRunner,
+    );
+    expect(runner.statements).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("notification_trigger_event_enum_178333_new"),
+        expect.stringContaining("notification_record_status_enum_178333_new"),
+        expect.stringContaining('ADD "deliveryMode"'),
+        expect.stringContaining(
+          'ADD CONSTRAINT "chk_notification_records_delivery_mode"',
+        ),
+        expect.stringContaining(
+          'CREATE INDEX "idx_notification_records_required_recovery"',
+        ),
+        expect.stringContaining("'task_sync_incident'"),
+      ]),
+    );
+    expect(
+      runner.statements.some((sql) => /ALTER TYPE .* ADD VALUE/iu.test(sql)),
+    ).toBe(false);
+  });
+
+  it("maps the incident trigger, required delivery modes, and processing state exactly", () => {
+    expect(NOTIFICATION_TRIGGER_EVENTS).toContain("task_sync_incident");
+    expect(NOTIFICATION_DELIVERY_MODES).toEqual(["fallback", "all_required"]);
+    expect(NOTIFICATION_RECORD_STATUSES).toEqual([
+      "pending",
+      "sent",
+      "delivered",
+      "failed",
+      "escalated_to_email",
+      "processing",
+    ]);
+    expect(
+      metadataColumn(NotificationRule, "triggerEvent").options.enum,
+    ).toContain("task_sync_incident");
+  });
+
+  it("allows required delivery claim, recovery, and settlement transitions", () => {
+    expect(transitionNotificationRecordStatus("pending", "processing")).toBe(
+      "processing",
+    );
+    expect(transitionNotificationRecordStatus("processing", "pending")).toBe(
+      "pending",
+    );
+    expect(transitionNotificationRecordStatus("processing", "sent")).toBe("sent");
+    expect(transitionNotificationRecordStatus("processing", "failed")).toBe(
+      "failed",
+    );
   });
 
   it("restricts provider receipts to typed resourceId and revision keys", () => {

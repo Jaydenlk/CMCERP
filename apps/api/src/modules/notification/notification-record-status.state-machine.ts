@@ -22,7 +22,8 @@ import { NotificationChannelName } from "./entities/notification-rule.entity";
 const LEGAL_TRANSITIONS: Readonly<
   Record<NotificationRecordStatus, readonly NotificationRecordStatus[]>
 > = {
-  pending: ["sent", "failed"],
+  pending: ["processing", "sent", "failed"],
+  processing: ["pending", "sent", "failed"],
   sent: ["delivered", "failed"],
   delivered: [],
   failed: ["escalated_to_email"],
