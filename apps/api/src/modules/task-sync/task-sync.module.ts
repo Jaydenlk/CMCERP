@@ -15,6 +15,7 @@ import { BotActionLog } from "../bot/entities/bot-action-log.entity";
 import { ConversationSession } from "../bot/entities/conversation-session.entity";
 import { TaskAssignment } from "../task/entities/task-assignment.entity";
 import { TaskSyncTaskCommandPort } from "./task-sync-task-command.port";
+import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
 
 @Module({
   imports: [
@@ -35,7 +36,7 @@ import { TaskSyncTaskCommandPort } from "./task-sync-task-command.port";
       TaskAssignment,
     ]),
   ],
-  providers: [TaskSyncTaskCommandPort],
-  exports: [TypeOrmModule, TaskSyncTaskCommandPort],
+  providers: [TaskSyncTaskCommandPort, TaskSyncOutboxStore],
+  exports: [TypeOrmModule, TaskSyncTaskCommandPort, TaskSyncOutboxStore],
 })
 export class TaskSyncModule {}
