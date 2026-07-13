@@ -1,3 +1,9 @@
+import {
+  TASK_SYNC_RETRY_SECONDS,
+  TASK_SYNC_RETRY_SECONDS_ENV,
+  type TaskSyncRetrySeconds,
+} from "./task-sync-worker.constants";
+
 export interface ExternalGlmConfig {
   readonly provider: "glm";
   readonly model: "glm-5.1";
@@ -24,13 +30,13 @@ export interface ExternalIntegrationsConfig {
   readonly sync: {
     readonly timezone: "Asia/Shanghai";
     readonly cron: "0 3 * * *";
-    readonly retrySeconds: readonly [60, 300, 1800];
+    readonly retrySeconds: TaskSyncRetrySeconds;
   };
 }
 
 export interface TaskSyncWorkerConfig {
   readonly redisUrl: URL;
-  readonly retrySeconds: readonly [60, 300, 1800];
+  readonly retrySeconds: TaskSyncRetrySeconds;
   readonly leaseSeconds: number;
   readonly executionTimeoutSeconds: number;
   readonly recoveryIntervalSeconds: number;
@@ -194,8 +200,7 @@ export function resolveFeishuIntegrationConfig(
 export function resolveExternalIntegrationsConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ExternalIntegrationsConfig {
-  const retrySeconds = Object.freeze([60, 300, 1800] as const);
-  exact(env, "TASK_SYNC_RETRY_SECONDS", ["60,300,1800"] as const);
+  exact(env, "TASK_SYNC_RETRY_SECONDS", [TASK_SYNC_RETRY_SECONDS_ENV]);
 
   return Object.freeze({
     glm: resolveGlmIntegrationConfig(env),
@@ -207,7 +212,7 @@ export function resolveExternalIntegrationsConfig(
     sync: Object.freeze({
       timezone: exact(env, "TASK_SYNC_TIMEZONE", ["Asia/Shanghai"] as const),
       cron: exact(env, "TASK_SYNC_CRON", ["0 3 * * *"] as const),
-      retrySeconds,
+      retrySeconds: TASK_SYNC_RETRY_SECONDS,
     }),
   });
 }
@@ -216,7 +221,7 @@ export function resolveTaskSyncWorkerConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): TaskSyncWorkerConfig {
   const redisUrlHref = redisUrl(env);
-  exact(env, "TASK_SYNC_RETRY_SECONDS", ["60,300,1800"] as const);
+  exact(env, "TASK_SYNC_RETRY_SECONDS", [TASK_SYNC_RETRY_SECONDS_ENV]);
   const leaseSeconds = boundedInteger(
     env,
     "TASK_SYNC_OUTBOX_LEASE_SECONDS",
@@ -234,12 +239,11 @@ export function resolveTaskSyncWorkerConfig(
       "外部集成配置 TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS 必须至少比 TASK_SYNC_OUTBOX_LEASE_SECONDS 短 15 秒",
     );
   }
-  const retrySeconds = Object.freeze([60, 300, 1800] as const);
   return Object.freeze({
     get redisUrl(): URL {
       return new URL(redisUrlHref);
     },
-    retrySeconds,
+    retrySeconds: TASK_SYNC_RETRY_SECONDS,
     leaseSeconds,
     executionTimeoutSeconds,
     recoveryIntervalSeconds: boundedInteger(

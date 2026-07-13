@@ -1,3 +1,4 @@
+import { TASK_SYNC_RETRY_SECONDS } from "../../config/task-sync-worker.constants";
 import {
   TASK_SYNC_OUTBOX_MAX_RETRY_AFTER_SECONDS,
   isTaskSyncOutboxAttempt,
@@ -5,11 +6,7 @@ import {
   type TaskSyncOutboxAttempt,
 } from "./task-sync-outbox-contracts";
 
-export const TASK_SYNC_OUTBOX_RETRY_SECONDS = Object.freeze([
-  60,
-  300,
-  1800,
-] as const);
+export const TASK_SYNC_OUTBOX_RETRY_SECONDS = TASK_SYNC_RETRY_SECONDS;
 
 export interface TaskSyncOutboxFailureFacts {
   readonly retriable: boolean;

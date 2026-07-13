@@ -1,4 +1,5 @@
 import { FeishuApiError } from "../integrations/feishu/feishu-api.types";
+import { TASK_SYNC_RETRY_SECONDS } from "../../config/task-sync-worker.constants";
 import {
   TASK_SYNC_OUTBOX_JOB_NAME,
   TaskSyncOutboxExecutionError,
@@ -7,6 +8,7 @@ import {
   requireTaskSyncOutboxJob,
 } from "./task-sync-outbox-contracts";
 import {
+  TASK_SYNC_OUTBOX_RETRY_SECONDS,
   decideTaskSyncOutboxRetry,
   taskSyncOutboxJobId,
 } from "./task-sync-outbox-policy";
@@ -14,6 +16,10 @@ import {
 const OUTBOX_ID = "4f4d0877-a30b-4a73-b1d4-df506b61cd2c";
 
 describe("TaskSync Outbox retry policy", () => {
+  it("uses the shared worker retry schedule by identity", () => {
+    expect(TASK_SYNC_OUTBOX_RETRY_SECONDS).toBe(TASK_SYNC_RETRY_SECONDS);
+  });
+
   it.each([
     [1, 2, 60],
     [2, 3, 300],
@@ -155,6 +161,7 @@ describe("TaskSync Outbox executor boundary", () => {
     { receipt: { revision: 1.25 } },
     { receipt: { resourceId: undefined } },
     { receipt: { revision: undefined } },
+    { receipt: {}, providerRequestId: undefined },
     { receipt: { secret: "must-not-pass" } },
     { receipt: {}, providerRequestId: "" },
     { receipt: {}, providerRequestId: "x".repeat(256) },
@@ -188,12 +195,12 @@ describe("TaskSync Outbox executor boundary", () => {
   });
 
   it("preserves 86400 seconds and sanitizes a larger Retry-After", () => {
-    const atBoundary = new TaskSyncOutboxExecutionError(
-      "rate_limited",
-      true,
-      undefined,
-      86_400,
-    );
+    const atBoundary = TaskSyncOutboxExecutionError.create({
+      source: "provider",
+      kind: "rate_limited",
+      retriable: true,
+      retryAfterSeconds: 86_400,
+    });
     const aboveBoundary = classifyTaskSyncOutboxExecutionError(
       new FeishuApiError(
         "rate_limited",
@@ -214,12 +221,13 @@ describe("TaskSync Outbox executor boundary", () => {
   });
 
   it("preserves a closed execution error", () => {
-    const original = new TaskSyncOutboxExecutionError(
-      "timeout",
-      true,
-      "req-timeout",
-      120,
-    );
+    const original = TaskSyncOutboxExecutionError.create({
+      source: "provider",
+      kind: "timeout",
+      retriable: true,
+      providerRequestId: "req-timeout",
+      retryAfterSeconds: 120,
+    });
 
     expect(classifyTaskSyncOutboxExecutionError(original)).toBe(original);
   });
@@ -227,23 +235,47 @@ describe("TaskSync Outbox executor boundary", () => {
   it.each([
     [
       "execution_timeout",
+      false,
+      true,
       "Task sync executor exceeded its execution timeout",
     ],
-    ["lease_expired", "Task sync Outbox execution lease expired"],
+    [
+      "lease_expired",
+      false,
+      true,
+      "Task sync Outbox execution lease expired",
+    ],
+    [
+      "invalid_execution_result",
+      true,
+      false,
+      "Task sync executor returned an invalid execution result",
+    ],
+    [
+      "internal_error",
+      true,
+      false,
+      "Task sync executor failed unexpectedly",
+    ],
   ] as const)(
-    "keeps worker failure kind %s distinct and safely retriable",
-    (kind, safeSummary) => {
-      const error = new TaskSyncOutboxExecutionError(kind, true);
+    "derives fixed retryability for local failure %s",
+    (kind, attemptedOverride, retriable, safeSummary) => {
+      const input = {
+        source: "local" as const,
+        kind,
+        retriable: attemptedOverride,
+      };
+      const error = TaskSyncOutboxExecutionError.create(input);
 
-      expect(error).toMatchObject({ kind, retriable: true, safeSummary });
+      expect(error).toMatchObject({ kind, retriable, safeSummary });
     },
   );
 
   it("does not conflate a worker timeout with Feishu caller abort", () => {
-    const workerTimeout = new TaskSyncOutboxExecutionError(
-      "execution_timeout",
-      true,
-    );
+    const workerTimeout = TaskSyncOutboxExecutionError.create({
+      source: "local",
+      kind: "execution_timeout",
+    });
     const feishuAbort = classifyTaskSyncOutboxExecutionError(
       new FeishuApiError("aborted", false),
     );

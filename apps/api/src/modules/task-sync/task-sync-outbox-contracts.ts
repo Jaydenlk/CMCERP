@@ -48,17 +48,40 @@ export interface TaskSyncOutboxExecutionPort {
   ): Promise<TaskSyncOutboxExecutionResult>;
 }
 
-export type TaskSyncOutboxExecutionErrorKind =
-  | FeishuErrorKind
+export type TaskSyncOutboxLocalExecutionErrorKind =
   | "execution_timeout"
   | "invalid_execution_result"
   | "internal_error"
   | "lease_expired";
+export type TaskSyncOutboxExecutionErrorKind =
+  | FeishuErrorKind
+  | TaskSyncOutboxLocalExecutionErrorKind;
+
+export type TaskSyncOutboxExecutionErrorInput =
+  | {
+      readonly source: "provider";
+      readonly kind: FeishuErrorKind;
+      readonly retriable: boolean;
+      readonly providerRequestId?: string;
+      readonly retryAfterSeconds?: number;
+    }
+  | {
+      readonly source: "local";
+      readonly kind: TaskSyncOutboxLocalExecutionErrorKind;
+    };
 
 const UUID_V4 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 const MAX_PROVIDER_IDENTIFIER_LENGTH = 255;
+const LOCAL_ERROR_RETRYABILITY: Readonly<
+  Record<TaskSyncOutboxLocalExecutionErrorKind, boolean>
+> = Object.freeze({
+  execution_timeout: true,
+  invalid_execution_result: false,
+  internal_error: false,
+  lease_expired: true,
+});
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -126,7 +149,7 @@ export class TaskSyncOutboxExecutionError extends Error {
   readonly providerRequestId?: string;
   readonly retryAfterSeconds?: number;
 
-  constructor(
+  private constructor(
     readonly kind: TaskSyncOutboxExecutionErrorKind,
     readonly retriable: boolean,
     providerRequestId?: string,
@@ -139,6 +162,23 @@ export class TaskSyncOutboxExecutionError extends Error {
     this.providerRequestId = safeOptionalProviderIdentifier(providerRequestId);
     this.retryAfterSeconds = safeRetryAfterSeconds(retryAfterSeconds);
   }
+
+  static create(
+    input: TaskSyncOutboxExecutionErrorInput,
+  ): TaskSyncOutboxExecutionError {
+    if (input.source === "local") {
+      return new TaskSyncOutboxExecutionError(
+        input.kind,
+        LOCAL_ERROR_RETRYABILITY[input.kind],
+      );
+    }
+    return new TaskSyncOutboxExecutionError(
+      input.kind,
+      input.retriable,
+      input.providerRequestId,
+      input.retryAfterSeconds,
+    );
+  }
 }
 
 export function classifyTaskSyncOutboxExecutionError(
@@ -146,14 +186,22 @@ export function classifyTaskSyncOutboxExecutionError(
 ): TaskSyncOutboxExecutionError {
   if (error instanceof TaskSyncOutboxExecutionError) return error;
   if (error instanceof FeishuApiError) {
-    return new TaskSyncOutboxExecutionError(
-      error.kind,
-      error.retriable,
-      error.requestId,
-      error.retryAfterSeconds,
-    );
+    return TaskSyncOutboxExecutionError.create({
+      source: "provider",
+      kind: error.kind,
+      retriable: error.retriable,
+      ...(error.requestId === undefined
+        ? {}
+        : { providerRequestId: error.requestId }),
+      ...(error.retryAfterSeconds === undefined
+        ? {}
+        : { retryAfterSeconds: error.retryAfterSeconds }),
+    });
   }
-  return new TaskSyncOutboxExecutionError("internal_error", false);
+  return TaskSyncOutboxExecutionError.create({
+    source: "local",
+    kind: "internal_error",
+  });
 }
 
 export function requireTaskSyncOutboxJob(
@@ -184,7 +232,10 @@ export function requireTaskSyncOutboxExecutionResult(
     !isRecord(value.receipt) ||
     !hasOnlyKeys(value.receipt, ["resourceId", "revision"])
   ) {
-    throw new TaskSyncOutboxExecutionError("invalid_execution_result", false);
+    throw TaskSyncOutboxExecutionError.create({
+      source: "local",
+      kind: "invalid_execution_result",
+    });
   }
 
   const resourceId = value.receipt.resourceId;
@@ -198,9 +249,14 @@ export function requireTaskSyncOutboxExecutionResult(
     value.receipt,
     "revision",
   );
+  const hasProviderRequestId = Object.prototype.hasOwnProperty.call(
+    value,
+    "providerRequestId",
+  );
   if (
     (hasResourceId && resourceId === undefined) ||
     (hasRevision && revision === undefined) ||
+    (hasProviderRequestId && providerRequestId === undefined) ||
     (resourceId !== undefined && !isSafeProviderIdentifier(resourceId)) ||
     (revision !== undefined &&
       (typeof revision !== "number" ||
@@ -209,7 +265,10 @@ export function requireTaskSyncOutboxExecutionResult(
     (providerRequestId !== undefined &&
       !isSafeProviderIdentifier(providerRequestId))
   ) {
-    throw new TaskSyncOutboxExecutionError("invalid_execution_result", false);
+    throw TaskSyncOutboxExecutionError.create({
+      source: "local",
+      kind: "invalid_execution_result",
+    });
   }
 
   const receipt: SyncProviderReceipt = Object.freeze({
