@@ -659,27 +659,31 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     });
   });
 
-  it("sends revision and the caller-persisted UUIDv4 client token for batch update", async () => {
+  it("deletes Docx children with the official endpoint and wire contract", async () => {
     enqueueToken();
     simulator.enqueue((request, response) => {
-      expect(request.method).toBe("PATCH");
+      expect(request.method).toBe("DELETE");
       const url = new URL(request.url, "http://simulator");
-      expect(url.pathname).toBe("/open-apis/docx/v1/documents/doccn-a/blocks/batch_update");
+      expect(url.pathname).toBe(
+        "/open-apis/docx/v1/documents/doccn-a/blocks/blk-parent/children/batch_delete",
+      );
       expect(url.searchParams.get("document_revision_id")).toBe("7");
       expect(url.searchParams.get("client_token")).toMatch(
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
       );
-      expect(request.body).toEqual({ requests: [{ delete_blocks: { start_index: 0, end_index: 1 } }] });
+      expect(request.body).toEqual({ start_index: 0, end_index: 1 });
       sendJson(response, 200, { code: 0, msg: "success", data: { document_revision_id: 8 } });
     });
     const { docx } = clients();
 
     await expect(
-      docx.batchUpdate({
+      docx.deleteChildren({
         documentId: "doccn-a",
+        parentBlockId: "blk-parent",
         revisionId: 7,
         clientToken: "7fec6f14-08a8-4fd3-bf6f-fb0b5d1fbdc9",
-        requests: [{ deleteBlocks: { startIndex: 0, endIndex: 1 } }],
+        startIndex: 0,
+        endIndex: 1,
       }),
     ).resolves.toEqual({ revisionId: 8 });
   });
@@ -732,11 +736,13 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     const { docx, bitable } = clients();
 
     await expect(
-      docx.batchUpdate({
+      docx.deleteChildren({
         documentId: "doccn-a",
+        parentBlockId: "blk-parent",
         revisionId: 1,
         clientToken: "business-key-is-not-a-uuid",
-        requests: [],
+        startIndex: 0,
+        endIndex: 1,
       }),
     ).rejects.toThrow("UUIDv4");
     await expect(
@@ -747,6 +753,25 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         fields: {},
       }),
     ).rejects.toThrow("UUIDv4");
+    expect(simulator.requests).toHaveLength(0);
+  });
+
+  it.each([
+    ["negative start", -1, 1],
+    ["fractional start", 0.5, 1],
+    ["fractional end", 0, 1.5],
+    ["end not greater than start", 1, 1],
+  ] as const)("rejects a Docx child deletion range with %s", async (_name, startIndex, endIndex) => {
+    const { docx } = clients();
+
+    await expect(docx.deleteChildren({
+      documentId: "doccn-a",
+      parentBlockId: "blk-parent",
+      revisionId: 1,
+      clientToken: "7fec6f14-08a8-4fd3-bf6f-fb0b5d1fbdc9",
+      startIndex,
+      endIndex,
+    })).rejects.toThrow("deletion range");
     expect(simulator.requests).toHaveLength(0);
   });
 

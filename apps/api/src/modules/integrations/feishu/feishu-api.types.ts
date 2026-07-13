@@ -233,7 +233,7 @@ export interface AuthenticatedRequestOptions {
   readonly auth: FeishuAuthClient;
   readonly timeoutMs: number;
   readonly path: string;
-  readonly method: "GET" | "POST" | "PATCH" | "PUT";
+  readonly method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   readonly query?: Readonly<Record<string, string | undefined>>;
   readonly body?: FeishuJsonObject;
   readonly signal?: AbortSignal;

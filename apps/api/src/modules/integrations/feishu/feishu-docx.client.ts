@@ -33,20 +33,13 @@ export interface FeishuDocxCreateTextChildrenInput {
   readonly blocks: readonly string[];
 }
 
-export interface FeishuDocxDeleteBlocksRequest {
-  readonly deleteBlocks: {
-    readonly startIndex: number;
-    readonly endIndex: number;
-  };
-}
-
-export type FeishuDocxBatchRequest = FeishuDocxDeleteBlocksRequest;
-
-export interface FeishuDocxBatchUpdateInput {
+export interface FeishuDocxDeleteChildrenInput {
   readonly documentId: string;
+  readonly parentBlockId: string;
   readonly revisionId: number;
   readonly clientToken: string;
-  readonly requests: readonly FeishuDocxBatchRequest[];
+  readonly startIndex: number;
+  readonly endIndex: number;
 }
 
 function parseDocument(payload: unknown): FeishuDocument {
@@ -168,13 +161,17 @@ function textChild(content: string): FeishuJsonObject {
   };
 }
 
-function batchRequest(request: FeishuDocxBatchRequest): FeishuJsonObject {
-  return {
-    delete_blocks: {
-      start_index: request.deleteBlocks.startIndex,
-      end_index: request.deleteBlocks.endIndex,
-    },
-  };
+function requireDeleteChildrenRange(startIndex: number, endIndex: number): void {
+  if (
+    !Number.isInteger(startIndex)
+    || startIndex < 0
+    || !Number.isInteger(endIndex)
+    || endIndex <= startIndex
+  ) {
+    throw new Error(
+      "Docx child deletion range requires non-negative integers with endIndex > startIndex",
+    );
+  }
 }
 
 export class FeishuDocxClient {
@@ -280,18 +277,22 @@ export class FeishuDocxClient {
     };
   }
 
-  async batchUpdate(input: FeishuDocxBatchUpdateInput): Promise<{ readonly revisionId: number }> {
+  async deleteChildren(
+    input: FeishuDocxDeleteChildrenInput,
+  ): Promise<{ readonly revisionId: number }> {
+    requireDeleteChildrenRange(input.startIndex, input.endIndex);
+    const clientToken = requireUuidV4(input.clientToken);
     const payload = await authenticatedRequest({
       baseUrl: new URL(this.baseUrlHref),
       auth: this.auth,
       timeoutMs: this.timeoutMs,
-      method: "PATCH",
-      path: `docx/v1/documents/${encodeURIComponent(input.documentId)}/blocks/batch_update`,
+      method: "DELETE",
+      path: `docx/v1/documents/${encodeURIComponent(input.documentId)}/blocks/${encodeURIComponent(input.parentBlockId)}/children/batch_delete`,
       query: {
         document_revision_id: String(input.revisionId),
-        client_token: requireUuidV4(input.clientToken),
+        client_token: clientToken,
       },
-      body: { requests: input.requests.map(batchRequest) },
+      body: { start_index: input.startIndex, end_index: input.endIndex },
     });
     return {
       revisionId: requiredNumber(requiredRecord(payload, "data"), "document_revision_id"),
