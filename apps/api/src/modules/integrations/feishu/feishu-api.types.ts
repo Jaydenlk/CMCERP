@@ -65,6 +65,20 @@ export function optionalString(record: Record<string, unknown>, key: string): st
   return value;
 }
 
+export function optionalNumber(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value)) throw invalidResponse();
+  return value;
+}
+
+export function optionalBoolean(record: Record<string, unknown>, key: string): boolean | undefined {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "boolean") throw invalidResponse();
+  return value;
+}
+
 export function requiredNumber(record: Record<string, unknown>, key: string): number {
   const value = record[key];
   if (typeof value !== "number" || !Number.isFinite(value)) throw invalidResponse();
@@ -85,6 +99,32 @@ export function requiredArray(record: Record<string, unknown>, key: string): unk
 
 export function invalidResponse(): FeishuApiError {
   return new FeishuApiError("invalid_response", false);
+}
+
+export function requireFeishuJsonValue(value: unknown): FeishuJsonValue {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) return value;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw invalidResponse();
+    return value;
+  }
+  if (Array.isArray(value)) return value.map(requireFeishuJsonValue);
+  if (!isRecord(value)) throw invalidResponse();
+  const result: Record<string, FeishuJsonValue> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item === undefined) throw invalidResponse();
+    result[key] = requireFeishuJsonValue(item);
+  }
+  return result;
+}
+
+export function requireFeishuJsonObject(value: unknown): FeishuJsonObject {
+  const result = requireFeishuJsonValue(value);
+  if (!isRecord(result)) throw invalidResponse();
+  return result;
 }
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -108,6 +148,15 @@ function errorClassification(
   if (code === 99991400 || code === 1254290) {
     return { kind: "rate_limited", retriable: true };
   }
+  if (code === 131005 || code === 1061003 || code === 1061007 || code === 1770002 || code === 1770003) {
+    return { kind: "not_found", retriable: false };
+  }
+  if (code === 131006 || code === 1061004 || code === 1770032) {
+    return { kind: "forbidden", retriable: false };
+  }
+  if (code === 1061005) return { kind: "auth_error", retriable: false };
+  if (code === 1061045) return { kind: "rate_limited", retriable: true };
+  if (code === 131007) return { kind: "server_error", retriable: false };
   if (code === 1770021) return { kind: "conflict", retriable: false };
   if (code === 1254291) return { kind: "conflict", retriable: true };
   if (
@@ -272,14 +321,18 @@ export interface FeishuWikiNode {
   readonly objectType: string;
   readonly spaceId?: string;
   readonly parentNodeToken?: string;
+  readonly nodeType?: "origin" | "shortcut";
+  readonly title?: string;
+  readonly hasChild?: boolean;
+  readonly url?: string;
 }
 
 export interface FeishuBitableWritePerson {
-  readonly id: string;
+  readonly openId: string;
 }
 
 export interface FeishuBitableReadPerson {
-  readonly id: string;
+  readonly openId: string;
   readonly name?: string;
   readonly enName?: string;
   readonly email?: string;
@@ -329,4 +382,58 @@ export type FeishuBitableReadFields = Readonly<
 export interface FeishuBitableRecord {
   readonly recordId: string;
   readonly fields: FeishuBitableReadFields;
+  readonly createdBy?: FeishuBitableReadPerson;
+  readonly createdTime?: number;
+  readonly lastModifiedBy?: FeishuBitableReadPerson;
+  readonly lastModifiedTime?: number;
+  readonly sharedUrl?: string;
+  readonly recordUrl?: string;
+}
+
+export interface FeishuBitableAppMetadata {
+  readonly appToken: string;
+  readonly name: string;
+  readonly revision: number;
+  readonly isAdvanced?: boolean;
+  readonly timeZone?: string;
+  readonly formulaType?: number;
+  readonly advancedVersion?: "v1" | "v2";
+}
+
+export interface FeishuBitableField {
+  readonly fieldId: string;
+  readonly fieldName: string;
+  readonly type: number;
+  readonly uiType?: string;
+  readonly property?: FeishuJsonObject;
+  readonly description?: string;
+  readonly isPrimary?: boolean;
+  readonly isHidden?: boolean;
+}
+
+export type FeishuDocxTextContentKey =
+  | "page" | "text"
+  | "heading1" | "heading2" | "heading3" | "heading4" | "heading5"
+  | "heading6" | "heading7" | "heading8" | "heading9"
+  | "bullet" | "ordered" | "code" | "quote" | "todo";
+
+export interface FeishuDocxBlock {
+  readonly blockId: string;
+  readonly blockType: number;
+  readonly parentId?: string;
+  readonly children: readonly string[];
+  readonly contentKey: string;
+  readonly content: FeishuJsonObject;
+  readonly raw: FeishuJsonObject;
+  readonly overwriteSupported: boolean;
+}
+
+export interface FeishuDocxBody {
+  readonly documentId: string;
+  readonly revisionId: number;
+  readonly title: string;
+  readonly rootBlockId: string;
+  readonly blocks: readonly FeishuDocxBlock[];
+  readonly unsupportedBlockIds: readonly string[];
+  readonly blockIdToImageUrls: Readonly<Record<string, string>>;
 }

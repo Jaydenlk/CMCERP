@@ -2,6 +2,8 @@ import { FeishuAuthClient } from "./feishu-auth.client";
 import {
   authenticatedRequest,
   FeishuBitableLink,
+  FeishuBitableAppMetadata,
+  FeishuBitableField,
   FeishuBitableReadFieldValue,
   FeishuBitableReadFields,
   FeishuBitableReadPerson,
@@ -13,10 +15,15 @@ import {
   FeishuJsonObject,
   invalidResponse,
   isRecord,
+  optionalBoolean,
+  optionalNumber,
+  optionalString,
   requiredArray,
   requiredBoolean,
+  requiredNumber,
   requiredRecord,
   requiredString,
+  requireFeishuJsonObject,
   requireUuidV4,
 } from "./feishu-api.types";
 
@@ -68,14 +75,21 @@ export interface FeishuBitableUpdateInput {
   readonly fields: FeishuBitableWriteFields;
 }
 
-function optionalString(
-  record: Record<string, unknown>,
-  key: string,
-): string | undefined {
-  const value = record[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") throw invalidResponse();
-  return value;
+export interface FeishuBitableFieldLocation {
+  readonly appToken: string;
+  readonly tableId: string;
+}
+
+export interface FeishuBitableCreateFieldInput extends FeishuBitableFieldLocation {
+  readonly clientToken: string;
+  readonly fieldName: string;
+  readonly type: number;
+  readonly uiType?: string;
+  readonly property?: FeishuJsonObject;
+  readonly description?: {
+    readonly text: string;
+    readonly disableSync?: boolean;
+  };
 }
 
 function isReadPerson(value: unknown): value is Record<string, unknown> {
@@ -84,7 +98,7 @@ function isReadPerson(value: unknown): value is Record<string, unknown> {
 
 function readPerson(value: Record<string, unknown>): FeishuBitableReadPerson {
   return {
-    id: requiredString(value, "id"),
+    openId: requiredString(value, "id"),
     ...(optionalString(value, "name") === undefined ? {} : { name: optionalString(value, "name") }),
     ...(optionalString(value, "en_name") === undefined ? {} : { enName: optionalString(value, "en_name") }),
     ...(optionalString(value, "email") === undefined ? {} : { email: optionalString(value, "email") }),
@@ -92,6 +106,10 @@ function readPerson(value: Record<string, unknown>): FeishuBitableReadPerson {
       ? {}
       : { avatarUrl: optionalString(value, "avatar_url") }),
   };
+}
+
+function isWritePerson(value: unknown): value is { readonly openId: string } {
+  return isRecord(value) && typeof value.openId === "string" && value.openId.length > 0;
 }
 
 function readLink(value: unknown): FeishuBitableLink | undefined {
@@ -142,9 +160,29 @@ function parseFields(value: unknown): FeishuBitableReadFields {
 
 function parseRecord(value: unknown): FeishuBitableRecord {
   const record = requiredRecord(value);
+  const createdBy = record.created_by === undefined
+    ? undefined
+    : readPerson(requiredRecord(record, "created_by"));
+  const lastModifiedBy = record.last_modified_by === undefined
+    ? undefined
+    : readPerson(requiredRecord(record, "last_modified_by"));
   return {
     recordId: requiredString(record, "record_id"),
     fields: parseFields(record.fields),
+    ...(createdBy === undefined ? {} : { createdBy }),
+    ...(optionalNumber(record, "created_time") === undefined
+      ? {}
+      : { createdTime: optionalNumber(record, "created_time") }),
+    ...(lastModifiedBy === undefined ? {} : { lastModifiedBy }),
+    ...(optionalNumber(record, "last_modified_time") === undefined
+      ? {}
+      : { lastModifiedTime: optionalNumber(record, "last_modified_time") }),
+    ...(optionalString(record, "shared_url") === undefined
+      ? {}
+      : { sharedUrl: optionalString(record, "shared_url") }),
+    ...(optionalString(record, "record_url") === undefined
+      ? {}
+      : { recordUrl: optionalString(record, "record_url") }),
   };
 }
 
@@ -156,14 +194,59 @@ function serializeFieldValue(value: FeishuBitableWriteFieldValue): FeishuJsonVal
   }
   if (Array.isArray(value)) {
     if (value.every((item) => typeof item === "string")) return [...value];
-    if (value.every(isReadPerson)) {
-      return value.map((item) => ({ id: requiredString(item, "id") }));
+    if (value.every(isWritePerson)) {
+      return value.map((item) => ({ id: item.openId }));
     }
     throw new Error("Unsupported Bitable array field shape");
   }
   const hyperlink = readLink(value);
   if (hyperlink) return { text: hyperlink.text, link: hyperlink.link };
   throw new Error("Unsupported Bitable field shape");
+}
+
+function parseAppMetadata(payload: unknown): FeishuBitableAppMetadata {
+  const app = requiredRecord(requiredRecord(payload, "data"), "app");
+  const advancedVersion = optionalString(app, "advance_version");
+  if (advancedVersion !== undefined && advancedVersion !== "v1" && advancedVersion !== "v2") {
+    throw invalidResponse();
+  }
+  return {
+    appToken: requiredString(app, "app_token"),
+    name: requiredString(app, "name"),
+    revision: requiredNumber(app, "revision"),
+    ...(optionalBoolean(app, "is_advanced") === undefined
+      ? {}
+      : { isAdvanced: optionalBoolean(app, "is_advanced") }),
+    ...(optionalString(app, "time_zone") === undefined
+      ? {}
+      : { timeZone: optionalString(app, "time_zone") }),
+    ...(optionalNumber(app, "formula_type") === undefined
+      ? {}
+      : { formulaType: optionalNumber(app, "formula_type") }),
+    ...(advancedVersion === undefined ? {} : { advancedVersion }),
+  };
+}
+
+function parseField(value: unknown): FeishuBitableField {
+  const field = requiredRecord(value);
+  return {
+    fieldId: requiredString(field, "field_id"),
+    fieldName: requiredString(field, "field_name"),
+    type: requiredNumber(field, "type"),
+    ...(optionalString(field, "ui_type") === undefined
+      ? {}
+      : { uiType: optionalString(field, "ui_type") }),
+    ...(field.property === undefined ? {} : { property: requireFeishuJsonObject(field.property) }),
+    ...(optionalString(field, "description") === undefined
+      ? {}
+      : { description: optionalString(field, "description") }),
+    ...(optionalBoolean(field, "is_primary") === undefined
+      ? {}
+      : { isPrimary: optionalBoolean(field, "is_primary") }),
+    ...(optionalBoolean(field, "is_hidden") === undefined
+      ? {}
+      : { isHidden: optionalBoolean(field, "is_hidden") }),
+  };
 }
 
 function fieldsBody(fields: FeishuBitableWriteFields): FeishuJsonObject {
@@ -211,6 +294,74 @@ export class FeishuBitableClient {
     this.timeoutMs = options.timeoutMs ?? 10_000;
   }
 
+  async getAppMetadata(appToken: string): Promise<FeishuBitableAppMetadata> {
+    return parseAppMetadata(
+      await authenticatedRequest({
+        baseUrl: new URL(this.baseUrlHref),
+        auth: this.auth,
+        timeoutMs: this.timeoutMs,
+        method: "GET",
+        path: `bitable/v1/apps/${encodeURIComponent(appToken)}`,
+      }),
+    );
+  }
+
+  async listAllFields(input: FeishuBitableFieldLocation): Promise<FeishuBitableField[]> {
+    const fields: FeishuBitableField[] = [];
+    const seenPageTokens = new Set<string>();
+    const seenFieldIds = new Set<string>();
+    let pageToken: string | undefined;
+    do {
+      const payload = await authenticatedRequest({
+        baseUrl: new URL(this.baseUrlHref),
+        auth: this.auth,
+        timeoutMs: this.timeoutMs,
+        method: "GET",
+        path: `bitable/v1/apps/${encodeURIComponent(input.appToken)}/tables/${encodeURIComponent(input.tableId)}/fields`,
+        query: { page_token: pageToken },
+      });
+      const data = requiredRecord(payload, "data");
+      for (const value of requiredArray(data, "items")) {
+        const field = parseField(value);
+        if (seenFieldIds.has(field.fieldId)) throw invalidResponse();
+        seenFieldIds.add(field.fieldId);
+        fields.push(field);
+      }
+      const hasMore = requiredBoolean(data, "has_more");
+      const nextPageToken = hasMore ? requiredString(data, "page_token") : undefined;
+      if (nextPageToken && seenPageTokens.has(nextPageToken)) throw invalidResponse();
+      if (nextPageToken) seenPageTokens.add(nextPageToken);
+      pageToken = nextPageToken;
+    } while (pageToken);
+    return fields;
+  }
+
+  async createField(input: FeishuBitableCreateFieldInput): Promise<FeishuBitableField> {
+    const payload = await authenticatedRequest({
+      baseUrl: new URL(this.baseUrlHref),
+      auth: this.auth,
+      timeoutMs: this.timeoutMs,
+      method: "POST",
+      path: `bitable/v1/apps/${encodeURIComponent(input.appToken)}/tables/${encodeURIComponent(input.tableId)}/fields`,
+      query: { client_token: requireUuidV4(input.clientToken) },
+      body: {
+        field_name: input.fieldName,
+        type: input.type,
+        ...(input.uiType === undefined ? {} : { ui_type: input.uiType }),
+        ...(input.property === undefined ? {} : { property: input.property }),
+        ...(input.description === undefined
+          ? {}
+          : { description: {
+              text: input.description.text,
+              ...(input.description.disableSync === undefined
+                ? {}
+                : { disable_sync: input.description.disableSync }),
+            } }),
+      },
+    });
+    return parseField(requiredRecord(requiredRecord(payload, "data"), "field"));
+  }
+
   async searchAllRecords(input: FeishuBitableSearchInput): Promise<FeishuBitableRecord[]> {
     const records: FeishuBitableRecord[] = [];
     const seenPageTokens = new Set<string>();
@@ -222,7 +373,7 @@ export class FeishuBitableClient {
         timeoutMs: this.timeoutMs,
         method: "POST",
         path: `bitable/v1/apps/${encodeURIComponent(input.appToken)}/tables/${encodeURIComponent(input.tableId)}/records/search`,
-        query: { page_token: pageToken },
+        query: { user_id_type: "open_id", page_token: pageToken },
         body: searchBody(input),
       });
       const data = requiredRecord(payload, "data");
@@ -243,7 +394,10 @@ export class FeishuBitableClient {
       timeoutMs: this.timeoutMs,
       method: "POST",
       path: `bitable/v1/apps/${encodeURIComponent(input.appToken)}/tables/${encodeURIComponent(input.tableId)}/records`,
-      query: { client_token: requireUuidV4(input.clientToken) },
+      query: {
+        client_token: requireUuidV4(input.clientToken),
+        user_id_type: "open_id",
+      },
       body: fieldsBody(input.fields),
     });
     return parseRecord(requiredRecord(requiredRecord(payload, "data"), "record"));
@@ -256,7 +410,10 @@ export class FeishuBitableClient {
       timeoutMs: this.timeoutMs,
       method: "PUT",
       path: `bitable/v1/apps/${encodeURIComponent(input.appToken)}/tables/${encodeURIComponent(input.tableId)}/records/${encodeURIComponent(input.recordId)}`,
-      query: { ignore_consistency_check: "false" },
+      query: {
+        ignore_consistency_check: "false",
+        user_id_type: "open_id",
+      },
       body: fieldsBody(input.fields),
     });
     return parseRecord(requiredRecord(requiredRecord(payload, "data"), "record"));

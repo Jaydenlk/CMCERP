@@ -2,7 +2,11 @@ import { FeishuAuthClient } from "./feishu-auth.client";
 import {
   authenticatedRequest,
   FeishuWikiNode,
+  invalidResponse,
+  optionalBoolean,
   optionalString,
+  requiredArray,
+  requiredBoolean,
   requiredRecord,
   requiredString,
 } from "./feishu-api.types";
@@ -39,16 +43,40 @@ export type FeishuWikiCreateNodeInput =
   | FeishuWikiCreateOriginNodeInput
   | FeishuWikiCreateShortcutNodeInput;
 
-function parseNode(payload: unknown): FeishuWikiNode {
-  const data = requiredRecord(payload, "data");
-  const node = requiredRecord(data, "node");
+export interface FeishuWikiListChildrenInput {
+  readonly spaceId: string;
+  readonly parentNodeToken: string;
+}
+
+export interface FeishuWikiMoveNodeInput {
+  readonly spaceId: string;
+  readonly nodeToken: string;
+  readonly targetSpaceId: string;
+  readonly targetParentNodeToken: string;
+}
+
+function parseNodeRecord(node: Record<string, unknown>): FeishuWikiNode {
+  const rawNodeType = optionalString(node, "node_type");
+  if (rawNodeType !== undefined && rawNodeType !== "origin" && rawNodeType !== "shortcut") {
+    throw invalidResponse();
+  }
   return {
     nodeToken: requiredString(node, "node_token"),
     objectToken: requiredString(node, "obj_token"),
     objectType: requiredString(node, "obj_type"),
     spaceId: optionalString(node, "space_id"),
     parentNodeToken: optionalString(node, "parent_node_token"),
+    ...(rawNodeType === undefined ? {} : { nodeType: rawNodeType }),
+    ...(optionalString(node, "title") === undefined ? {} : { title: optionalString(node, "title") }),
+    ...(optionalBoolean(node, "has_child") === undefined
+      ? {}
+      : { hasChild: optionalBoolean(node, "has_child") }),
+    ...(optionalString(node, "url") === undefined ? {} : { url: optionalString(node, "url") }),
   };
+}
+
+function parseNode(payload: unknown): FeishuWikiNode {
+  return parseNodeRecord(requiredRecord(requiredRecord(payload, "data"), "node"));
 }
 
 export class FeishuWikiClient {
@@ -91,6 +119,55 @@ export class FeishuWikiClient {
             ? { origin_node_token: input.originNodeToken }
             : {}),
           title: input.title,
+        },
+      }),
+    );
+  }
+
+  async listAllChildren(input: FeishuWikiListChildrenInput): Promise<FeishuWikiNode[]> {
+    const nodes: FeishuWikiNode[] = [];
+    const seenPageTokens = new Set<string>();
+    const seenNodeTokens = new Set<string>();
+    let pageToken: string | undefined;
+    do {
+      const payload = await authenticatedRequest({
+        baseUrl: new URL(this.baseUrlHref),
+        auth: this.auth,
+        timeoutMs: this.timeoutMs,
+        method: "GET",
+        path: `wiki/v2/spaces/${encodeURIComponent(input.spaceId)}/nodes`,
+        query: {
+          parent_node_token: input.parentNodeToken,
+          page_token: pageToken,
+        },
+      });
+      const data = requiredRecord(payload, "data");
+      for (const value of requiredArray(data, "items")) {
+        const node = parseNodeRecord(requiredRecord(value));
+        if (seenNodeTokens.has(node.nodeToken)) throw invalidResponse();
+        seenNodeTokens.add(node.nodeToken);
+        nodes.push(node);
+      }
+      const hasMore = requiredBoolean(data, "has_more");
+      const nextPageToken = hasMore ? requiredString(data, "page_token") : undefined;
+      if (nextPageToken && seenPageTokens.has(nextPageToken)) throw invalidResponse();
+      if (nextPageToken) seenPageTokens.add(nextPageToken);
+      pageToken = nextPageToken;
+    } while (pageToken);
+    return nodes;
+  }
+
+  async moveNode(input: FeishuWikiMoveNodeInput): Promise<FeishuWikiNode> {
+    return parseNode(
+      await authenticatedRequest({
+        baseUrl: new URL(this.baseUrlHref),
+        auth: this.auth,
+        timeoutMs: this.timeoutMs,
+        method: "POST",
+        path: `wiki/v2/spaces/${encodeURIComponent(input.spaceId)}/nodes/${encodeURIComponent(input.nodeToken)}/move`,
+        body: {
+          target_parent_token: input.targetParentNodeToken,
+          target_space_id: input.targetSpaceId,
         },
       }),
     );
