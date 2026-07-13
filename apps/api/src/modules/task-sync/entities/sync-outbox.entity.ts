@@ -83,6 +83,13 @@ export interface SyncProviderReceipt {
 @Index("uq_sync_outbox_idempotency_key", ["idempotencyKey"], { unique: true })
 @Index("idx_sync_outbox_status_next_attempt", ["status", "nextAttemptAt"])
 @Index("idx_sync_outbox_status_lease", ["status", "leaseUntil"])
+@Index(
+  "idx_sync_outbox_unreported_terminal_failure",
+  ["processedAt", "createdAt", "id"],
+  {
+    where: `"status" = 'failed' AND "terminalFailureReportedAt" IS NULL`,
+  },
+)
 export class SyncOutbox {
   @PrimaryGeneratedColumn("uuid")
   id!: string;
@@ -149,6 +156,9 @@ export class SyncOutbox {
 
   @Column({ type: "timestamptz", nullable: true })
   processedAt!: Date | null;
+
+  @Column({ type: "timestamptz", nullable: true })
+  terminalFailureReportedAt!: Date | null;
 
   @Column({ type: "timestamptz", nullable: true }) leaseUntil!: Date | null;
   @Column({ type: "varchar", length: 100, nullable: true }) claimedBy!: string | null;
