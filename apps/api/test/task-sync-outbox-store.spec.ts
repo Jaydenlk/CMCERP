@@ -100,7 +100,7 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
       synchronize: false,
       logging: false,
       extra: {
-        options: `-c search_path=${schema},public -c statement_timeout=750`,
+        options: `-c search_path=${schema},public`,
       },
     });
     await dataSource.initialize();
@@ -261,19 +261,47 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
 
   it("returns before a locked candidate is released because claim uses SKIP LOCKED", async () => {
     const { outboxId } = await seedPendingOutbox();
+    const timeoutSetting = singleRow(
+      await dataSource.query(
+        `SELECT current_setting('statement_timeout') AS "statementTimeout"`,
+      ),
+    );
+    expect(timeoutSetting.statementTimeout).toBe("0");
     const locker: QueryRunner = dataSource.createQueryRunner();
     await locker.connect();
     await locker.startTransaction();
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    let claimPromise: ReturnType<TaskSyncOutboxStore["claimOne"]> | undefined;
     try {
       await locker.query(
         `SELECT "id" FROM "sync_outbox" WHERE "id" = $1 FOR UPDATE`,
         [outboxId],
       );
-      await expect(store.claimOne(outboxId, 1, randomUUID(), 120)).resolves.toBeNull();
+      expect(locker.isTransactionActive).toBe(true);
+      claimPromise = store.claimOne(outboxId, 1, randomUUID(), 120);
+      const raced = await Promise.race([
+        claimPromise.then((value) => ({ kind: "settled" as const, value })),
+        new Promise<{ readonly kind: "deadline" }>((resolveDeadline) => {
+          deadline = setTimeout(
+            () => resolveDeadline({ kind: "deadline" }),
+            750,
+          );
+        }),
+      ]);
+
+      expect(raced).toEqual({ kind: "settled", value: null });
       expect(locker.isTransactionActive).toBe(true);
     } finally {
-      await locker.rollbackTransaction();
-      await locker.release();
+      if (deadline !== undefined) clearTimeout(deadline);
+      try {
+        if (locker.isTransactionActive) await locker.rollbackTransaction();
+      } finally {
+        try {
+          await locker.release();
+        } finally {
+          if (claimPromise !== undefined) await Promise.allSettled([claimPromise]);
+        }
+      }
     }
   });
 
