@@ -60,6 +60,7 @@ function parseNodeRecord(node: Record<string, unknown>): FeishuWikiNode {
   const parentNodeToken = node.parent_node_token === ""
     ? undefined
     : optionalString(node, "parent_node_token");
+  const title = node.title === "" ? undefined : optionalString(node, "title");
   if (rawNodeType !== undefined && rawNodeType !== "origin" && rawNodeType !== "shortcut") {
     throw invalidResponse();
   }
@@ -70,7 +71,7 @@ function parseNodeRecord(node: Record<string, unknown>): FeishuWikiNode {
     spaceId: optionalString(node, "space_id"),
     parentNodeToken,
     ...(rawNodeType === undefined ? {} : { nodeType: rawNodeType }),
-    ...(optionalString(node, "title") === undefined ? {} : { title: optionalString(node, "title") }),
+    ...(title === undefined ? {} : { title }),
     ...(optionalBoolean(node, "has_child") === undefined
       ? {}
       : { hasChild: optionalBoolean(node, "has_child") }),

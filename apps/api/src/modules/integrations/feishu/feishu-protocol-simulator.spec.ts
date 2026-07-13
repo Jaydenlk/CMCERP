@@ -1232,6 +1232,38 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     });
   });
 
+  it("normalizes an empty title on a real top-level Bitable Wiki node to absence", async () => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          node: {
+            node_token: "wikcn-bitable",
+            obj_token: "bascn-bitable",
+            obj_type: "bitable",
+            space_id: "space-a",
+            parent_node_token: "",
+            node_type: "origin",
+            has_child: false,
+            title: "",
+          },
+        },
+      });
+    });
+    const { wiki } = clients();
+
+    await expect(wiki.getNode({ token: "wikcn-bitable" })).resolves.toEqual({
+      nodeToken: "wikcn-bitable",
+      objectToken: "bascn-bitable",
+      objectType: "bitable",
+      spaceId: "space-a",
+      nodeType: "origin",
+      hasChild: false,
+    });
+  });
+
   it.each([
     ["missing field id", { field_name: "Field", type: 1 }],
     ["missing field name", { field_id: "fld-a", type: 1 }],
