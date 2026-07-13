@@ -277,6 +277,21 @@ describe("TaskSync durable domain", () => {
       ]);
     });
 
+    it("joins an outbox run through both runId and bindingId", () => {
+      const joins = getMetadataArgsStorage().joinColumns.filter(
+        (candidate) => candidate.target === SyncOutbox && candidate.propertyName === "run",
+      );
+      expect(
+        joins.map((candidate) => ({
+          name: candidate.name,
+          referencedColumnName: candidate.referencedColumnName,
+        })),
+      ).toEqual([
+        { name: "runId", referencedColumnName: "id" },
+        { name: "bindingId", referencedColumnName: "bindingId" },
+      ]);
+    });
+
     it("stores document, wiki, and Bitable identifiers plus independent versions", () => {
       for (const name of [
         "documentId",
@@ -341,13 +356,30 @@ describe("TaskSync durable domain", () => {
       expect(column(SyncRun, "status").options.enumName).toBe("sync_run_status_enum");
     });
 
-    it("declares non-negative and lifecycle time checks in entity metadata", () => {
+    it("declares lifecycle-bounded attempts and lifecycle time checks in entity metadata", () => {
       expect(check(TaskSyncBinding, "chk_task_sync_binding_versions_nonnegative")).toBeDefined();
       expect(check(TaskSyncBinding, "chk_task_sync_binding_archive_time")).toBeDefined();
-      expect(check(SyncOutbox, "chk_sync_outbox_attempts_nonnegative")).toBeDefined();
+      expect(check(SyncOutbox, "chk_sync_outbox_attempts_lifecycle").expression).toContain(
+        `"status" = 'retry_wait' AND "attempts" BETWEEN 1 AND 3`,
+      );
+      expect(check(SyncOutbox, "chk_sync_outbox_attempts_lifecycle").expression).toContain(
+        `"status" IN ('processing', 'succeeded', 'failed') AND "attempts" BETWEEN 1 AND 4`,
+      );
+      expect(
+        getMetadataArgsStorage().checks.some(
+          (candidate) =>
+            candidate.target === SyncOutbox &&
+            candidate.name === "chk_sync_outbox_attempts_nonnegative",
+        ),
+      ).toBe(false);
       expect(check(SyncOutbox, "chk_sync_outbox_payload_shape")).toBeDefined();
       expect(check(SyncOutbox, "chk_sync_outbox_retry_time")).toBeDefined();
       expect(check(SyncOutbox, "chk_sync_outbox_processed_time")).toBeDefined();
+      expect(check(SyncOutbox, "chk_sync_outbox_error_facts")).toBeDefined();
+      expect(index(SyncOutbox, "idx_sync_outbox_status_lease").columns).toEqual([
+        "status",
+        "leaseUntil",
+      ]);
       expect(check(SyncRun, "chk_sync_run_counters_nonnegative")).toBeDefined();
       expect(check(SyncRun, "chk_sync_run_result_counts")).toBeDefined();
       expect(check(SyncRun, "chk_sync_run_finished_time")).toBeDefined();

@@ -56,7 +56,10 @@ export interface SyncProviderReceipt {
 }
 
 @Entity("sync_outbox")
-@Check("chk_sync_outbox_attempts_nonnegative", '"attempts" >= 0')
+@Check(
+  "chk_sync_outbox_attempts_lifecycle",
+  `("status" = 'pending' AND "attempts" = 0) OR ("status" = 'retry_wait' AND "attempts" BETWEEN 1 AND 3) OR ("status" IN ('processing', 'succeeded', 'failed') AND "attempts" BETWEEN 1 AND 4) OR ("status" = 'archived' AND "attempts" BETWEEN 0 AND 4)`,
+)
 @Check(
   "chk_sync_outbox_payload_shape",
   `jsonb_typeof("payload") = 'object' AND ("payload" ? 'operation') AND ("payload" ? 'target') AND ("payload"->>'operation') IS NOT NULL AND ("payload"->>'target') IS NOT NULL AND ("payload"->>'operation') = "operation"::text AND ("payload"->>'target') IN ('document', 'bitable') AND (("operation" = 'upsert' AND ("payload" ? 'changedFields') AND "public"."is_sync_outbox_string_array"("payload"->'changedFields')) OR ("operation" = 'archive' AND NOT ("payload" ? 'changedFields')))`,
@@ -73,8 +76,13 @@ export interface SyncProviderReceipt {
 @Check("chk_sync_outbox_desired_patch_shape", `(jsonb_typeof("desiredPatch") = 'object'::text)`)
 @Check("chk_sync_outbox_provider_receipt_safe", `("providerReceipt" IS NULL OR (jsonb_typeof("providerReceipt") = 'object'::text AND ("providerReceipt" - 'resourceId' - 'revision') = '{}'::jsonb AND (NOT ("providerReceipt" ? 'resourceId') OR jsonb_typeof("providerReceipt"->'resourceId') = 'string'::text) AND (NOT ("providerReceipt" ? 'revision') OR (jsonb_typeof("providerReceipt"->'revision') = 'number'::text AND ("providerReceipt"->>'revision') ~ '^(0|[1-9][0-9]*)$'))))`)
 @Check("chk_sync_outbox_lease", `("status" = 'processing' AND "leaseUntil" IS NOT NULL AND "claimedBy" IS NOT NULL) OR ("status" <> 'processing' AND "leaseUntil" IS NULL AND "claimedBy" IS NULL)`)
+@Check(
+  "chk_sync_outbox_error_facts",
+  `("status" IN ('retry_wait', 'failed') AND "lastErrorSummary" IS NOT NULL AND "lastErrorKind" IS NOT NULL AND "lastErrorRetriable" IS NOT NULL) OR ("status" NOT IN ('retry_wait', 'failed') AND "lastErrorSummary" IS NULL AND "lastErrorKind" IS NULL AND "lastErrorRetriable" IS NULL)`,
+)
 @Index("uq_sync_outbox_idempotency_key", ["idempotencyKey"], { unique: true })
 @Index("idx_sync_outbox_status_next_attempt", ["status", "nextAttemptAt"])
+@Index("idx_sync_outbox_status_lease", ["status", "leaseUntil"])
 export class SyncOutbox {
   @PrimaryGeneratedColumn("uuid")
   id!: string;
@@ -91,7 +99,15 @@ export class SyncOutbox {
 
   @Column({ type: "uuid" }) readonly runId!: string;
   @ManyToOne(() => SyncRun, { onDelete: "RESTRICT" })
-  @JoinColumn({ name: "runId", foreignKeyConstraintName: "FK_sync_outbox_runId" }) run!: SyncRun;
+  @JoinColumn([
+    {
+      name: "runId",
+      referencedColumnName: "id",
+      foreignKeyConstraintName: "FK_sync_outbox_run_binding",
+    },
+    { name: "bindingId", referencedColumnName: "bindingId" },
+  ])
+  run!: SyncRun;
 
   @Column({ type: "int" }) readonly generation!: number;
   @Column({ type: "jsonb" }) readonly desiredPatch!: Readonly<Record<string, JsonValue>>;
@@ -124,6 +140,12 @@ export class SyncOutbox {
 
   @Column({ type: "varchar", length: 500, nullable: true })
   lastErrorSummary!: string | null;
+
+  @Column({ type: "varchar", length: 64, nullable: true })
+  lastErrorKind!: string | null;
+
+  @Column({ type: "boolean", nullable: true })
+  lastErrorRetriable!: boolean | null;
 
   @Column({ type: "timestamptz", nullable: true })
   processedAt!: Date | null;

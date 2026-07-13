@@ -1,4 +1,6 @@
 import "reflect-metadata";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { getMetadataArgsStorage } from "typeorm";
 import type { QueryRunner } from "typeorm";
 import { SyncSnapshot } from "./entities/sync-snapshot.entity";
@@ -15,6 +17,33 @@ type EntityClass = new () => object;
 class RecordingQueryRunner {
   readonly statements: string[] = [];
   async query(sql: string): Promise<unknown[]> { this.statements.push(sql); return []; }
+}
+
+interface MigrationContract {
+  up(queryRunner: QueryRunner): Promise<void>;
+  down(queryRunner: QueryRunner): Promise<void>;
+}
+
+type MigrationContractConstructor = new () => MigrationContract;
+
+function loadOutboxWorkerMigration(): MigrationContractConstructor {
+  const migrationPath = resolve(
+    __dirname,
+    "../../migrations/1783310000000-harden-sync-outbox-worker.ts",
+  );
+  expect(existsSync(migrationPath)).toBe(true);
+  const loaded: unknown = jest.requireActual(
+    "../../migrations/1783310000000-harden-sync-outbox-worker",
+  );
+  if (
+    typeof loaded !== "object" ||
+    loaded === null ||
+    !("HardenSyncOutboxWorker1783310000000" in loaded) ||
+    typeof loaded.HardenSyncOutboxWorker1783310000000 !== "function"
+  ) {
+    throw new Error("Task 4D outbox worker migration must export its named class");
+  }
+  return loaded.HardenSyncOutboxWorker1783310000000 as MigrationContractConstructor;
 }
 
 function metadataColumn(target: EntityClass, property: string) {
@@ -68,6 +97,7 @@ describe("TaskSync reconciliation persistence", () => {
     [SyncOutbox, "desiredPatch", "jsonb", false], [SyncOutbox, "expectedTargetVersionOrFingerprint", "varchar", true],
     [SyncOutbox, "leaseUntil", "timestamptz", true], [SyncOutbox, "claimedBy", "varchar", true],
     [SyncOutbox, "providerReceipt", "jsonb", true], [SyncOutbox, "providerRequestId", "varchar", true],
+    [SyncOutbox, "lastErrorKind", "varchar", true], [SyncOutbox, "lastErrorRetriable", "boolean", true],
     [NotificationRecord, "deduplicationKey", "varchar", true],
   ];
 
@@ -92,6 +122,9 @@ describe("TaskSync reconciliation persistence", () => {
     ["index", SyncConflictResolution, "uq_sync_conflict_resolutions_conflict"],
     ["check", TaskSyncBinding, "chk_task_sync_binding_snapshot_generation"],
     ["check", SyncOutbox, "chk_sync_outbox_generation_positive"], ["check", SyncOutbox, "chk_sync_outbox_lease"],
+    ["check", SyncOutbox, "chk_sync_outbox_attempts_lifecycle"],
+    ["check", SyncOutbox, "chk_sync_outbox_error_facts"],
+    ["index", SyncOutbox, "idx_sync_outbox_status_lease"],
     ["index", NotificationRecord, "uq_notification_records_deduplication_key"],
   ];
   it.each(namedMetadataCases)("registers %s %p.%s", (kind, target, name) => {
@@ -204,5 +237,131 @@ describe("TaskSync reconciliation persistence", () => {
     expect(lock).toBeGreaterThan(-1);
     expect(assertion).toBeGreaterThan(lock);
     expect(requiredColumn).toBeGreaterThan(assertion);
+  });
+
+  describe("Task 4D outbox worker migration", () => {
+    let up: readonly string[];
+    let down: readonly string[];
+
+    beforeAll(async () => {
+      const Migration = loadOutboxWorkerMigration();
+      const upRunner = new RecordingQueryRunner();
+      const downRunner = new RecordingQueryRunner();
+      await new Migration().up(upRunner as QueryRunner);
+      await new Migration().down(downRunner as QueryRunner);
+      up = upRunner.statements;
+      down = downRunner.statements;
+    });
+
+    it("fails closed under an exclusive lock before adding typed error facts", () => {
+      const lock = up.findIndex(
+        (sql) => sql === 'LOCK TABLE "sync_outbox" IN ACCESS EXCLUSIVE MODE',
+      );
+      const historicalGuard = up.findIndex(
+        (sql) =>
+          sql.includes("historical retry_wait or failed rows") &&
+          sql.includes("lastErrorSummary"),
+      );
+      const firstErrorColumn = up.findIndex((sql) =>
+        sql.includes('ADD "lastErrorKind" character varying(64)'),
+      );
+      const errorCheck = up.findIndex((sql) =>
+        sql.includes('ADD CONSTRAINT "chk_sync_outbox_error_facts"'),
+      );
+      expect(lock).toBeGreaterThanOrEqual(0);
+      expect(historicalGuard).toBeGreaterThan(lock);
+      expect(firstErrorColumn).toBeGreaterThan(historicalGuard);
+      expect(errorCheck).toBeGreaterThan(firstErrorColumn);
+    });
+
+    it("replaces the weak attempt check with the closed four-attempt lifecycle", () => {
+      expect(up).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(
+            'DROP CONSTRAINT "chk_sync_outbox_attempts_nonnegative"',
+          ),
+          expect.stringContaining(
+            'ADD CONSTRAINT "chk_sync_outbox_attempts_lifecycle"',
+          ),
+        ]),
+      );
+      const lifecycle = up.find((sql) =>
+        sql.includes('ADD CONSTRAINT "chk_sync_outbox_attempts_lifecycle"'),
+      );
+      expect(lifecycle).toContain(`"status" = 'pending' AND "attempts" = 0`);
+      expect(lifecycle).toContain(`"status" = 'retry_wait' AND "attempts" BETWEEN 1 AND 3`);
+      expect(lifecycle).toContain(`"status" IN ('processing', 'succeeded', 'failed') AND "attempts" BETWEEN 1 AND 4`);
+      expect(lifecycle).toContain(`"status" = 'archived' AND "attempts" BETWEEN 0 AND 4`);
+      expect(lifecycle).not.toContain('"attempts" >= 5');
+    });
+
+    it("requires the complete safe error triple only in failed delivery states", () => {
+      const errorFacts = up.find((sql) =>
+        sql.includes('ADD CONSTRAINT "chk_sync_outbox_error_facts"'),
+      );
+      expect(errorFacts).toContain(`"status" IN ('retry_wait', 'failed')`);
+      expect(errorFacts).toContain('"lastErrorSummary" IS NOT NULL');
+      expect(errorFacts).toContain('"lastErrorKind" IS NOT NULL');
+      expect(errorFacts).toContain('"lastErrorRetriable" IS NOT NULL');
+      expect(errorFacts).toContain(`"status" NOT IN ('retry_wait', 'failed')`);
+      expect(errorFacts).toContain('"lastErrorSummary" IS NULL');
+      expect(errorFacts).toContain('"lastErrorKind" IS NULL');
+      expect(errorFacts).toContain('"lastErrorRetriable" IS NULL');
+    });
+
+    it("binds each outbox row to a run from the same binding and indexes lease recovery", () => {
+      expect(up).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('DROP CONSTRAINT "FK_sync_outbox_runId"'),
+          expect.stringContaining(
+            'ADD CONSTRAINT "FK_sync_outbox_run_binding" FOREIGN KEY ("runId", "bindingId") REFERENCES "sync_runs"("id", "bindingId")',
+          ),
+          expect.stringContaining(
+            'CREATE INDEX "idx_sync_outbox_status_lease" ON "sync_outbox" ("status", "leaseUntil")',
+          ),
+        ]),
+      );
+    });
+
+    it("does not replace or mutate the immutable-operation trigger", () => {
+      expect(
+        up.some(
+          (sql) =>
+            sql.includes("guard_sync_outbox_immutable_columns") ||
+            sql.includes("trg_sync_outbox_immutable_columns"),
+        ),
+      ).toBe(false);
+    });
+
+    it("reverts dependencies before columns and restores the prior contracts", () => {
+      const compositeFk = down.findIndex((sql) =>
+        sql.includes('DROP CONSTRAINT "FK_sync_outbox_run_binding"'),
+      );
+      const leaseIndex = down.findIndex((sql) =>
+        sql.includes('DROP INDEX "public"."idx_sync_outbox_status_lease"'),
+      );
+      const errorCheck = down.findIndex((sql) =>
+        sql.includes('DROP CONSTRAINT "chk_sync_outbox_error_facts"'),
+      );
+      const attemptCheck = down.findIndex((sql) =>
+        sql.includes('DROP CONSTRAINT "chk_sync_outbox_attempts_lifecycle"'),
+      );
+      const errorColumn = down.findIndex((sql) =>
+        sql.includes('DROP COLUMN "lastErrorRetriable"'),
+      );
+      const oldAttemptCheck = down.findIndex((sql) =>
+        sql.includes('ADD CONSTRAINT "chk_sync_outbox_attempts_nonnegative"'),
+      );
+      const oldRunFk = down.findIndex((sql) =>
+        sql.includes('ADD CONSTRAINT "FK_sync_outbox_runId"'),
+      );
+      expect(compositeFk).toBeGreaterThanOrEqual(0);
+      expect(leaseIndex).toBeGreaterThan(compositeFk);
+      expect(errorCheck).toBeGreaterThan(leaseIndex);
+      expect(attemptCheck).toBeGreaterThan(errorCheck);
+      expect(errorColumn).toBeGreaterThan(attemptCheck);
+      expect(oldAttemptCheck).toBeGreaterThan(errorColumn);
+      expect(oldRunFk).toBeGreaterThan(oldAttemptCheck);
+    });
   });
 });
