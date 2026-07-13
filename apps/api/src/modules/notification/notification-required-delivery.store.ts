@@ -52,6 +52,17 @@ export interface RequiredDeliveryClaim extends RequiredDeliveryIdentity {
   readonly leaseUntil: Date;
 }
 
+interface PreparedDeliveryProjection {
+  readonly identity: RequiredDeliveryIdentity;
+  readonly ruleId: string;
+  readonly recipientMemberId: string;
+  readonly channel: IncidentRequiredChannel;
+  readonly content: string;
+  readonly deliveryMode: "all_required";
+  readonly deliveryKey: string;
+  readonly providerIdempotencyKey: string;
+}
+
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -166,18 +177,34 @@ function decodeIdentities(value: unknown): readonly RequiredDeliveryIdentity[] {
   return Object.freeze(rows.map((row) => decodeIdentity(row)));
 }
 
-function decodePrepared(
+function decodePreparedProjections(
   value: unknown,
-): readonly [RequiredDeliveryIdentity, RequiredDeliveryIdentity] {
-  const rows = decodeIdentities(value);
-  if (
-    rows.length !== 2 ||
-    rows[0]?.channel !== "feishu" ||
-    rows[1]?.channel !== "email"
-  ) {
-    throw new Error("Required delivery preparation must persist both channels");
+): readonly PreparedDeliveryProjection[] {
+  const rows = commandRows(value);
+  if (!Array.isArray(rows)) {
+    throw new Error("Required delivery preparation rows are invalid");
   }
-  return Object.freeze([rows[0], rows[1]]);
+  return Object.freeze(
+    rows.map((row) => {
+      if (!isRecord(row) || row.deliveryMode !== "all_required") {
+        throw new Error("Required delivery immutable facts conflict");
+      }
+      const identity = decodeIdentity(row);
+      return Object.freeze({
+        identity,
+        ruleId: requireUuid(row.ruleId, "ruleId"),
+        recipientMemberId: requireUuid(
+          row.recipientMemberId,
+          "recipientMemberId",
+        ),
+        channel: identity.channel,
+        content: requireString(row.content, "content"),
+        deliveryMode: row.deliveryMode,
+        deliveryKey: identity.deliveryKey,
+        providerIdempotencyKey: identity.providerIdempotencyKey,
+      });
+    }),
+  );
 }
 
 function decodeClaim(value: unknown): RequiredDeliveryClaim | null {
@@ -215,6 +242,18 @@ function boundedBatchSize(value: number): number {
 function requireContent(value: string): string {
   if (value.length === 0 || value.length > 20_000 || /[\u0000]/u.test(value)) {
     throw new Error("Required delivery content is invalid");
+  }
+  return value;
+}
+
+function requireProviderMessageId(value: string | null): string | null {
+  if (value === null) return null;
+  if (
+    value.length > 255 ||
+    !/^[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(value) ||
+    /^(?:authorization|bearer|api[_-]?key|token|secret)(?:[_-]|$)/iu.test(value)
+  ) {
+    throw new Error("Required delivery providerMessageId is invalid");
   }
   return value;
 }
@@ -263,8 +302,7 @@ export class NotificationRequiredDeliveryStore {
     const ruleId = requireUuid(input.ruleId, "ruleId");
     const recipientMemberId = requireUuid(input.recipientMemberId, "recipientMemberId");
     const content = requireContent(input.content);
-    const channels = ["feishu", "email"] as const;
-    const prepared = channels.map((channel) => {
+    const prepareChannel = (channel: IncidentRequiredChannel) => {
       const deliveryKey = incidentDeliveryKey(
         input.incidentId,
         input.phase,
@@ -276,7 +314,11 @@ export class NotificationRequiredDeliveryStore {
         deliveryKey,
         providerKey: providerIdempotencyKey(deliveryKey),
       });
-    });
+    };
+    const prepared = Object.freeze([
+      prepareChannel("feishu"),
+      prepareChannel("email"),
+    ] as const);
     const runner = this.dataSource.createQueryRunner();
     await runner.connect();
     await runner.startTransaction();
@@ -292,15 +334,43 @@ export class NotificationRequiredDeliveryStore {
         );
       }
       const rows: unknown = await runner.query(
-        `SELECT ${IDENTITY_COLUMNS}
+        `SELECT ${IDENTITY_COLUMNS},
+                "record"."ruleId" AS "ruleId",
+                "record"."recipientMemberId" AS "recipientMemberId",
+                "record"."content" AS "content",
+                "record"."deliveryMode"::text AS "deliveryMode"
          FROM "notification_records" AS "record"
          WHERE "record"."deduplicationKey" = ANY($1::varchar[])
-         ORDER BY CASE "record"."channel" WHEN 'feishu' THEN 0 ELSE 1 END`,
+         ORDER BY "record"."deduplicationKey"`,
         [prepared.map((row) => row.deliveryKey)],
       );
-      const decoded = decodePrepared(rows);
+      const projections = decodePreparedProjections(rows);
+      const expectedProjection = (
+        expected: (typeof prepared)[number],
+      ): PreparedDeliveryProjection => {
+        const actual = projections.find(
+          (projection) => projection.deliveryKey === expected.deliveryKey,
+        );
+        if (
+          !actual ||
+          actual.ruleId !== ruleId ||
+          actual.recipientMemberId !== recipientMemberId ||
+          actual.channel !== expected.channel ||
+          actual.content !== content ||
+          actual.deliveryMode !== "all_required" ||
+          actual.providerIdempotencyKey !== expected.providerKey
+        ) {
+          throw new Error("Required delivery immutable facts conflict");
+        }
+        return actual;
+      };
+      if (projections.length !== prepared.length) {
+        throw new Error("Required delivery immutable facts conflict");
+      }
+      const feishu = expectedProjection(prepared[0]);
+      const email = expectedProjection(prepared[1]);
       await runner.commitTransaction();
-      return decoded;
+      return Object.freeze([feishu.identity, email.identity]);
     } catch (error: unknown) {
       if (runner.isTransactionActive) await runner.rollbackTransaction();
       throw error;
@@ -317,7 +387,16 @@ export class NotificationRequiredDeliveryStore {
          SELECT clock_timestamp() AS "dbNow"
        ),
        "candidate" AS (
-         SELECT "record"."id"
+         SELECT "record"."id",
+           (
+             "record"."deliveryAttempts" = 0
+             OR (
+               "record"."firstClaimedAt" IS NOT NULL
+               AND "db_clock"."dbNow" + make_interval(secs => $5::integer)
+                 < "record"."firstClaimedAt" + make_interval(secs => CASE "record"."channel"
+                     WHEN 'feishu' THEN $6::integer ELSE $7::integer END)
+             )
+           ) AS "canClaim"
          FROM "notification_records" AS "record"
          CROSS JOIN "db_clock"
          WHERE "record"."id" = $1::uuid
@@ -326,15 +405,23 @@ export class NotificationRequiredDeliveryStore {
            AND "record"."deliveryAttempts" < $3::integer
            AND ("record"."nextAttemptAt" IS NULL OR "record"."nextAttemptAt" <= "db_clock"."dbNow")
          FOR UPDATE OF "record" SKIP LOCKED
-       )
+       ),
+       "transitioned" AS (
        UPDATE "notification_records" AS "record"
-       SET "status" = 'processing',
-           "deliveryAttempts" = "record"."deliveryAttempts" + 1,
-           "firstClaimedAt" = COALESCE("record"."firstClaimedAt", "db_clock"."dbNow"),
+       SET "status" = CASE WHEN "candidate"."canClaim"
+             THEN 'processing'::"notification_record_status_enum"
+             ELSE 'failed'::"notification_record_status_enum" END,
+           "deliveryAttempts" = CASE WHEN "candidate"."canClaim"
+             THEN "record"."deliveryAttempts" + 1 ELSE "record"."deliveryAttempts" END,
+           "firstClaimedAt" = CASE WHEN "candidate"."canClaim"
+             THEN COALESCE("record"."firstClaimedAt", "db_clock"."dbNow")
+             ELSE "record"."firstClaimedAt" END,
            "nextAttemptAt" = NULL,
-           "claimedBy" = $2::uuid,
-           "leaseUntil" = "db_clock"."dbNow" + make_interval(secs => $4::integer),
-           "failureReason" = NULL,
+           "claimedBy" = CASE WHEN "candidate"."canClaim" THEN $2::uuid ELSE NULL END,
+           "leaseUntil" = CASE WHEN "candidate"."canClaim"
+             THEN "db_clock"."dbNow" + make_interval(secs => $4::integer) ELSE NULL END,
+           "failureReason" = CASE WHEN "candidate"."canClaim"
+             THEN NULL ELSE 'delivery_outcome_unknown' END,
            "updatedAt" = "db_clock"."dbNow"
        FROM "candidate", "db_clock"
        WHERE "record"."id" = "candidate"."id"
@@ -343,8 +430,18 @@ export class NotificationRequiredDeliveryStore {
          "record"."content" AS "content",
          "record"."claimedBy" AS "claimedBy",
          "db_clock"."dbNow" AS "dbNow",
-         "record"."leaseUntil" AS "leaseUntil"`,
-      [id, owner, REQUIRED_DELIVERY_MAX_ATTEMPTS, this.claimLeaseSeconds],
+         "record"."leaseUntil" AS "leaseUntil"
+       )
+       SELECT * FROM "transitioned" WHERE "status"='processing'`,
+      [
+        id,
+        owner,
+        REQUIRED_DELIVERY_MAX_ATTEMPTS,
+        this.claimLeaseSeconds,
+        this.sendTimeoutSeconds,
+        providerIdempotencyWindowSeconds("feishu"),
+        providerIdempotencyWindowSeconds("email"),
+      ],
     );
     return decodeClaim(rows);
   }
@@ -356,9 +453,7 @@ export class NotificationRequiredDeliveryStore {
   ): Promise<boolean> {
     const id = requireUuid(idValue, "id");
     const owner = requireUuid(ownerValue, "ownerId");
-    if (providerMessageId !== null && (providerMessageId.length === 0 || providerMessageId.length > 255)) {
-      throw new Error("Required delivery providerMessageId is invalid");
-    }
+    const safeProviderMessageId = requireProviderMessageId(providerMessageId);
     const result: unknown = await this.dataSource.query(
       `UPDATE "notification_records"
        SET "status"='sent', "failureReason"=NULL, "providerMessageId"=$3,
@@ -366,7 +461,7 @@ export class NotificationRequiredDeliveryStore {
            "updatedAt"=clock_timestamp()
        WHERE "id"=$1::uuid AND "deliveryMode"='all_required'
          AND "status"='processing' AND "claimedBy"=$2::uuid`,
-      [id, owner, providerMessageId],
+      [id, owner, safeProviderMessageId],
     );
     return this.affectedRows(result) === 1;
   }
