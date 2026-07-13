@@ -40,6 +40,10 @@ export const SYNC_RUN_STATUSES: readonly SyncRunStatus[] = [
   '"attemptedCount" >= 0 AND "succeededCount" >= 0 AND "failedCount" >= 0 AND "conflictCount" >= 0',
 )
 @Check(
+  "chk_sync_run_result_counts",
+  '"succeededCount" + "failedCount" + "conflictCount" <= "attemptedCount"',
+)
+@Check(
   "chk_sync_run_finished_time",
   `("status" IN ('pending', 'processing') AND "finishedAt" IS NULL) OR ("status" IN ('succeeded', 'failed', 'conflicted') AND "finishedAt" IS NOT NULL)`,
 )
@@ -54,7 +58,10 @@ export class SyncRun {
   bindingId!: string;
 
   @ManyToOne(() => TaskSyncBinding, { onDelete: "RESTRICT" })
-  @JoinColumn({ name: "bindingId" })
+  @JoinColumn({
+    name: "bindingId",
+    foreignKeyConstraintName: "FK_sync_runs_bindingId",
+  })
   binding!: TaskSyncBinding;
 
   @Column({ type: "enum", enum: SYNC_RUN_SCOPES, enumName: "sync_run_scope_enum" })

@@ -14,8 +14,9 @@ import {
 } from "./entities/task-sync-binding.entity";
 import type { TaskSyncBindingStatus } from "./entities/task-sync-binding.entity";
 import {
-  SYNC_TARGETS,
+  SYNC_OUTBOX_OPERATIONS,
   SYNC_OUTBOX_STATUSES,
+  SYNC_TARGETS,
   SyncOutbox,
 } from "./entities/sync-outbox.entity";
 import type {
@@ -28,6 +29,7 @@ import { SyncConflict } from "./entities/sync-conflict.entity";
 import { TaskSyncModule } from "./task-sync.module";
 import { ALL_ENTITIES } from "../../entities";
 import { CreateTaskSync1783280000000 } from "../../migrations/1783280000000-create-task-sync";
+import { collectTaskSyncSchemaQueries } from "../../../scripts/verify-task-sync-schema";
 
 type EntityClass = new () => object;
 
@@ -72,6 +74,14 @@ class RecordingQueryRunner {
   }
 }
 
+function restoreEnvironmentVariable(name: string, value: string | undefined): void {
+  if (value === undefined) {
+    delete process.env[name];
+    return;
+  }
+  process.env[name] = value;
+}
+
 function transitionCases<T extends string>(
   statuses: readonly T[],
   legal: readonly (readonly [T, T])[],
@@ -85,6 +95,20 @@ function transitionCases<T extends string>(
 }
 
 describe("TaskSync durable domain", () => {
+  describe("schema parity query classification", () => {
+    it("captures every TaskSync table, enum, constraint, trigger, and function query", () => {
+      const queries = [
+        'ALTER TABLE "sync_outbox" ALTER COLUMN "nextAttemptAt" TYPE text',
+        'DROP TYPE "public"."sync_run_status_enum"',
+        'ALTER TABLE "other_table" DROP CONSTRAINT "chk_sync_run_result_counts"',
+        'DROP TRIGGER "trg_sync_conflict_immutable_columns" ON "other_table"',
+        'DROP FUNCTION "public"."guard_sync_outbox_immutable_columns"()',
+        'ALTER TABLE "members" ALTER COLUMN "name" TYPE text',
+      ];
+      expect(collectTaskSyncSchemaQueries(queries)).toEqual(queries.slice(0, 5));
+    });
+  });
+
   describe("separate lifecycle state machines", () => {
     const bindingCases = transitionCases<TaskSyncBindingStatus>(
       TASK_SYNC_BINDING_STATUSES,
@@ -165,27 +189,36 @@ describe("TaskSync durable domain", () => {
     });
 
     it("registers TaskSyncModule without relying on ambient persistence environment", () => {
-      const databaseUrl = process.env.DATABASE_URL;
-      const redisUrl = process.env.REDIS_URL;
-      const warning = jest.spyOn(console, "warn").mockImplementation(() => undefined);
-      delete process.env.DATABASE_URL;
-      delete process.env.REDIS_URL;
-      jest.resetModules();
+      const ambientDatabaseUrl = process.env.DATABASE_URL;
+      const ambientRedisUrl = process.env.REDIS_URL;
       try {
-        jest.isolateModules(() => {
-          const appModule = jest.requireActual<typeof import("../../app.module")>(
-            "../../app.module",
-          );
-          expect(
-            appModule.PERSISTENT_DOMAIN_MODULES.some(
-              (domainModule) => domainModule.name === TaskSyncModule.name,
-            ),
-          ).toBe(true);
-        });
+        delete process.env.DATABASE_URL;
+        delete process.env.REDIS_URL;
+        const databaseUrl = process.env.DATABASE_URL;
+        const redisUrl = process.env.REDIS_URL;
+        const warning = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+        jest.resetModules();
+        try {
+          jest.isolateModules(() => {
+            const appModule = jest.requireActual<typeof import("../../app.module")>(
+              "../../app.module",
+            );
+            expect(
+              appModule.PERSISTENT_DOMAIN_MODULES.some(
+                (domainModule) => domainModule.name === TaskSyncModule.name,
+              ),
+            ).toBe(true);
+          });
+        } finally {
+          warning.mockRestore();
+          restoreEnvironmentVariable("DATABASE_URL", databaseUrl);
+          restoreEnvironmentVariable("REDIS_URL", redisUrl);
+        }
+        expect(process.env.DATABASE_URL).toBeUndefined();
+        expect(process.env.REDIS_URL).toBeUndefined();
       } finally {
-        warning.mockRestore();
-        process.env.DATABASE_URL = databaseUrl;
-        process.env.REDIS_URL = redisUrl;
+        restoreEnvironmentVariable("DATABASE_URL", ambientDatabaseUrl);
+        restoreEnvironmentVariable("REDIS_URL", ambientRedisUrl);
       }
     });
 
@@ -274,8 +307,8 @@ describe("TaskSync durable domain", () => {
 
     it("keeps typed immutable outbox payload metadata and unique idempotency", () => {
       expect(column(SyncOutbox, "payload").options.type).toBe("jsonb");
-      expect(column(SyncOutbox, "operation").options.enumName).toBe(
-        "sync_outbox_operation_enum",
+      expect(column(SyncOutbox, "operation").options.enum).toEqual(
+        SYNC_OUTBOX_OPERATIONS,
       );
       expect(index(SyncOutbox, "uq_sync_outbox_idempotency_key").unique).toBe(true);
       expect(column(SyncOutbox, "attempts").options.type).toBe("int");
@@ -302,9 +335,7 @@ describe("TaskSync durable domain", () => {
       expect(column(TaskSyncBinding, "status").options.enumName).toBe(
         "task_sync_binding_status_enum",
       );
-      expect(column(SyncOutbox, "status").options.enumName).toBe(
-        "sync_outbox_status_enum",
-      );
+      expect(column(SyncOutbox, "status").options.enum).toEqual(SYNC_OUTBOX_STATUSES);
       expect(column(SyncRun, "status").options.enumName).toBe("sync_run_status_enum");
     });
 
@@ -312,8 +343,13 @@ describe("TaskSync durable domain", () => {
       expect(check(TaskSyncBinding, "chk_task_sync_binding_versions_nonnegative")).toBeDefined();
       expect(check(TaskSyncBinding, "chk_task_sync_binding_archive_time")).toBeDefined();
       expect(check(SyncOutbox, "chk_sync_outbox_attempts_nonnegative")).toBeDefined();
+      expect(check(SyncOutbox, "chk_sync_outbox_payload_shape")).toBeDefined();
+      expect(check(SyncOutbox, "chk_sync_outbox_retry_time")).toBeDefined();
+      expect(check(SyncOutbox, "chk_sync_outbox_processed_time")).toBeDefined();
       expect(check(SyncRun, "chk_sync_run_counters_nonnegative")).toBeDefined();
+      expect(check(SyncRun, "chk_sync_run_result_counts")).toBeDefined();
       expect(check(SyncRun, "chk_sync_run_finished_time")).toBeDefined();
+      expect(check(SyncConflict, "chk_sync_conflict_versions_nonnegative")).toBeDefined();
     });
 
     it("records run scope, source, counters, timing, and safe error summary", () => {
@@ -393,29 +429,6 @@ describe("TaskSync durable domain", () => {
       );
     });
 
-    it("keeps entity and migration key column definitions aligned", () => {
-      const binding = tableStatement("task_sync_bindings");
-      expect(binding).toContain(
-        '"status" "public"."task_sync_binding_status_enum" NOT NULL DEFAULT \'active\'',
-      );
-      expect(binding).toContain('"erpVersion" integer NOT NULL DEFAULT 0');
-      expect(binding).toContain('"archivedAt" TIMESTAMP WITH TIME ZONE');
-
-      const outbox = tableStatement("sync_outbox");
-      expect(outbox).toContain('"payload" jsonb NOT NULL');
-      expect(outbox).toContain('"status" "public"."sync_outbox_status_enum"');
-      expect(outbox).not.toContain('"taskId"');
-
-      const run = tableStatement("sync_runs");
-      expect(run).toContain('"status" "public"."sync_run_status_enum"');
-      expect(run).not.toContain('"taskId"');
-
-      const conflict = tableStatement("sync_conflicts");
-      expect(conflict).toContain('"erpValue" jsonb');
-      expect(conflict).toContain('"bitableVersion" integer NOT NULL');
-      expect(conflict).not.toContain('"taskId"');
-    });
-
     it("creates the run composite key and conflict composite foreign key", () => {
       expect(
         up.some((sql) =>
@@ -438,14 +451,19 @@ describe("TaskSync durable domain", () => {
         "chk_task_sync_binding_versions_nonnegative",
         "chk_task_sync_binding_archive_time",
         "chk_sync_outbox_attempts_nonnegative",
-        "chk_sync_outbox_payload_operation",
+        "chk_sync_outbox_payload_shape",
+        "chk_sync_outbox_retry_time",
+        "chk_sync_outbox_processed_time",
         "chk_sync_run_counters_nonnegative",
+        "chk_sync_run_result_counts",
         "chk_sync_run_finished_time",
+        "chk_sync_conflict_versions_nonnegative",
       ]) {
         expect(up.some((sql) => sql.includes(`CONSTRAINT "${name}"`))).toBe(true);
       }
       const outbox = tableStatement("sync_outbox");
-      expect(outbox).toContain(`("payload"->>'operation') IS NOT NULL`);
+      expect(outbox).toContain(`jsonb_typeof("payload"->'changedFields') = 'array'`);
+      expect(outbox).toContain(`("payload"->>'target') IN ('document', 'bitable')`);
     });
 
     it("installs a before-update guard for immutable outbox operation data", () => {
@@ -466,11 +484,40 @@ describe("TaskSync durable domain", () => {
       ).toBe(true);
     });
 
+    it("installs a before-update guard for the frozen conflict snapshot", () => {
+      expect(
+        up.some(
+          (sql) =>
+            sql.includes('CREATE FUNCTION "public"."guard_sync_conflict_immutable_columns"') &&
+            sql.includes('NEW."fieldName" IS DISTINCT FROM OLD."fieldName"') &&
+            sql.includes('NEW."bitableVersion" IS DISTINCT FROM OLD."bitableVersion"') &&
+            sql.includes('NEW."detectedAt" IS DISTINCT FROM OLD."detectedAt"'),
+        ),
+      ).toBe(true);
+      expect(
+        up.some(
+          (sql) =>
+            sql.includes('CREATE TRIGGER "trg_sync_conflict_immutable_columns"') &&
+            sql.includes('BEFORE UPDATE ON "sync_conflicts"'),
+        ),
+      ).toBe(true);
+    });
+
     it("drops trigger, guard function, checks, child tables, parent table, then enums", () => {
-      const trigger = down.findIndex((sql) => sql.includes("DROP TRIGGER"));
-      const guardFunction = down.findIndex((sql) => sql.includes("DROP FUNCTION"));
+      const conflictTrigger = down.findIndex((sql) =>
+        sql.includes('DROP TRIGGER "trg_sync_conflict_immutable_columns"'),
+      );
+      const conflictFunction = down.findIndex((sql) =>
+        sql.includes('DROP FUNCTION "public"."guard_sync_conflict_immutable_columns"'),
+      );
+      const outboxTrigger = down.findIndex((sql) =>
+        sql.includes('DROP TRIGGER "trg_sync_outbox_immutable_columns"'),
+      );
+      const outboxFunction = down.findIndex((sql) =>
+        sql.includes('DROP FUNCTION "public"."guard_sync_outbox_immutable_columns"'),
+      );
       const payloadCheck = down.findIndex((sql) =>
-        sql.includes('DROP CONSTRAINT "chk_sync_outbox_payload_operation"'),
+        sql.includes('DROP CONSTRAINT "chk_sync_outbox_payload_shape"'),
       );
       const conflictTable = down.findIndex((sql) => sql.includes('DROP TABLE "sync_conflicts"'));
       const runTable = down.findIndex((sql) => sql.includes('DROP TABLE "sync_runs"'));
@@ -478,9 +525,11 @@ describe("TaskSync durable domain", () => {
         sql.includes('DROP TABLE "task_sync_bindings"'),
       );
       const firstEnum = down.findIndex((sql) => sql.includes("DROP TYPE"));
-      expect(trigger).toBeGreaterThanOrEqual(0);
-      expect(guardFunction).toBeGreaterThan(trigger);
-      expect(payloadCheck).toBeGreaterThan(guardFunction);
+      expect(conflictTrigger).toBeGreaterThanOrEqual(0);
+      expect(conflictFunction).toBeGreaterThan(conflictTrigger);
+      expect(outboxTrigger).toBeGreaterThan(conflictFunction);
+      expect(outboxFunction).toBeGreaterThan(outboxTrigger);
+      expect(payloadCheck).toBeGreaterThan(outboxFunction);
       expect(conflictTable).toBeGreaterThan(payloadCheck);
       expect(runTable).toBeGreaterThan(conflictTable);
       expect(bindingTable).toBeGreaterThan(runTable);

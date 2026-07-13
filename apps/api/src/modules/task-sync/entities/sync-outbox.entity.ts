@@ -52,8 +52,16 @@ export type SyncOperationPayload = SyncUpsertPayload | SyncArchivePayload;
 @Entity("sync_outbox")
 @Check("chk_sync_outbox_attempts_nonnegative", '"attempts" >= 0')
 @Check(
-  "chk_sync_outbox_payload_operation",
-  `("payload"->>'operation') IS NOT NULL AND ("payload"->>'operation') = "operation"::text`,
+  "chk_sync_outbox_payload_shape",
+  `jsonb_typeof("payload") = 'object' AND ("payload" ? 'operation') AND ("payload" ? 'target') AND ("payload"->>'operation') = "operation"::text AND ("payload"->>'target') IN ('document', 'bitable') AND (("operation" = 'upsert' AND ("payload" ? 'changedFields') AND jsonb_typeof("payload"->'changedFields') = 'array') OR ("operation" = 'archive' AND NOT ("payload" ? 'changedFields')))`,
+)
+@Check(
+  "chk_sync_outbox_retry_time",
+  `("status" = 'retry_wait' AND "nextAttemptAt" IS NOT NULL) OR ("status" <> 'retry_wait' AND "nextAttemptAt" IS NULL)`,
+)
+@Check(
+  "chk_sync_outbox_processed_time",
+  `("status" IN ('succeeded', 'failed', 'archived') AND "processedAt" IS NOT NULL) OR ("status" NOT IN ('succeeded', 'failed', 'archived') AND "processedAt" IS NULL)`,
 )
 @Index("uq_sync_outbox_idempotency_key", ["idempotencyKey"], { unique: true })
 @Index("idx_sync_outbox_status_next_attempt", ["status", "nextAttemptAt"])
@@ -65,13 +73,15 @@ export class SyncOutbox {
   bindingId!: string;
 
   @ManyToOne(() => TaskSyncBinding, { onDelete: "RESTRICT" })
-  @JoinColumn({ name: "bindingId" })
+  @JoinColumn({
+    name: "bindingId",
+    foreignKeyConstraintName: "FK_sync_outbox_bindingId",
+  })
   binding!: TaskSyncBinding;
 
   @Column({
     type: "enum",
     enum: SYNC_OUTBOX_OPERATIONS,
-    enumName: "sync_outbox_operation_enum",
   })
   operation!: SyncOutboxOperation;
 
@@ -90,7 +100,6 @@ export class SyncOutbox {
   @Column({
     type: "enum",
     enum: SYNC_OUTBOX_STATUSES,
-    enumName: "sync_outbox_status_enum",
     default: "pending",
   })
   status!: SyncOutboxStatus;

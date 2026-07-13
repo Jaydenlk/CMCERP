@@ -38,7 +38,10 @@ export class TaskSyncBinding {
   taskId!: string;
 
   @ManyToOne(() => Task, { onDelete: "RESTRICT" })
-  @JoinColumn({ name: "taskId" })
+  @JoinColumn({
+    name: "taskId",
+    foreignKeyConstraintName: "FK_task_sync_bindings_taskId",
+  })
   task!: Task;
 
   @Column({ type: "varchar", length: 255, nullable: true })
