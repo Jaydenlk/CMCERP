@@ -1,9 +1,14 @@
 import { Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
+import { DataSource } from "typeorm";
 import {
-  resolveNotificationDeliveryConfig,
-  type NotificationDeliveryConfig,
+  resolveNotificationEmailDeliveryConfig,
+  resolveNotificationFeishuDeliveryConfig,
+  resolveNotificationDeliveryRuntimeConfig,
+  type NotificationDeliveryRuntimeConfig,
 } from "../../config/external-integrations";
+import { FeishuAuthClient } from "../integrations/feishu/feishu-auth.client";
+import { FeishuMessageClient } from "../integrations/feishu/feishu-message.client";
 import { FeishuModule } from "../integrations/feishu/feishu.module";
 import { ImGatewayModule } from "../im-gateway/im-gateway.module";
 import { DingtalkAdapter } from "../im-gateway/dingtalk/dingtalk.adapter";
@@ -20,22 +25,80 @@ import { ResendHttpClient } from "./channels/email/resend-http.client";
 import { ResendWebhookController } from "./channels/email/resend-webhook.controller";
 import { ResendWebhookService } from "./channels/email/resend-webhook.service";
 import {
+  resolveSmsProvider,
+  SMS_ADAPTER,
+  type SmsAdapter,
+} from "./channels/sms-adapter.interface";
+import {
   IM_CHANNEL_REGISTRY,
   type ImChannelRegistry,
 } from "./channels/im-channel.registry";
-import { EMAIL_NOTIFICATION_CHANNEL } from "./channels/notification-channel.interface";
 import { EscalationRecord } from "./entities/escalation-record.entity";
 import { NotificationRecord } from "./entities/notification-record.entity";
 import { NotificationRule } from "./entities/notification-rule.entity";
 import { EscalationService } from "./escalation/escalation.service";
 import { NotificationController } from "./notification.controller";
+import {
+  NotificationDeliveryService,
+  type NotificationDeliveryProviderChannels,
+} from "./notification-delivery.service";
+import { NotificationRequiredDeliveryExecutor } from "./notification-required-delivery.executor";
+import { NotificationRequiredDeliveryRecoveryService } from "./notification-required-delivery-recovery.service";
+import { NotificationRequiredDeliveryStore } from "./notification-required-delivery.store";
 import { NotificationService } from "./notification.service";
 import { DailyDigestBufferService } from "./quiet-hours/daily-digest-buffer.service";
 import { DailyDigestService } from "./quiet-hours/daily-digest.service";
 import { QuietHoursService } from "./quiet-hours/quiet-hours.service";
 import { RulesEngineService } from "./rules-engine/rules-engine.service";
 
-export const NOTIFICATION_DELIVERY_CONFIG = Symbol("NOTIFICATION_DELIVERY_CONFIG");
+export const NOTIFICATION_DELIVERY_RUNTIME_CONFIG = Symbol(
+  "NOTIFICATION_DELIVERY_RUNTIME_CONFIG",
+);
+export const NOTIFICATION_DELIVERY_PROVIDER_CHANNELS = Symbol(
+  "NOTIFICATION_DELIVERY_PROVIDER_CHANNELS",
+);
+
+export function createLazyProviderChannels(
+  env: NodeJS.ProcessEnv,
+): NotificationDeliveryProviderChannels {
+  let email: EmailChannel | undefined;
+  let feishu: FeishuMessageClient | undefined;
+  const loadEmail = () => {
+    if (email) return email;
+    const config = resolveNotificationEmailDeliveryConfig(env);
+    const runtime = resolveNotificationDeliveryRuntimeConfig(env);
+    email = new EmailChannel(
+      new ResendHttpClient({
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        timeoutMs: runtime.sendTimeoutSeconds * 1_000,
+      }),
+      config.fromEmail,
+    );
+    return email;
+  };
+  const loadFeishu = () => {
+    if (feishu) return feishu;
+    const config = resolveNotificationFeishuDeliveryConfig(env);
+    const runtime = resolveNotificationDeliveryRuntimeConfig(env);
+    const auth = new FeishuAuthClient({
+      baseUrl: config.baseUrl,
+      appId: config.appId,
+      appSecret: config.appSecret,
+      timeoutMs: runtime.sendTimeoutSeconds * 1_000,
+    });
+    feishu = new FeishuMessageClient({
+      baseUrl: config.baseUrl,
+      auth,
+      timeoutMs: runtime.sendTimeoutSeconds * 1_000,
+    });
+    return feishu;
+  };
+  return Object.freeze({
+    email: loadEmail,
+    feishu: loadFeishu,
+  });
+}
 
 @Module({
   imports: [
@@ -59,21 +122,15 @@ export const NOTIFICATION_DELIVERY_CONFIG = Symbol("NOTIFICATION_DELIVERY_CONFIG
     DailyDigestBufferService,
     DailyDigestService,
     EscalationService,
-    NotificationService,
     ResendWebhookService,
     {
-      provide: NOTIFICATION_DELIVERY_CONFIG,
-      useFactory: resolveNotificationDeliveryConfig,
+      provide: NOTIFICATION_DELIVERY_RUNTIME_CONFIG,
+      useFactory: resolveNotificationDeliveryRuntimeConfig,
     },
     {
-      provide: ResendHttpClient,
-      useFactory: (config: NotificationDeliveryConfig): ResendHttpClient =>
-        new ResendHttpClient({
-          baseUrl: config.resend.baseUrl,
-          apiKey: config.resend.apiKey,
-          timeoutMs: config.sendTimeoutSeconds * 1_000,
-        }),
-      inject: [NOTIFICATION_DELIVERY_CONFIG],
+      provide: NOTIFICATION_DELIVERY_PROVIDER_CHANNELS,
+      useFactory: (): NotificationDeliveryProviderChannels =>
+        createLazyProviderChannels(process.env),
     },
     {
       provide: IM_CHANNEL_REGISTRY,
@@ -85,19 +142,89 @@ export const NOTIFICATION_DELIVERY_CONFIG = Symbol("NOTIFICATION_DELIVERY_CONFIG
       inject: [FeishuAdapter, DingtalkAdapter, WecomAdapter],
     },
     {
-      provide: EMAIL_NOTIFICATION_CHANNEL,
+      provide: NotificationRequiredDeliveryStore,
       useFactory: (
-        client: ResendHttpClient,
-        config: NotificationDeliveryConfig,
-      ): EmailChannel => new EmailChannel(client, config.resend.fromEmail),
-      inject: [ResendHttpClient, NOTIFICATION_DELIVERY_CONFIG],
+        dataSource: DataSource,
+        config: NotificationDeliveryRuntimeConfig,
+      ): NotificationRequiredDeliveryStore =>
+        new NotificationRequiredDeliveryStore(dataSource, {
+          claimLeaseSeconds: config.deliveryLeaseSeconds,
+          sendTimeoutSeconds: config.sendTimeoutSeconds,
+        }),
+      inject: [DataSource, NOTIFICATION_DELIVERY_RUNTIME_CONFIG],
     },
+    {
+      provide: NotificationDeliveryService,
+      useFactory: (
+        dataSource: DataSource,
+        imChannels: ImChannelRegistry,
+        smsAdapter: SmsAdapter | undefined,
+        providerChannels: NotificationDeliveryProviderChannels,
+        store: NotificationRequiredDeliveryStore,
+        config: NotificationDeliveryRuntimeConfig,
+      ): NotificationDeliveryService =>
+        new NotificationDeliveryService(
+          dataSource.getRepository(NotificationRecord),
+          dataSource.getRepository(Member),
+          dataSource.getRepository(ImAccountBinding),
+          imChannels,
+          smsAdapter,
+          providerChannels,
+          store,
+          {
+            sendTimeoutSeconds: config.sendTimeoutSeconds,
+            smsEnabled: () => resolveSmsProvider() !== "none",
+          },
+        ),
+      inject: [
+        DataSource,
+        IM_CHANNEL_REGISTRY,
+        { token: SMS_ADAPTER, optional: true },
+        NOTIFICATION_DELIVERY_PROVIDER_CHANNELS,
+        NotificationRequiredDeliveryStore,
+        NOTIFICATION_DELIVERY_RUNTIME_CONFIG,
+      ],
+    },
+    {
+      provide: NotificationRequiredDeliveryExecutor,
+      useFactory: (
+        store: NotificationRequiredDeliveryStore,
+        delivery: NotificationDeliveryService,
+        config: NotificationDeliveryRuntimeConfig,
+      ): NotificationRequiredDeliveryExecutor =>
+        new NotificationRequiredDeliveryExecutor(store, delivery, {
+          sendTimeoutSeconds: config.sendTimeoutSeconds,
+        }),
+      inject: [
+        NotificationRequiredDeliveryStore,
+        NotificationDeliveryService,
+        NOTIFICATION_DELIVERY_RUNTIME_CONFIG,
+      ],
+    },
+    {
+      provide: NotificationRequiredDeliveryRecoveryService,
+      useFactory: (
+        store: NotificationRequiredDeliveryStore,
+        executor: NotificationRequiredDeliveryExecutor,
+        config: NotificationDeliveryRuntimeConfig,
+      ): NotificationRequiredDeliveryRecoveryService =>
+        new NotificationRequiredDeliveryRecoveryService(store, executor, {
+          recoveryIntervalSeconds: config.recoveryIntervalSeconds,
+          recoveryBatchSize: config.recoveryBatchSize,
+        }),
+      inject: [
+        NotificationRequiredDeliveryStore,
+        NotificationRequiredDeliveryExecutor,
+        NOTIFICATION_DELIVERY_RUNTIME_CONFIG,
+      ],
+    },
+    NotificationService,
   ],
   exports: [
     NotificationService,
     EscalationService,
     FeishuModule,
-    NOTIFICATION_DELIVERY_CONFIG,
+    NOTIFICATION_DELIVERY_RUNTIME_CONFIG,
   ],
 })
 export class NotificationModule {}

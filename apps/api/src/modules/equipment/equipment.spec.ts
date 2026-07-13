@@ -58,6 +58,7 @@ import { RulesEngineService } from "../notification/rules-engine/rules-engine.se
 import { QuietHoursService } from "../notification/quiet-hours/quiet-hours.service";
 import { DailyDigestBufferService } from "../notification/quiet-hours/daily-digest-buffer.service";
 import { IM_CHANNEL_REGISTRY } from "../notification/channels/im-channel.registry";
+import { notificationDeliveryTestProviders } from "../notification/test-support/notification-delivery-test.providers";
 // C-4（docs/17 §2 波C）补充：`EquipmentService` 现注入真实 `FilesService`
 // （`conditionPhotoAttachment` fileId 存在性校验），需装配其完整依赖面
 // （`UploadedFile`/`BorrowRecord`——后者复用同一 fake 表，与
@@ -104,6 +105,7 @@ async function buildTestHarness(): Promise<TestHarness> {
       { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
       { provide: REDIS_CLIENT, useValue: redis },
       { provide: IM_CHANNEL_REGISTRY, useValue: { feishu: undefined } },
+      ...notificationDeliveryTestProviders(),
       { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
       { provide: getRepositoryToken(EquipmentCategory), useValue: makeFakeRepo(db.equipmentCategories) },

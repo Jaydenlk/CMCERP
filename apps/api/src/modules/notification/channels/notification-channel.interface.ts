@@ -16,10 +16,9 @@ export interface NotificationChannelSendResult {
   readonly success: boolean;
   readonly messageId?: string;
   readonly errorCode?: string;
+  readonly failureDisposition?: "rejected" | "unknown";
 }
 
 export interface NotificationChannel {
   send(request: NotificationChannelSendRequest): Promise<NotificationChannelSendResult>;
 }
-
-export const EMAIL_NOTIFICATION_CHANNEL = Symbol("EMAIL_NOTIFICATION_CHANNEL");

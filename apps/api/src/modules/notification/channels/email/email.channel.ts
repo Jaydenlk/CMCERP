@@ -40,17 +40,23 @@ export class EmailChannel implements NotificationChannel {
       });
       return { success: true, messageId: result.id };
     } catch (error) {
+      const resendError = error instanceof ResendHttpError ? error : undefined;
+      const outcomeUnknown =
+        resendError?.kind === "timeout" ||
+        resendError?.kind === "network_error" ||
+        (resendError?.kind === "idempotency_conflict" && resendError.retriable);
       return {
         success: false,
-        errorCode: error instanceof ResendHttpError ? error.kind : "network_error",
+        errorCode: resendError?.kind ?? "network_error",
+        failureDisposition: outcomeUnknown ? "unknown" : "rejected",
       };
     }
   }
 }
 
 /**
- * 通知正文当前均为纯文本拼接（见 `notification.service.ts`
- * `sendViaChannel()` 传入的 `content`），Resend SDK `emails.send` 要求
+ * 通知正文当前均为纯文本拼接（由 `NotificationDeliveryService` 传入），
+ * Resend REST `emails` 端点要求
  * `html` 或 `text` 字段；本函数只做换行到 `<br/>` 的最小转换，不引入模板
  * 引擎（单一职责——渲染模板不是本渠道的职责）。
  */

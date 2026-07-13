@@ -170,7 +170,32 @@ describe("EmailChannel（NotificationChannel 接口实现，Resend 集成）", (
 
     expect(result.success).toBe(false);
     expect(result.errorCode).toBe("server_error");
+    expect(result.failureDisposition).toBe("rejected");
     expect(result.messageId).toBeUndefined();
+  });
+
+  it("classifies ambiguous network and concurrent-idempotency failures as unknown outcomes", async () => {
+    const mailClient = new FakeResendMailClient();
+    const channel = new EmailChannel(mailClient, FROM_EMAIL);
+    for (const error of [
+      new ResendHttpError("network_error", true),
+      new ResendHttpError("idempotency_conflict", true, 409),
+    ]) {
+      mailClient.nextResult = async () => {
+        throw error;
+      };
+      await expect(
+        channel.send({
+          to: "member@example.com",
+          subject: "incident",
+          body: "body",
+          idempotencyKey: IDEMPOTENCY_KEY,
+        }),
+      ).resolves.toMatchObject({
+        success: false,
+        failureDisposition: "unknown",
+      });
+    }
   });
 
   it("[send-边界] HTML 转义：正文包含 <>& 时不破坏 HTML 结构", async () => {

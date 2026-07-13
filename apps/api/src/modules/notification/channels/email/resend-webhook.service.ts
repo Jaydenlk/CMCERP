@@ -33,8 +33,7 @@ export class ResendWebhookService {
 
     switch (event.type) {
       case "email.sent":
-        // 发信当次同步调用已把记录置为 `sent`（`notification.service.ts`
-        // `sendAndPersist()`），本回执与既有状态一致，视为确认，不迁移。
+        // 投递执行器已把记录置为 `sent`，本回执与既有状态一致，视为确认，不迁移。
         return record;
       case "email.delivered":
         // 重复回执/记录已处于终态时保持幂等，不抛出非法迁移错误——回执可能

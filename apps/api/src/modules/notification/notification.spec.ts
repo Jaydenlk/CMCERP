@@ -22,24 +22,32 @@ import { Test } from "@nestjs/testing";
 import { getRepositoryToken } from "@nestjs/typeorm";
 import RedisMock from "ioredis-mock";
 import request from "supertest";
-import { getMetadataArgsStorage } from "typeorm";
+import { getMetadataArgsStorage, Repository } from "typeorm";
 
 import { NotificationController } from "./notification.controller";
 import { NotificationService } from "./notification.service";
+import {
+  NotificationDeliveryService,
+  type NotificationRequiredDeliveryPreparer,
+} from "./notification-delivery.service";
+import { NotificationRequiredDeliveryExecutor } from "./notification-required-delivery.executor";
 import { RulesEngineService } from "./rules-engine/rules-engine.service";
 import { QuietHoursService } from "./quiet-hours/quiet-hours.service";
 import { DailyDigestBufferService } from "./quiet-hours/daily-digest-buffer.service";
 import { DailyDigestService } from "./quiet-hours/daily-digest.service";
 import { EscalationService } from "./escalation/escalation.service";
 import { IM_CHANNEL_REGISTRY } from "./channels/im-channel.registry";
-import { SMS_ADAPTER } from "./channels/sms-adapter.interface";
+import {
+  resolveSmsProvider,
+  SMS_ADAPTER,
+} from "./channels/sms-adapter.interface";
 import type { SmsAdapter } from "./channels/sms-adapter.interface";
-import { EMAIL_NOTIFICATION_CHANNEL } from "./channels/notification-channel.interface";
 import type {
   NotificationChannel,
   NotificationChannelSendRequest,
 } from "./channels/notification-channel.interface";
 import type { ImChannelAdapter } from "../im-gateway/im-channel-adapter.interface";
+import type { ImChannelRegistry } from "./channels/im-channel.registry";
 
 import { NotificationRule } from "./entities/notification-rule.entity";
 import { NotificationRecord } from "./entities/notification-record.entity";
@@ -62,6 +70,7 @@ import { TokenBlacklistService } from "../auth/token-blacklist.service";
 import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../auth/auth.constants";
 
 const TEST_JWT_SECRET = "notification-spec-test-secret-not-for-production-32c";
+const TEST_EMAIL_NOTIFICATION_CHANNEL = Symbol("TEST_EMAIL_NOTIFICATION_CHANNEL");
 
 interface TestHarness {
   app: INestApplication;
@@ -162,6 +171,14 @@ class FakeEmailChannel implements NotificationChannel {
   }
 }
 
+class UnusedRequiredDeliveryPreparer
+  implements NotificationRequiredDeliveryPreparer
+{
+  prepareRequiredDeliveries(): Promise<never> {
+    throw new Error("all_required is covered by the real persistence spec");
+  }
+}
+
 async function buildTestHarness(): Promise<TestHarness> {
   const db = new FakeNotificationDb();
   const redis = new RedisMock();
@@ -194,7 +211,40 @@ async function buildTestHarness(): Promise<TestHarness> {
         useValue: { feishu: feishuAdapter, dingtalk: dingtalkAdapter, wecom: wecomAdapter },
       },
       { provide: SMS_ADAPTER, useValue: smsAdapter },
-      { provide: EMAIL_NOTIFICATION_CHANNEL, useValue: emailChannel },
+      { provide: TEST_EMAIL_NOTIFICATION_CHANNEL, useValue: emailChannel },
+      {
+        provide: NotificationDeliveryService,
+        useFactory: (
+          recordRepo: Repository<NotificationRecord>,
+          memberRepo: Repository<Member>,
+          imBindingRepo: Repository<ImAccountBinding>,
+          imChannels: ImChannelRegistry,
+          sms: SmsAdapter,
+          email: NotificationChannel,
+        ): NotificationDeliveryService =>
+          new NotificationDeliveryService(
+            recordRepo,
+            memberRepo,
+            imBindingRepo,
+            imChannels,
+            sms,
+            { email: () => email, feishu: () => { throw new Error("unused"); } },
+            new UnusedRequiredDeliveryPreparer(),
+            { smsEnabled: () => resolveSmsProvider() !== "none" },
+          ),
+        inject: [
+          getRepositoryToken(NotificationRecord),
+          getRepositoryToken(Member),
+          getRepositoryToken(ImAccountBinding),
+          IM_CHANNEL_REGISTRY,
+          SMS_ADAPTER,
+          TEST_EMAIL_NOTIFICATION_CHANNEL,
+        ],
+      },
+      {
+        provide: NotificationRequiredDeliveryExecutor,
+        useValue: { execute: async (): Promise<void> => undefined },
+      },
       { provide: getRepositoryToken(NotificationRule), useValue: makeFakeRepo(db.notificationRules) },
       {
         provide: getRepositoryToken(NotificationRecord),
