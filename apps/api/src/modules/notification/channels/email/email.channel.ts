@@ -5,7 +5,7 @@
 //
 // 依赖注入的是 `ResendMailClient`（`./resend-client.interface.ts`）这层薄
 // 封装，不直接依赖 `resend` SDK 具体类型——《任务卡》"关键是可注入 mock"：
-// 真实环境下用 `ResendSdkClient`（`./resend-sdk.client.ts`）包装官方 SDK，
+// 真实环境使用严格解码且支持幂等键的 `ResendHttpClient`。
 // 测试环境下注入假实现，两种响应（成功/失败）都不建立真实网络连接。
 //
 // `RESEND_FROM_EMAIL`（《架构》§7 `.env` 总表）作为发信地址；本类构造函数
@@ -15,9 +15,11 @@
 import { Injectable } from "@nestjs/common";
 import {
   NotificationChannel,
+  NotificationChannelSendRequest,
   NotificationChannelSendResult,
 } from "../notification-channel.interface";
 import type { ResendMailClient } from "./resend-client.interface";
+import { ResendHttpError } from "./resend-http.client";
 
 @Injectable()
 export class EmailChannel implements NotificationChannel {
@@ -26,23 +28,21 @@ export class EmailChannel implements NotificationChannel {
     private readonly fromEmail: string,
   ) {}
 
-  async send(
-    to: string,
-    subject: string,
-    body: string,
-  ): Promise<NotificationChannelSendResult> {
+  async send(request: NotificationChannelSendRequest): Promise<NotificationChannelSendResult> {
     try {
       const result = await this.mailClient.send({
         from: this.fromEmail,
-        to,
-        subject,
-        html: renderPlainTextAsHtml(body),
+        to: request.to,
+        subject: request.subject,
+        html: renderPlainTextAsHtml(request.body),
+        idempotencyKey: request.idempotencyKey,
+        signal: request.signal,
       });
       return { success: true, messageId: result.id };
     } catch (error) {
       return {
         success: false,
-        errorCode: error instanceof Error ? error.message : "RESEND_SEND_FAILED",
+        errorCode: error instanceof ResendHttpError ? error.kind : "network_error",
       };
     }
   }

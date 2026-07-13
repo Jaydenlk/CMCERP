@@ -4,18 +4,22 @@
 // （《任务卡》T35 step1 明确要求"`NotificationChannel` 接口实现
 // `send(to, subject, body)`"，本文件即该契约的落点），真实 Resend SDK
 // 接入留 T35。
+export interface NotificationChannelSendRequest {
+  readonly to: string;
+  readonly subject: string;
+  readonly body: string;
+  readonly idempotencyKey: string;
+  readonly signal?: AbortSignal;
+}
+
 export interface NotificationChannelSendResult {
-  success: boolean;
-  messageId?: string;
-  errorCode?: string;
+  readonly success: boolean;
+  readonly messageId?: string;
+  readonly errorCode?: string;
 }
 
 export interface NotificationChannel {
-  send(
-    to: string,
-    subject: string,
-    body: string,
-  ): Promise<NotificationChannelSendResult>;
+  send(request: NotificationChannelSendRequest): Promise<NotificationChannelSendResult>;
 }
 
 export const EMAIL_NOTIFICATION_CHANNEL = Symbol("EMAIL_NOTIFICATION_CHANNEL");

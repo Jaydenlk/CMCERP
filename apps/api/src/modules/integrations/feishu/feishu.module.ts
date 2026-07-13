@@ -4,6 +4,7 @@ import { FeishuAuthClient } from "./feishu-auth.client";
 import { FeishuBitableClient } from "./feishu-bitable.client";
 import { FeishuDocxClient } from "./feishu-docx.client";
 import { FeishuDriveClient } from "./feishu-drive.client";
+import { FeishuMessageClient } from "./feishu-message.client";
 import { FeishuWikiClient } from "./feishu-wiki.client";
 
 export interface FeishuClients {
@@ -12,6 +13,7 @@ export interface FeishuClients {
   readonly docx: FeishuDocxClient;
   readonly bitable: FeishuBitableClient;
   readonly drive: FeishuDriveClient;
+  readonly message: FeishuMessageClient;
 }
 
 export interface FeishuClientSource {
@@ -36,6 +38,7 @@ export class FeishuClientProvider implements FeishuClientSource {
       docx: new FeishuDocxClient({ baseUrl: config.baseUrl, auth }),
       bitable: new FeishuBitableClient({ baseUrl: config.baseUrl, auth }),
       drive: new FeishuDriveClient({ baseUrl: config.baseUrl, auth }),
+      message: new FeishuMessageClient({ baseUrl: config.baseUrl, auth }),
     });
     return this.clients;
   }

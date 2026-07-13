@@ -3,6 +3,7 @@
 // 其余业务模块只允许调用 `NotificationService.notify(event)`，不得直接调用
 // 具体渠道 SDK"）。本文件是该判据的落地实现，串联规则引擎/免打扰/聚合/渠道
 // 派发四个子系统，本身不重复实现任何一个子系统的逻辑（单一职责原则）。
+import { randomUUID } from "node:crypto";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
@@ -30,6 +31,7 @@ import { HttpStatus } from "@nestjs/common";
 import { appHttpError, validationFailed } from "../auth/http-error.util";
 import { ListNotificationRecordsQueryDto } from "./dto/list-notification-records-query.dto";
 import { UpdateNotificationRuleDto } from "./dto/update-notification-rule.dto";
+import { providerIdempotencyKey } from "./notification-delivery.contracts";
 
 /** 单渠道派发的超时时长（默认 10s），《数据模型》§11.2.1"发送失败或超时(默认10s)"。 */
 const CHANNEL_SEND_TIMEOUT_MS = 10_000;
@@ -400,7 +402,12 @@ export class NotificationService {
             return { success: false, errorCode: "NO_ADAPTER" };
           }
           const result = await this.withTimeout(
-            this.emailChannel.send(resolution.target, "MediaHub 通知", content),
+            this.emailChannel.send({
+              to: resolution.target,
+              subject: "MediaHub 通知",
+              body: content,
+              idempotencyKey: providerIdempotencyKey(randomUUID()),
+            }),
           );
           return { success: result.success, errorCode: result.errorCode, messageId: result.messageId };
         }

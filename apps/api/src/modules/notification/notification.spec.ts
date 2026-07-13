@@ -35,7 +35,10 @@ import { IM_CHANNEL_REGISTRY } from "./channels/im-channel.registry";
 import { SMS_ADAPTER } from "./channels/sms-adapter.interface";
 import type { SmsAdapter } from "./channels/sms-adapter.interface";
 import { EMAIL_NOTIFICATION_CHANNEL } from "./channels/notification-channel.interface";
-import type { NotificationChannel } from "./channels/notification-channel.interface";
+import type {
+  NotificationChannel,
+  NotificationChannelSendRequest,
+} from "./channels/notification-channel.interface";
 import type { ImChannelAdapter } from "../im-gateway/im-channel-adapter.interface";
 
 import { NotificationRule } from "./entities/notification-rule.entity";
@@ -150,11 +153,11 @@ class FakeSmsAdapter implements SmsAdapter {
 }
 
 class FakeEmailChannel implements NotificationChannel {
-  calls: Array<{ to: string; subject: string; body: string }> = [];
+  calls: NotificationChannelSendRequest[] = [];
   nextResult: { success: boolean; errorCode?: string } = { success: true };
 
-  async send(to: string, subject: string, body: string) {
-    this.calls.push({ to, subject, body });
+  async send(request: NotificationChannelSendRequest) {
+    this.calls.push(request);
     return { success: this.nextResult.success, errorCode: this.nextResult.errorCode };
   }
 }

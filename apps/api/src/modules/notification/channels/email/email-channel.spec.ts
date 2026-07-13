@@ -17,7 +17,7 @@
 // 测试块与 webhook 集成测试块内新增的签名相关用例）。
 //
 // Mock 纪律（《任务卡》"Resend mock 强制要求"）：全程注入实现
-// `ResendMailClient` 接口的假对象，不 new `ResendSdkClient`、不 import
+// `ResendMailClient` 接口的假对象，不进入生产 HTTP 客户端、不 import
 // 真实 `resend` 包、不建立任何真实网络连接。
 import "reflect-metadata";
 import { createHmac, randomUUID } from "node:crypto";
@@ -28,6 +28,7 @@ import request from "supertest";
 
 import { EmailChannel } from "./email.channel";
 import { ResendMailClient, ResendSendParams, ResendSendResult } from "./resend-client.interface";
+import { ResendHttpError } from "./resend-http.client";
 import { ResendWebhookController } from "./resend-webhook.controller";
 import { ResendWebhookService } from "./resend-webhook.service";
 import { verifyResendWebhookSignature } from "./resend-webhook-signature.util";
@@ -38,6 +39,7 @@ import {
 } from "../../test-support/fake-notification-db";
 
 const FROM_EMAIL = "notify@mediahub-test.dev";
+const IDEMPOTENCY_KEY = "e_sKPQ_VCOJFILWzKMcckyAPQjXJH0f3jB7_nDe0fbg";
 
 // -----------------------------------------------------------------------
 // 测试专用：独立重算 Svix HMAC 签名（不复用 `resend-webhook-signature.util.ts`
@@ -127,11 +129,12 @@ describe("EmailChannel（NotificationChannel 接口实现，Resend 集成）", (
     const mailClient = new FakeResendMailClient();
     const channel = new EmailChannel(mailClient, FROM_EMAIL);
 
-    const result = await channel.send(
-      "member@example.com",
-      "任务已派发",
-      "你收到一个新任务\n请及时处理",
-    );
+    const result = await channel.send({
+      to: "member@example.com",
+      subject: "任务已派发",
+      body: "你收到一个新任务\n请及时处理",
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
 
     expect(result.success).toBe(true);
     expect(result.messageId).toBeDefined();
@@ -143,6 +146,8 @@ describe("EmailChannel（NotificationChannel 接口实现，Resend 集成）", (
       to: "member@example.com",
       subject: "任务已派发",
       html: "你收到一个新任务<br/>请及时处理",
+      idempotencyKey: IDEMPOTENCY_KEY,
+      signal: undefined,
     });
   });
 
@@ -152,18 +157,19 @@ describe("EmailChannel（NotificationChannel 接口实现，Resend 集成）", (
   it("[send-2] send() 失败时（Resend 客户端抛错）返回 success=false 与 errorCode，不抛出异常", async () => {
     const mailClient = new FakeResendMailClient();
     mailClient.nextResult = async () => {
-      throw new Error("Resend API error: domain not verified");
+      throw new ResendHttpError("server_error", true, 503);
     };
     const channel = new EmailChannel(mailClient, FROM_EMAIL);
 
-    const result = await channel.send(
-      "member@example.com",
-      "任务已派发",
-      "正文",
-    );
+    const result = await channel.send({
+      to: "member@example.com",
+      subject: "任务已派发",
+      body: "正文",
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
 
     expect(result.success).toBe(false);
-    expect(result.errorCode).toBe("Resend API error: domain not verified");
+    expect(result.errorCode).toBe("server_error");
     expect(result.messageId).toBeUndefined();
   });
 
@@ -171,7 +177,12 @@ describe("EmailChannel（NotificationChannel 接口实现，Resend 集成）", (
     const mailClient = new FakeResendMailClient();
     const channel = new EmailChannel(mailClient, FROM_EMAIL);
 
-    await channel.send("member@example.com", "标题", "A<b>&测试</b>");
+    await channel.send({
+      to: "member@example.com",
+      subject: "标题",
+      body: "A<b>&测试</b>",
+      idempotencyKey: IDEMPOTENCY_KEY,
+    });
 
     expect(mailClient.calls[0]?.html).toBe("A&lt;b&gt;&amp;测试&lt;/b&gt;");
   });
