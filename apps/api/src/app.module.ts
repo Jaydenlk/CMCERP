@@ -68,6 +68,7 @@ import { DelegationModule } from "./modules/bot/delegation/delegation.module";
 import { AnnouncementModule } from "./modules/announcement/announcement.module";
 import { FilesModule } from "./modules/files/files.module";
 import { LandingModule } from "./modules/landing/landing.module";
+import { TaskSyncModule } from "./modules/task-sync/task-sync.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -96,6 +97,29 @@ if (!isPersistenceConfigured) {
   );
 }
 
+export const PERSISTENT_DOMAIN_MODULES = [
+  AuthModule,
+  PrivacyModule,
+  OrgModule,
+  TimetableModule,
+  TaskModule,
+  HandoffModule,
+  ProjectModule,
+  NotificationModule,
+  EquipmentModule,
+  ContributionModule,
+  KnowledgeModule,
+  DashboardModule,
+  ScheduleDomainModule,
+  RecruitmentModule,
+  BotModule,
+  DelegationModule,
+  AnnouncementModule,
+  FilesModule,
+  LandingModule,
+  TaskSyncModule,
+] as const;
+
 const persistenceImports = isPersistenceConfigured
   ? [
       TypeOrmModule.forRootAsync({
@@ -108,41 +132,27 @@ const persistenceImports = isPersistenceConfigured
         }),
       }),
       ScheduleModule.forRoot(),
-      AuthModule,
-      PrivacyModule,
-      OrgModule,
-      TimetableModule,
-      TaskModule,
-      HandoffModule,
-      ProjectModule,
-      NotificationModule,
+      ...PERSISTENT_DOMAIN_MODULES,
       // T18（equipment 域）：leader 派工要求本卡自证真实 DI 装配（《任务卡》
       // T18 goal 第3条），与其余并行任务"留给 leader 合并阶段收口"的默认
       // 约定不同，在本 worktree 内提前接线。
-      EquipmentModule,
-      ContributionModule,
       // T24（knowledge 域）：leader 派工要求本卡对 BullMQ 队列真实 DI 装配
       // 自证（《06》T24 goal 第3条），与 `EquipmentModule`（T18）同样提前
       // 接线，不留给 leader 合并阶段收口。
-      KnowledgeModule,
       // T25（dashboard 域，《数据模型》§1 只读聚合定位）：与 T18 equipment 卡
       // 同一理由——leader 派工要求本卡自证真实 DI 装配（《任务卡》T25 goal），
       // 提前接线而非留给合并阶段收口。本模块只读聚合 task/project/equipment/
       // contribution 四域仓储，不写业务数据（见 `dashboard.module.ts` 头部
       // 注释"依赖面"一节）。
-      DashboardModule,
       // T26（排班与日程域）：leader 派工要求本卡自证真实 DI 装配（《任务卡》
       // T26 goal 第3条），与 T18 同一提前接线约定。
-      ScheduleDomainModule,
       // T39（招新与邀请码域）：leader 派工要求本卡自证真实 DI 装配（《任务卡》
       // T39 goal），与 T18/T25/T26 同一提前接线约定。
-      RecruitmentModule,
       // T28（bot/orchestrator 核心框架，危险区）：leader 派工要求本卡自证
       // 真实 DI 装配（《任务卡》T28 goal"真实 boot 验 DI"），提前接线并
       // 在 `BotModule.onModuleInit()` 挂载 `FeishuAdapter.onEvent()`，
       // 实现端到端 loop（收→👀→GLM→回→撤👀）。同 T18/T25/T26/T39 先例，
       // 最终是否保留在 `AppModule` 由 leader 合并阶段决策。
-      BotModule,
       // T48a（delegation 数据地基：实体+状态机守卫+迁移+repository/service
       // 骨架）：worktree 纪律要求本卡自身不改 app.module.ts（见
       // `delegation.module.ts` 头部注释，避免与并行任务同改一份文件冲突），
@@ -153,21 +163,17 @@ const persistenceImports = isPersistenceConfigured
       // （docs/09 §3.3/§3.4）与主动外呼能力属于 T48b 范围，本次接线仅使
       // T48a 已完工的地基（实体/状态机/repository/service）在真实 AppModule
       // 中可被后续 T48b 依赖注入使用。
-      DelegationModule,
       // ANN-1（公告域：Announcement/Revision/Publication/Recipient outbox，
       // docs/17 §4，危险区）：与 T18/T25/T26/T28/T39 同一提前接线约定——本卡
       // 派工要求真机验收（真 boot 后 401/403/201/BROADCAST 受众冻结），提前
       // 接线自证真实 DI 装配，不留给未来集成阶段收口。
-      AnnouncementModule,
       // C-4（本地磁盘上传域，docs/17 §2 波C）：leader 派工要求本卡自证真实
       // DI 装配，同 T18/T25/T26/T39/T48a 先例，提前接线而非留给合并阶段
       // 收口。
-      FilesModule,
       // LAND-1（landing 内容域：LandingContent 单例指针+LandingRevision
       // 不可变，docs/17 §2 批次2）：与 ANN-1/C-4 同一提前接线约定——本卡
       // 派工要求真机验收（真 boot 后 401/403/200/publish 单一 published/
       // <script> body 400），提前接线自证真实 DI 装配。
-      LandingModule,
     ]
   : [];
 
