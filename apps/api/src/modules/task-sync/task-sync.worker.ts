@@ -1,0 +1,120 @@
+import { randomUUID } from "node:crypto";
+import { Processor, WorkerHost } from "@nestjs/bullmq";
+import { Inject } from "@nestjs/common";
+import type { Job } from "bullmq";
+import type { TaskSyncWorkerConfig } from "../../config/external-integrations";
+import {
+  TASK_SYNC_OUTBOX_EXECUTION_PORT,
+  classifyTaskSyncOutboxExecutionError,
+  isTaskSyncOutboxAttempt,
+  requireTaskSyncOutboxExecutionResult,
+  requireTaskSyncOutboxJob,
+  TaskSyncOutboxExecutionError,
+  type TaskSyncOutboxExecutionPort,
+} from "./task-sync-outbox-contracts";
+import {
+  TASK_SYNC_OUTBOX_BULL_CONFIG_KEY,
+  TASK_SYNC_OUTBOX_QUEUE_NAME,
+  TASK_SYNC_WORKER_CONFIG,
+  TaskSyncOutboxQueue,
+} from "./task-sync-outbox.queue";
+import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
+
+function requireNextAttempt(attempt: number): 2 | 3 | 4 {
+  const candidate = attempt + 1;
+  if (!isTaskSyncOutboxAttempt(candidate) || candidate === 1) {
+    throw new Error("TaskSync Outbox retry settlement has no next attempt");
+  }
+  return candidate;
+}
+
+async function executeWithTimeout(
+  executor: TaskSyncOutboxExecutionPort,
+  claim: NonNullable<
+    Awaited<ReturnType<TaskSyncOutboxStore["claimOne"]>>
+  >["claim"],
+  timeoutSeconds: number,
+): Promise<ReturnType<typeof requireTaskSyncOutboxExecutionResult>> {
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(
+        TaskSyncOutboxExecutionError.create({
+          source: "local",
+          kind: "execution_timeout",
+        }),
+      );
+    }, timeoutSeconds * 1_000);
+  });
+  try {
+    const result = await Promise.race([
+      executor.execute(claim, controller.signal),
+      timeout,
+    ]);
+    return requireTaskSyncOutboxExecutionResult(result);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+@Processor({
+  name: TASK_SYNC_OUTBOX_QUEUE_NAME,
+  configKey: TASK_SYNC_OUTBOX_BULL_CONFIG_KEY,
+})
+export class TaskSyncOutboxWorker extends WorkerHost {
+  constructor(
+    private readonly store: TaskSyncOutboxStore,
+    private readonly wakeups: TaskSyncOutboxQueue,
+    @Inject(TASK_SYNC_OUTBOX_EXECUTION_PORT)
+    private readonly executor: TaskSyncOutboxExecutionPort,
+    @Inject(TASK_SYNC_WORKER_CONFIG)
+    private readonly config: TaskSyncWorkerConfig,
+  ) {
+    super();
+  }
+
+  async process(job: Job<unknown, unknown, string>): Promise<void> {
+    const wakeup = requireTaskSyncOutboxJob(job.name, job.data);
+    const claimed = await this.store.claimOne(
+      wakeup.outboxId,
+      wakeup.expectedAttempt,
+      randomUUID(),
+      this.config.leaseSeconds,
+    );
+    if (!claimed) return;
+
+    let result: ReturnType<typeof requireTaskSyncOutboxExecutionResult>;
+    try {
+      result = await executeWithTimeout(
+        this.executor,
+        claimed.claim,
+        this.config.executionTimeoutSeconds,
+      );
+    } catch (error) {
+      const settlement = await this.store.settleFailure(
+        claimed.claim.outboxId,
+        claimed.claim.expectedAttempt,
+        claimed.claim.fencingToken,
+        classifyTaskSyncOutboxExecutionError(error),
+      );
+      if (settlement?.status === "retry_wait" && settlement.nextAttemptAt) {
+        await this.wakeups.enqueue({
+          outboxId: settlement.outboxId,
+          expectedAttempt: requireNextAttempt(settlement.attempt),
+          dbNow: settlement.dbNow,
+          nextAttemptAt: settlement.nextAttemptAt,
+        });
+      }
+      return;
+    }
+    await this.store.settleSuccess(
+      claimed.claim.outboxId,
+      claimed.claim.expectedAttempt,
+      claimed.claim.fencingToken,
+      result.receipt,
+      result.providerRequestId,
+    );
+  }
+}

@@ -1,0 +1,83 @@
+import { BullModule } from "@nestjs/bullmq";
+import {
+  Module,
+  type DynamicModule,
+  type Provider,
+} from "@nestjs/common";
+import type {
+  TaskSyncWorkerConfig,
+} from "../../config/external-integrations";
+import {
+  TASK_SYNC_OUTBOX_EXECUTION_PORT,
+  type TaskSyncOutboxExecutionPort,
+} from "./task-sync-outbox-contracts";
+import {
+  TASK_SYNC_OUTBOX_BULL_CONFIG_KEY,
+  TASK_SYNC_OUTBOX_QUEUE_NAME,
+  TASK_SYNC_WORKER_CONFIG,
+  TaskSyncOutboxQueue,
+} from "./task-sync-outbox.queue";
+import { TaskSyncOutboxRecoveryService } from "./task-sync-outbox-recovery.service";
+import { TaskSyncOutboxWorker } from "./task-sync.worker";
+import { TaskSyncModule } from "./task-sync.module";
+
+export interface TaskSyncWorkerModuleOptions {
+  readonly config: TaskSyncWorkerConfig;
+  readonly bullPrefix: string;
+  readonly executorProvider: Provider<TaskSyncOutboxExecutionPort>;
+}
+
+function requireExecutorProvider(
+  provider: Provider<TaskSyncOutboxExecutionPort>,
+): Provider<TaskSyncOutboxExecutionPort> {
+  if (
+    typeof provider !== "object" ||
+    provider === null ||
+    !("provide" in provider) ||
+    provider.provide !== TASK_SYNC_OUTBOX_EXECUTION_PORT
+  ) {
+    throw new Error(
+      "TaskSyncWorkerModule requires an explicit TaskSync Outbox executor provider",
+    );
+  }
+  return provider;
+}
+
+function requirePrefix(prefix: string): string {
+  if (prefix.trim().length === 0) {
+    throw new Error("TaskSyncWorkerModule requires a non-empty Bull prefix");
+  }
+  return prefix;
+}
+
+@Module({})
+export class TaskSyncWorkerModule {
+  static register(options: TaskSyncWorkerModuleOptions): DynamicModule {
+    const redisUrl = options.config.redisUrl.toString();
+    return {
+      module: TaskSyncWorkerModule,
+      imports: [
+        TaskSyncModule,
+        BullModule.forRoot(TASK_SYNC_OUTBOX_BULL_CONFIG_KEY, {
+          connection: { url: redisUrl },
+          prefix: requirePrefix(options.bullPrefix),
+        }),
+        BullModule.registerQueue({
+          name: TASK_SYNC_OUTBOX_QUEUE_NAME,
+          configKey: TASK_SYNC_OUTBOX_BULL_CONFIG_KEY,
+        }),
+      ],
+      providers: [
+        {
+          provide: TASK_SYNC_WORKER_CONFIG,
+          useValue: options.config,
+        },
+        requireExecutorProvider(options.executorProvider),
+        TaskSyncOutboxQueue,
+        TaskSyncOutboxWorker,
+        TaskSyncOutboxRecoveryService,
+      ],
+      exports: [TaskSyncOutboxQueue, TaskSyncOutboxRecoveryService],
+    };
+  }
+}

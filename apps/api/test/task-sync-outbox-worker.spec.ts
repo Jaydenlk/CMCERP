@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { getQueueToken } from "@nestjs/bullmq";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { TypeOrmModule } from "@nestjs/typeorm";
-import type { Queue } from "bullmq";
+import { Queue } from "bullmq";
 import { DataSource } from "typeorm";
 import { ALL_ENTITIES } from "../src/entities";
 import { resolveTaskSyncWorkerConfig } from "../src/config/external-integrations";
@@ -178,7 +178,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
 
   afterEach(async () => {
     while (contexts.length > 0) await contexts.pop()?.module.close();
-    const cleanup = new (await import("bullmq")).Queue(TASK_SYNC_OUTBOX_QUEUE_NAME, {
+    const cleanup = new Queue(TASK_SYNC_OUTBOX_QUEUE_NAME, {
       connection: { url: redisUrl },
       prefix: bullPrefix,
     });
