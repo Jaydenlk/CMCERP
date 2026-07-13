@@ -103,7 +103,9 @@ function parseBlock(value: unknown): FeishuDocxBlock {
       : undefined;
   if (!contentKey) throw invalidResponse();
   const content = requireFeishuJsonObject(block[contentKey]);
-  const parentId = block.parent_id === undefined ? undefined : requiredString(block, "parent_id");
+  const parentId = block.parent_id === undefined || (blockType === 1 && block.parent_id === "")
+    ? undefined
+    : requiredString(block, "parent_id");
   return {
     blockId: requiredString(block, "block_id"),
     blockType,

@@ -787,6 +787,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
           items: [{
             block_id: "doccn-a",
             block_type: 1,
+            parent_id: "",
             children: ["blk-a", "blk-opaque"],
             page: { elements: [], style: {} },
           }],

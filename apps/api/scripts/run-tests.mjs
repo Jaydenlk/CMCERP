@@ -34,8 +34,8 @@ const configPath = path.join(appRoot, "jest.config.ts");
 
 // Direct Jest API calls bypass `jest/bin/jest.js`, so establish the same
 // canonical runtime before Jest snapshots the environment for each suite.
-process.env.NODE_ENV ??= "test";
-process.env.LLM_PROVIDER ??= "mock";
+process.env.NODE_ENV = "test";
+process.env.LLM_PROVIDER = "mock";
 
 const TEST_PATH_PATTERN_FLAG = "--testPathPattern";
 const TEST_PATH_PATTERNS_FLAG = "--testPathPatterns";
