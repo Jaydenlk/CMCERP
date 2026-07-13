@@ -22,6 +22,7 @@ import { Test } from "@nestjs/testing";
 import { getRepositoryToken } from "@nestjs/typeorm";
 import RedisMock from "ioredis-mock";
 import request from "supertest";
+import { getMetadataArgsStorage } from "typeorm";
 
 import { NotificationController } from "./notification.controller";
 import { NotificationService } from "./notification.service";
@@ -343,6 +344,17 @@ afterAll(() => {
 });
 
 describe("notification module", () => {
+  it("persists an optional deduplication key behind a partial unique index", () => {
+    const column = getMetadataArgsStorage().columns.find(
+      (item) => item.target === NotificationRecord && item.propertyName === "deduplicationKey",
+    );
+    const index = getMetadataArgsStorage().indices.find(
+      (item) => item.target === NotificationRecord && item.name === "uq_notification_records_deduplication_key",
+    );
+    expect(column?.options).toMatchObject({ type: "varchar", length: 255, nullable: true });
+    expect(index?.unique).toBe(true);
+    expect(index?.where).toBe('"deduplicationKey" IS NOT NULL');
+  });
   describe("[3.10-1] GET /notification/rules", () => {
     it("+SA 可查看全部规则", async () => {
       const { app, db, jwtService } = await buildTestHarness();

@@ -70,6 +70,10 @@ import { TaskSyncBinding } from "./modules/task-sync/entities/task-sync-binding.
 import { SyncOutbox } from "./modules/task-sync/entities/sync-outbox.entity";
 import { SyncRun } from "./modules/task-sync/entities/sync-run.entity";
 import { SyncConflict } from "./modules/task-sync/entities/sync-conflict.entity";
+import { SyncSnapshot } from "./modules/task-sync/entities/sync-snapshot.entity";
+import { SyncBatch } from "./modules/task-sync/entities/sync-batch.entity";
+import { SyncIncident } from "./modules/task-sync/entities/sync-incident.entity";
+import { SyncConflictResolution } from "./modules/task-sync/entities/sync-conflict-resolution.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -148,4 +152,8 @@ export const ALL_ENTITIES = [
   SyncOutbox,
   SyncRun,
   SyncConflict,
+  SyncSnapshot,
+  SyncBatch,
+  SyncIncident,
+  SyncConflictResolution,
 ] as const;
