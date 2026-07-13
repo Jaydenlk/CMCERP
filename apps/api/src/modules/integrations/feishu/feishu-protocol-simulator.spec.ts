@@ -1148,6 +1148,33 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     });
   });
 
+  it("normalizes an empty parent token on a top-level Wiki node to absence", async () => {
+    enqueueToken();
+    simulator.enqueue((_request, response) => {
+      sendJson(response, 200, {
+        code: 0,
+        msg: "success",
+        data: {
+          node: {
+            node_token: "wikcn-top-level",
+            obj_token: "doccn-top-level",
+            obj_type: "docx",
+            space_id: "space-a",
+            parent_node_token: "",
+          },
+        },
+      });
+    });
+    const { wiki } = clients();
+
+    await expect(wiki.getNode({ token: "wikcn-top-level" })).resolves.toEqual({
+      nodeToken: "wikcn-top-level",
+      objectToken: "doccn-top-level",
+      objectType: "docx",
+      spaceId: "space-a",
+    });
+  });
+
   it.each([
     ["missing field id", { field_name: "Field", type: 1 }],
     ["missing field name", { field_id: "fld-a", type: 1 }],

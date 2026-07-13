@@ -57,6 +57,9 @@ export interface FeishuWikiMoveNodeInput {
 
 function parseNodeRecord(node: Record<string, unknown>): FeishuWikiNode {
   const rawNodeType = optionalString(node, "node_type");
+  const parentNodeToken = node.parent_node_token === ""
+    ? undefined
+    : optionalString(node, "parent_node_token");
   if (rawNodeType !== undefined && rawNodeType !== "origin" && rawNodeType !== "shortcut") {
     throw invalidResponse();
   }
@@ -65,7 +68,7 @@ function parseNodeRecord(node: Record<string, unknown>): FeishuWikiNode {
     objectToken: requiredString(node, "obj_token"),
     objectType: requiredString(node, "obj_type"),
     spaceId: optionalString(node, "space_id"),
-    parentNodeToken: optionalString(node, "parent_node_token"),
+    parentNodeToken,
     ...(rawNodeType === undefined ? {} : { nodeType: rawNodeType }),
     ...(optionalString(node, "title") === undefined ? {} : { title: optionalString(node, "title") }),
     ...(optionalBoolean(node, "has_child") === undefined
