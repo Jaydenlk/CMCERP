@@ -34,6 +34,15 @@ export class TaskSyncTaskCommandPortError extends Error {
 export interface TaskSyncTaskCommandExecution {
   readonly taskId: string;
   readonly status: TaskStatus;
+  readonly updatedAt: Date;
+}
+
+function toTaskCommandExecution(task: {
+  readonly id: string;
+  readonly status: TaskStatus;
+  readonly updatedAt: Date;
+}): TaskSyncTaskCommandExecution {
+  return { taskId: task.id, status: task.status, updatedAt: task.updatedAt };
 }
 
 /**
@@ -63,7 +72,7 @@ export class TaskSyncTaskCommandPort {
         const result = await service.updateTask(editor.id, command.taskId, {
           ...command.patch,
         });
-        return { taskId: result.task.id, status: result.task.status };
+        return toTaskCommandExecution(result.task);
       }
       case "dispatch": {
         const result = await service.dispatchTask(editor.id, command.taskId, {
@@ -76,7 +85,7 @@ export class TaskSyncTaskCommandPort {
             : { requiredHeadcount: command.requiredHeadcount }),
           ...(command.role === undefined ? {} : { role: command.role }),
         });
-        return { taskId: result.task.id, status: result.task.status };
+        return toTaskCommandExecution(result.task);
       }
       case "respond_assignment": {
         await this.assertInvitedAssignment(
@@ -89,13 +98,13 @@ export class TaskSyncTaskCommandPort {
           decision: command.decision,
           ...(command.decision === "decline" ? { declineReason: command.declineReason } : {}),
         });
-        return { taskId: result.task.id, status: result.task.status };
+        return toTaskCommandExecution(result.task);
       }
       case "submit_for_review": {
         const result = await service.submitForReview(editor.id, command.taskId, {
           deliverableUrl: command.deliverableUrl,
         });
-        return { taskId: result.task.id, status: result.task.status };
+        return toTaskCommandExecution(result.task);
       }
       case "review": {
         const result = await service.reviewTask(editor.id, command.taskId, {
@@ -111,20 +120,20 @@ export class TaskSyncTaskCommandPort {
             "ERP 根据真实身份计算出的审核轮次与本次 Bitable 审核上下文不一致",
           );
         }
-        return { taskId: result.task.id, status: result.task.status };
+        return toTaskCommandExecution(result.task);
       }
       case "reassign": {
         const result = await service.reassignTask(editor.id, command.taskId, {
           newAssigneeMemberId: command.newAssigneeMemberId,
           reason: command.reason,
         });
-        return { taskId: result.task.id, status: result.task.status };
+        return toTaskCommandExecution(result.task);
       }
       case "cancel": {
         const result = await service.cancelTask(editor.id, command.taskId, {
           reason: command.reason,
         });
-        return { taskId: result.task.id, status: result.task.status };
+        return toTaskCommandExecution(result.task);
       }
     }
   }

@@ -255,7 +255,12 @@ describe("TaskSyncTaskCommandPort (real PostgreSQL transaction)", () => {
           ...draftCommand,
           confirmationActionLogId: confirmation.id,
         });
-        expect(result.status).toBe("accepted_in_progress");
+        const persistedTask = await manager.getRepository(Task).findOneByOrFail({ id: task.id });
+        expect(result).toEqual({
+          taskId: task.id,
+          status: "accepted_in_progress",
+          updatedAt: persistedTask.updatedAt,
+        });
         expect(await manager.getRepository(TaskAssignment).countBy({ taskId: task.id })).toBe(1);
         expect(await manager.getRepository(TaskStateLog).countBy({ taskId: task.id })).toBe(2);
         throw new RollbackProbe();
