@@ -8,6 +8,7 @@ import { SyncBatch } from "./entities/sync-batch.entity";
 import { SyncIncident } from "./entities/sync-incident.entity";
 import { SyncConflictResolution } from "./entities/sync-conflict-resolution.entity";
 import { AddTaskSyncReconciliationPersistence1783290000000 } from "../../migrations/1783290000000-add-task-sync-reconciliation-persistence";
+import { UpgradeTaskSyncSnapshotIdentity1783320000000 } from "../../migrations/1783320000000-upgrade-task-sync-snapshot-identity";
 import { TaskSyncBinding } from "./entities/task-sync-binding.entity";
 import { SyncRun } from "./entities/sync-run.entity";
 import { SyncOutbox } from "./entities/sync-outbox.entity";
@@ -209,12 +210,27 @@ describe("TaskSync reconciliation persistence", () => {
     ]);
   });
 
-  it("migration installs the composite current-snapshot foreign key", async () => {
+  it("the applied reconciliation migration retains its legacy snapshot and receipt contracts", async () => {
     const runner = new RecordingQueryRunner();
     await new AddTaskSyncReconciliationPersistence1783290000000().up(runner as QueryRunner);
     expect(runner.statements).toEqual(expect.arrayContaining([
+      expect.stringContaining('FOREIGN KEY ("currentSnapshotId") REFERENCES "sync_snapshots"("id")'),
+      expect.stringContaining(`NOT ("providerReceipt" ?| ARRAY['body','secret'])`),
+    ]));
+    expect(runner.statements).not.toEqual(expect.arrayContaining([
+      expect.stringContaining('UNIQUE INDEX "uq_sync_snapshots_identity"'),
+      expect.stringContaining('FOREIGN KEY ("currentSnapshotId", "id", "currentGeneration")'),
+      expect.stringContaining(`("providerReceipt" - 'resourceId' - 'revision') = '{}'::jsonb`),
+    ]));
+  });
+
+  it("the follow-up migration owns the composite snapshot and strict receipt upgrade", async () => {
+    const runner = new RecordingQueryRunner();
+    await new UpgradeTaskSyncSnapshotIdentity1783320000000().up(runner as QueryRunner);
+    expect(runner.statements).toEqual(expect.arrayContaining([
       expect.stringContaining('UNIQUE INDEX "uq_sync_snapshots_identity"'),
       expect.stringContaining('FOREIGN KEY ("currentSnapshotId", "id", "currentGeneration") REFERENCES "sync_snapshots"("id", "bindingId", "generation")'),
+      expect.stringContaining(`("providerReceipt" - 'resourceId' - 'revision') = '{}'::jsonb`),
     ]));
   });
 
