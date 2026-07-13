@@ -88,9 +88,11 @@ function sendJson(response: ServerResponse, status: number, body: unknown): void
 class ProviderServer {
   effects = 0;
   requests = 0;
+  readonly providerKeys: string[] = [];
   resendStatus = 200;
   resendConflictName: string | undefined;
   hold = false;
+  private disconnectAfterEffect = false;
   private readonly ledger = new Map<string, string>();
   private readonly held: Array<() => void> = [];
   private firstError?: unknown;
@@ -107,6 +109,9 @@ class ProviderServer {
       }
       this.requests += 1;
       if (request.url === "/emails") {
+        const key = request.headers["idempotency-key"];
+        if (typeof key !== "string") throw new Error("Missing Resend idempotency key");
+        this.providerKeys.push(key);
         if (this.resendConflictName !== undefined) {
           sendJson(response, 409, {
             name: this.resendConflictName,
@@ -118,8 +123,12 @@ class ProviderServer {
           sendJson(response, this.resendStatus, { name: "provider_error", message: "secret body" });
           return;
         }
-        const key = request.headers["idempotency-key"];
-        if (typeof key !== "string") throw new Error("Missing Resend idempotency key");
+        if (this.disconnectAfterEffect) {
+          this.disconnectAfterEffect = false;
+          this.recordEffect(key);
+          response.destroy();
+          return;
+        }
         this.respondWithLedger(key, response, false);
         return;
       }
@@ -148,9 +157,11 @@ class ProviderServer {
   reset(): void {
     this.effects = 0;
     this.requests = 0;
+    this.providerKeys.length = 0;
     this.resendStatus = 200;
     this.resendConflictName = undefined;
     this.hold = false;
+    this.disconnectAfterEffect = false;
     this.ledger.clear();
     this.held.length = 0;
     this.firstError = undefined;
@@ -158,6 +169,10 @@ class ProviderServer {
 
   release(): void {
     for (const complete of this.held.splice(0)) complete();
+  }
+
+  disconnectAfterNextEffect(): void {
+    this.disconnectAfterEffect = true;
   }
 
   assertHealthy(): void {
@@ -174,18 +189,22 @@ class ProviderServer {
   }
 
   private respondWithLedger(key: string, response: ServerResponse, feishu: boolean): void {
-    const existing = this.ledger.get(key);
-    const id = existing ?? `provider-${this.ledger.size + 1}`;
-    if (!existing) {
-      this.ledger.set(key, id);
-      this.effects += 1;
-    }
+    const id = this.recordEffect(key);
     const finish = (): void => {
       if (feishu) sendJson(response, 200, { code: 0, data: { message_id: id } });
       else sendJson(response, 200, { id });
     };
     if (this.hold) this.held.push(finish);
     else finish();
+  }
+
+  private recordEffect(key: string): string {
+    const existing = this.ledger.get(key);
+    if (existing) return existing;
+    const id = `provider-${this.ledger.size + 1}`;
+    this.ledger.set(key, id);
+    this.effects += 1;
+    return id;
   }
 }
 
@@ -513,6 +532,32 @@ describe("required notification executor and recovery (real PostgreSQL and HTTP)
       status: "processing",
       deliveryAttempts: 1,
     });
+  });
+
+  it("recovers an ambiguous Resend socket loss with the same provider key", async () => {
+    const [feishu, email] = await prepare();
+    await failWithoutProvider(feishu);
+    provider.disconnectAfterNextEffect();
+
+    await executor().execute(email.id);
+    const unknown = await row(email.id);
+    expect(unknown).toMatchObject({
+      status: "processing",
+      deliveryAttempts: 1,
+    });
+    expect(unknown.claimedBy).toEqual(expect.any(String));
+    expect(unknown.leaseUntil).not.toBeNull();
+    expect(provider.providerKeys).toEqual([email.providerIdempotencyKey]);
+    expect(provider.effects).toBe(1);
+
+    await expire(email.id);
+    await recovery().runOnce();
+    expect(await row(email.id)).toMatchObject({ status: "sent", deliveryAttempts: 2 });
+    expect(provider.providerKeys).toEqual([
+      email.providerIdempotencyKey,
+      email.providerIdempotencyKey,
+    ]);
+    expect(provider.effects).toBe(1);
   });
 
   it.each(["before_send", "after_effect"] as const)(
