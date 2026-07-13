@@ -161,4 +161,48 @@ describe("TaskSync reconciliation persistence", () => {
     await new AddTaskSyncReconciliationPersistence1783290000000().up(runner as QueryRunner);
     expect(runner.statements.some((sql) => sql.includes(fragment))).toBe(true);
   });
+
+  it("binds the current snapshot by snapshot id, binding id, and generation", () => {
+    const identity = getMetadataArgsStorage().indices.find(
+      (item) => item.target === SyncSnapshot && item.name === "uq_sync_snapshots_identity",
+    );
+    const joinColumns = getMetadataArgsStorage().joinColumns.filter(
+      (item) => item.target === TaskSyncBinding && item.propertyName === "currentSnapshot",
+    );
+    expect(identity?.unique).toBe(true);
+    expect(identity?.columns).toEqual(["id", "bindingId", "generation"]);
+    expect(joinColumns.map((item) => [item.name, item.referencedColumnName])).toEqual([
+      ["currentSnapshotId", "id"], ["id", "bindingId"], ["currentGeneration", "generation"],
+    ]);
+  });
+
+  it("migration installs the composite current-snapshot foreign key", async () => {
+    const runner = new RecordingQueryRunner();
+    await new AddTaskSyncReconciliationPersistence1783290000000().up(runner as QueryRunner);
+    expect(runner.statements).toEqual(expect.arrayContaining([
+      expect.stringContaining('UNIQUE INDEX "uq_sync_snapshots_identity"'),
+      expect.stringContaining('FOREIGN KEY ("currentSnapshotId", "id", "currentGeneration") REFERENCES "sync_snapshots"("id", "bindingId", "generation")'),
+    ]));
+  });
+
+  it("restricts provider receipts to typed resourceId and revision keys", () => {
+    const check = getMetadataArgsStorage().checks.find(
+      (item) => item.target === SyncOutbox && item.name === "chk_sync_outbox_provider_receipt_safe",
+    );
+    expect(check?.expression).toContain(`("providerReceipt" - 'resourceId' - 'revision') = '{}'::jsonb`);
+    expect(check?.expression).toContain(`jsonb_typeof("providerReceipt"->'resourceId') = 'string'::text`);
+    expect(check?.expression).toContain(`jsonb_typeof("providerReceipt"->'revision') = 'number'::text`);
+    expect(check?.expression).toContain(`~ '^(0|[1-9][0-9]*)$'`);
+  });
+
+  it("locks outbox before asserting emptiness and adding required columns", async () => {
+    const runner = new RecordingQueryRunner();
+    await new AddTaskSyncReconciliationPersistence1783290000000().up(runner as QueryRunner);
+    const lock = runner.statements.findIndex((sql) => sql === 'LOCK TABLE "sync_outbox" IN ACCESS EXCLUSIVE MODE');
+    const assertion = runner.statements.findIndex((sql) => sql.includes("sync_outbox must be empty"));
+    const requiredColumn = runner.statements.findIndex((sql) => sql.includes('ADD "runId" uuid NOT NULL'));
+    expect(lock).toBeGreaterThan(-1);
+    expect(assertion).toBeGreaterThan(lock);
+    expect(requiredColumn).toBeGreaterThan(assertion);
+  });
 });

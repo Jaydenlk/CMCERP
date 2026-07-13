@@ -88,7 +88,11 @@ export class TaskSyncBinding {
   currentSnapshotId!: string | null;
 
   @ManyToOne(() => SyncSnapshot, { onDelete: "RESTRICT", nullable: true })
-  @JoinColumn({ name: "currentSnapshotId", foreignKeyConstraintName: "FK_task_sync_bindings_currentSnapshotId" })
+  @JoinColumn([
+    { name: "currentSnapshotId", referencedColumnName: "id", foreignKeyConstraintName: "FK_task_sync_bindings_currentSnapshotIdentity" },
+    { name: "id", referencedColumnName: "bindingId" },
+    { name: "currentGeneration", referencedColumnName: "generation" },
+  ])
   currentSnapshot!: SyncSnapshot | null;
 
   @Column({ type: "int", default: 0 })

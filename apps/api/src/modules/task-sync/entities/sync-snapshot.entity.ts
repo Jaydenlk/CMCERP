@@ -11,6 +11,7 @@ export interface NormalizedFields { readonly schemaVersion: 1; readonly fields: 
 @Check("chk_sync_snapshot_normalized_fields_shape", `jsonb_typeof("normalizedFields") = 'object' AND "normalizedFields"->>'schemaVersion' = '1' AND jsonb_typeof("normalizedFields"->'fields') = 'object'`)
 @Check("chk_sync_snapshot_hashes_sha256", '("bodySha256" IS NULL OR "bodySha256" ~ \'^[0-9a-f]{64}$\') AND "bitableFingerprint" ~ \'^[0-9a-f]{64}$\'')
 @Index("uq_sync_snapshots_binding_generation", ["bindingId", "generation"], { unique: true })
+@Index("uq_sync_snapshots_identity", ["id", "bindingId", "generation"], { unique: true })
 export class SyncSnapshot {
   @PrimaryGeneratedColumn("uuid") id!: string;
   @Column({ type: "uuid" }) bindingId!: string;
