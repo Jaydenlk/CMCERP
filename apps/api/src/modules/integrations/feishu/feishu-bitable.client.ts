@@ -73,6 +73,14 @@ export interface FeishuBitableUpdateInput {
   readonly tableId: string;
   readonly recordId: string;
   readonly fields: FeishuBitableWriteFields;
+  readonly signal?: AbortSignal;
+}
+
+export interface FeishuBitableGetRecordInput {
+  readonly appToken: string;
+  readonly tableId: string;
+  readonly recordId: string;
+  readonly signal?: AbortSignal;
 }
 
 export interface FeishuBitableFieldLocation {
@@ -154,9 +162,9 @@ function readFieldValue(value: unknown): FeishuBitableReadFieldValue {
 
 function parseFields(value: unknown): FeishuBitableReadFields {
   if (!isRecord(value)) throw invalidResponse();
-  const fields: Record<string, FeishuBitableReadFieldValue> = {};
-  for (const [name, rawValue] of Object.entries(value)) fields[name] = readFieldValue(rawValue);
-  return fields;
+  return Object.fromEntries(
+    Object.entries(value).map(([name, rawValue]) => [name, readFieldValue(rawValue)]),
+  );
 }
 
 function parseRecord(value: unknown): FeishuBitableRecord {
@@ -253,11 +261,11 @@ function parseField(value: unknown): FeishuBitableField {
 }
 
 function fieldsBody(fields: FeishuBitableWriteFields): FeishuJsonObject {
-  const serialized: Record<string, FeishuJsonValue> = {};
-  for (const [name, value] of Object.entries(fields)) {
-    serialized[name] = serializeFieldValue(value);
-  }
-  return { fields: serialized };
+  return {
+    fields: Object.fromEntries(
+      Object.entries(fields).map(([name, value]) => [name, serializeFieldValue(value)]),
+    ),
+  };
 }
 
 function searchBody(input: FeishuBitableSearchInput): FeishuJsonObject {
@@ -407,6 +415,21 @@ export class FeishuBitableClient {
     return parseRecord(requiredRecord(requiredRecord(payload, "data"), "record"));
   }
 
+  async getRecord(input: FeishuBitableGetRecordInput): Promise<FeishuBitableRecord> {
+    const payload = await authenticatedRequest({
+      baseUrl: new URL(this.baseUrlHref),
+      auth: this.auth,
+      timeoutMs: this.timeoutMs,
+      method: "GET",
+      path: `bitable/v1/apps/${encodeURIComponent(input.appToken)}/tables/${encodeURIComponent(input.tableId)}/records/${encodeURIComponent(input.recordId)}`,
+      query: { user_id_type: "open_id" },
+      signal: input.signal,
+    });
+    const record = parseRecord(requiredRecord(requiredRecord(payload, "data"), "record"));
+    if (record.recordId !== input.recordId) throw invalidResponse();
+    return record;
+  }
+
   async updateRecord(input: FeishuBitableUpdateInput): Promise<FeishuBitableRecord> {
     const payload = await authenticatedRequest({
       baseUrl: new URL(this.baseUrlHref),
@@ -419,7 +442,10 @@ export class FeishuBitableClient {
         user_id_type: "open_id",
       },
       body: fieldsBody(input.fields),
+      signal: input.signal,
     });
-    return parseRecord(requiredRecord(requiredRecord(payload, "data"), "record"));
+    const record = parseRecord(requiredRecord(requiredRecord(payload, "data"), "record"));
+    if (record.recordId !== input.recordId) throw invalidResponse();
+    return record;
   }
 }

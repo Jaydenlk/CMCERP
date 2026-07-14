@@ -31,6 +31,7 @@ export interface FeishuDocxCreateTextChildrenInput {
   readonly revisionId: number;
   readonly clientToken: string;
   readonly blocks: readonly string[];
+  readonly signal?: AbortSignal;
 }
 
 export interface FeishuDocxDeleteChildrenInput {
@@ -40,6 +41,7 @@ export interface FeishuDocxDeleteChildrenInput {
   readonly clientToken: string;
   readonly startIndex: number;
   readonly endIndex: number;
+  readonly signal?: AbortSignal;
 }
 
 function parseDocument(payload: unknown): FeishuDocument {
@@ -237,8 +239,28 @@ export class FeishuDocxClient {
     );
   }
 
-  async readDocumentBody(documentId: string): Promise<FeishuDocxBody> {
-    const document = await this.getDocument(documentId);
+  async readDocumentBody(documentId: string, signal?: AbortSignal): Promise<FeishuDocxBody> {
+    const document = await this.getDocument(documentId, signal);
+    return this.readDocumentBodyAtDocument(document, signal);
+  }
+
+  async readDocumentBodyAtRevision(
+    documentId: string,
+    revisionId: number,
+    signal?: AbortSignal,
+  ): Promise<FeishuDocxBody> {
+    if (!Number.isSafeInteger(revisionId) || revisionId < 0) {
+      throw new Error("Docx revision must be a non-negative safe integer");
+    }
+    const current = await this.getDocument(documentId, signal);
+    return this.readDocumentBodyAtDocument({ ...current, revisionId }, signal);
+  }
+
+  private async readDocumentBodyAtDocument(
+    document: FeishuDocument,
+    signal?: AbortSignal,
+  ): Promise<FeishuDocxBody> {
+    const documentId = document.documentId;
     const blocks: FeishuDocxBlock[] = [];
     const imageUrls: Record<string, string> = {};
     const seenPageTokens = new Set<string>();
@@ -254,6 +276,7 @@ export class FeishuDocxClient {
           document_revision_id: String(document.revisionId),
           page_token: pageToken,
         },
+        signal,
       });
       const data = requiredRecord(payload, "data");
       blocks.push(...requiredArray(data, "items").map(parseBlock));
@@ -297,6 +320,7 @@ export class FeishuDocxClient {
         client_token: requireUuidV4(input.clientToken),
       },
       body: { children: input.blocks.map(textChild), index: 0 },
+      signal: input.signal,
     });
     return {
       revisionId: requiredNumber(requiredRecord(payload, "data"), "document_revision_id"),
@@ -319,6 +343,7 @@ export class FeishuDocxClient {
         client_token: clientToken,
       },
       body: { start_index: input.startIndex, end_index: input.endIndex },
+      signal: input.signal,
     });
     return {
       revisionId: requiredNumber(requiredRecord(payload, "data"), "document_revision_id"),

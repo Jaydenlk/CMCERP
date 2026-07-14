@@ -20,6 +20,7 @@ export interface FeishuWikiClientOptions {
 export interface FeishuWikiGetNodeInput {
   readonly token: string;
   readonly objectType?: "wiki" | "docx";
+  readonly signal?: AbortSignal;
 }
 
 export interface FeishuWikiCreateOriginNodeInput {
@@ -53,6 +54,7 @@ export interface FeishuWikiMoveNodeInput {
   readonly nodeToken: string;
   readonly targetSpaceId: string;
   readonly targetParentNodeToken: string;
+  readonly signal?: AbortSignal;
 }
 
 function parseNodeRecord(node: Record<string, unknown>): FeishuWikiNode {
@@ -103,6 +105,7 @@ export class FeishuWikiClient {
         method: "GET",
         path: "wiki/v2/spaces/get_node",
         query: { token: input.token, obj_type: input.objectType },
+        signal: input.signal,
       }),
     );
   }
@@ -162,7 +165,7 @@ export class FeishuWikiClient {
   }
 
   async moveNode(input: FeishuWikiMoveNodeInput): Promise<FeishuWikiNode> {
-    return parseNode(
+    const node = parseNode(
       await authenticatedRequest({
         baseUrl: new URL(this.baseUrlHref),
         auth: this.auth,
@@ -173,7 +176,14 @@ export class FeishuWikiClient {
           target_parent_token: input.targetParentNodeToken,
           target_space_id: input.targetSpaceId,
         },
+        signal: input.signal,
       }),
     );
+    if (
+      node.nodeToken !== input.nodeToken
+      || node.spaceId !== input.targetSpaceId
+      || node.parentNodeToken !== input.targetParentNodeToken
+    ) throw invalidResponse();
+    return node;
   }
 }
