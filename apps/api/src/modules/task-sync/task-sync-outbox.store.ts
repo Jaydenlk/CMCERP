@@ -247,6 +247,16 @@ function decodeTerminalFailures(
   );
 }
 
+function decodeTerminalFailure(
+  value: unknown,
+): TaskSyncUnreportedTerminalFailure | null {
+  const failures = decodeTerminalFailures(value);
+  if (failures.length > 1) {
+    throw new Error("TaskSync Outbox terminal failure result is invalid");
+  }
+  return failures[0] ?? null;
+}
+
 function decodeTerminalFailureMark(value: unknown, outboxId: string): boolean {
   const rows = commandRows(value);
   if (!Array.isArray(rows)) {
@@ -416,6 +426,31 @@ const LEASE_EXPIRED_ERROR = TaskSyncOutboxExecutionError.create({
 @Injectable()
 export class TaskSyncOutboxStore {
   constructor(private readonly dataSource: DataSource) {}
+
+  async getUnreportedTerminalFailure(
+    outboxId: string,
+  ): Promise<TaskSyncUnreportedTerminalFailure | null> {
+    const id = requireUuid(outboxId, "outboxId");
+    const rows: unknown = await this.dataSource.query(
+      `SELECT
+         "outbox"."id" AS "outboxId",
+         "outbox"."bindingId" AS "bindingId",
+         "outbox"."runId" AS "runId",
+         "outbox"."attempts" AS "attempt",
+         "outbox"."operation"::text AS "operation",
+         "outbox"."payload" AS "payload",
+         "outbox"."lastErrorKind" AS "errorKind",
+         "outbox"."lastErrorRetriable" AS "errorRetriable",
+         "outbox"."processedAt" AS "processedAt",
+         "outbox"."createdAt" AS "createdAt"
+       FROM "sync_outbox" AS "outbox"
+       WHERE "outbox"."id" = $1::uuid
+         AND "outbox"."status" = 'failed'
+         AND "outbox"."terminalFailureReportedAt" IS NULL`,
+      [id],
+    );
+    return decodeTerminalFailure(rows);
+  }
 
   async listUnreportedTerminalFailures(
     batchSize: number,

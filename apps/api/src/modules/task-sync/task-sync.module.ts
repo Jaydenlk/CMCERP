@@ -21,6 +21,7 @@ import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
 import { TaskSyncIncidentRecipientsService } from "./task-sync-incident-recipients.service";
 import { NotificationModule } from "../notification/notification.module";
 import { TaskSyncIncidentService } from "./task-sync-incident.service";
+import { TaskSyncTerminalFailureSinkService } from "./task-sync-terminal-failure.sink";
 
 @Module({
   imports: [
@@ -49,6 +50,7 @@ import { TaskSyncIncidentService } from "./task-sync-incident.service";
     TaskSyncOutboxStore,
     TaskSyncIncidentRecipientsService,
     TaskSyncIncidentService,
+    TaskSyncTerminalFailureSinkService,
   ],
   exports: [
     TypeOrmModule,
@@ -56,6 +58,7 @@ import { TaskSyncIncidentService } from "./task-sync-incident.service";
     TaskSyncOutboxStore,
     TaskSyncIncidentRecipientsService,
     TaskSyncIncidentService,
+    TaskSyncTerminalFailureSinkService,
   ],
 })
 export class TaskSyncModule {}

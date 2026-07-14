@@ -28,6 +28,8 @@ import { SyncIncident } from "../src/modules/task-sync/entities/sync-incident.en
 import { TaskSyncBinding } from "../src/modules/task-sync/entities/task-sync-binding.entity";
 import { TaskSyncIncidentRecipientsService } from "../src/modules/task-sync/task-sync-incident-recipients.service";
 import { TaskSyncIncidentService } from "../src/modules/task-sync/task-sync-incident.service";
+import { TaskSyncOutboxStore } from "../src/modules/task-sync/task-sync-outbox.store";
+import { TaskSyncTerminalFailureSinkService } from "../src/modules/task-sync/task-sync-terminal-failure.sink";
 
 function databaseUrl(): string {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
@@ -131,6 +133,7 @@ describe("TaskSyncIncidentService (real PostgreSQL + local HTTP)", () => {
   let database: string;
   let provider: IncidentProviderServer;
   let service: TaskSyncIncidentService;
+  let terminalSink: TaskSyncTerminalFailureSinkService;
 
   beforeAll(async () => {
     database = `task_sync_incident_${randomUUID().replaceAll("-", "")}`;
@@ -218,6 +221,10 @@ describe("TaskSyncIncidentService (real PostgreSQL + local HTTP)", () => {
       ),
       notifications,
     );
+    terminalSink = new TaskSyncTerminalFailureSinkService(
+      new TaskSyncOutboxStore(dataSource),
+      service,
+    );
   });
 
   afterEach(async () => {
@@ -229,7 +236,9 @@ describe("TaskSyncIncidentService (real PostgreSQL + local HTTP)", () => {
     );
     await provider.close();
     await dataSource.query(
-      `TRUNCATE "sync_incidents", "notification_records", "im_account_bindings", "role_assignments", "members" CASCADE`,
+      `TRUNCATE "sync_outbox", "sync_runs", "sync_incidents", "notification_records",
+        "task_sync_bindings", "tasks", "task_types", "im_account_bindings",
+        "role_assignments", "members" CASCADE`,
     );
   });
 
@@ -287,6 +296,54 @@ describe("TaskSyncIncidentService (real PostgreSQL + local HTTP)", () => {
        BEFORE INSERT ON "notification_records"
        FOR EACH ROW EXECUTE FUNCTION "test_block_notification_insert"()`,
     );
+  }
+
+  async function seedTerminalOutbox(): Promise<string> {
+    const memberId = await seedChair();
+    const taskTypeId = randomUUID();
+    const taskId = randomUUID();
+    const bindingId = randomUUID();
+    const runId = randomUUID();
+    const outboxId = randomUUID();
+    await dataSource.query(
+      `INSERT INTO "task_types" ("id", "code", "displayName", "deliveryReviewMode")
+       VALUES ($1, $2, 'Incident Type', 'department_head_only')`,
+      [taskTypeId, `incident-${taskTypeId}`],
+    );
+    await dataSource.query(
+      `INSERT INTO "tasks" (
+        "id", "taskNo", "title", "taskTypeId", "shootStartAt", "shootLocation",
+        "deliverableType", "deliverableDeadline", "priority", "sourceChannel",
+        "createdByMemberId"
+      ) VALUES (
+        $1, $2, 'Incident Task', $3, clock_timestamp(), 'test', 'document',
+        clock_timestamp() + interval '1 day', 'medium', 'web_manual', $4
+      )`,
+      [taskId, `TASK-${taskId}`, taskTypeId, memberId],
+    );
+    await dataSource.query(
+      `INSERT INTO "task_sync_bindings" ("id", "taskId") VALUES ($1, $2)`,
+      [bindingId, taskId],
+    );
+    await dataSource.query(
+      `INSERT INTO "sync_runs" ("id", "bindingId", "scope", "source")
+       VALUES ($1, $2, 'full', 'system')`,
+      [runId, bindingId],
+    );
+    await dataSource.query(
+      `INSERT INTO "sync_outbox" (
+        "id", "bindingId", "runId", "generation", "desiredPatch", "operation",
+        "payload", "idempotencyKey", "status", "attempts", "lastErrorSummary",
+        "lastErrorKind", "lastErrorRetriable", "processedAt"
+      ) VALUES (
+        $1, $2, $3, 1, '{"title":"safe"}'::jsonb, 'upsert',
+        '{"operation":"upsert","target":"document","changedFields":["title"]}'::jsonb,
+        $4, 'failed', 4, 'Task sync provider request failed (forbidden)',
+        'forbidden', true, clock_timestamp()
+      )`,
+      [outboxId, bindingId, runId, `outbox-${outboxId}`],
+    );
+    return outboxId;
   }
 
   async function unblockNotificationInserts(): Promise<void> {
@@ -445,5 +502,45 @@ describe("TaskSyncIncidentService (real PostgreSQL + local HTTP)", () => {
     expect(await dataSource.getRepository(NotificationRecord).count()).toBe(0);
     expect(provider.feishuEffects).toBe(0);
     expect(provider.emailEffects).toBe(0);
+  });
+
+  it("reports a terminal Outbox once and marks it only after durable required deliveries", async () => {
+    const outboxId = await seedTerminalOutbox();
+    await terminalSink.reportTerminalFailure(outboxId);
+    const outboxRows = (await dataSource.query(
+      `SELECT "terminalFailureReportedAt" FROM "sync_outbox" WHERE "id"=$1`,
+      [outboxId],
+    )) as Array<{ readonly terminalFailureReportedAt: Date | null }>;
+    expect(outboxRows[0]?.terminalFailureReportedAt).toBeInstanceOf(Date);
+    expect(await dataSource.getRepository(SyncIncident).count()).toBe(1);
+    expect(await dataSource.getRepository(NotificationRecord).count()).toBe(2);
+    await terminalSink.reportTerminalFailure(outboxId);
+    expect(provider.feishuEffects).toBe(1);
+    expect(provider.emailEffects).toBe(1);
+  });
+
+  it("leaves the marker null across a notification crash and repairs it on the bounded scan", async () => {
+    const outboxId = await seedTerminalOutbox();
+    await blockNotificationInserts();
+    await expect(terminalSink.reportTerminalFailure(outboxId)).rejects.toThrow(
+      "test notification insert blocked",
+    );
+    const before = (await dataSource.query(
+      `SELECT "terminalFailureReportedAt" FROM "sync_outbox" WHERE "id"=$1`,
+      [outboxId],
+    )) as Array<{ readonly terminalFailureReportedAt: Date | null }>;
+    expect(before[0]?.terminalFailureReportedAt).toBeNull();
+    expect(await dataSource.getRepository(SyncIncident).count()).toBe(1);
+    await unblockNotificationInserts();
+
+    await expect(terminalSink.reconcileMissedTerminalFailures(10)).resolves.toBe(1);
+    const after = (await dataSource.query(
+      `SELECT "terminalFailureReportedAt" FROM "sync_outbox" WHERE "id"=$1`,
+      [outboxId],
+    )) as Array<{ readonly terminalFailureReportedAt: Date | null }>;
+    expect(after[0]?.terminalFailureReportedAt).toBeInstanceOf(Date);
+    expect(await dataSource.getRepository(NotificationRecord).count()).toBe(2);
+    expect(provider.feishuEffects).toBe(1);
+    expect(provider.emailEffects).toBe(1);
   });
 });

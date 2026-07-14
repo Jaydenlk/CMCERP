@@ -19,6 +19,10 @@ import {
   TaskSyncOutboxQueue,
 } from "./task-sync-outbox.queue";
 import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
+import {
+  TASK_SYNC_TERMINAL_FAILURE_SINK,
+  type TaskSyncTerminalFailureSink,
+} from "./task-sync-terminal-failure.sink";
 
 function requireNextAttempt(attempt: number): 2 | 3 | 4 {
   const candidate = attempt + 1;
@@ -78,6 +82,8 @@ export class TaskSyncOutboxWorker extends WorkerHost {
     private readonly executor: TaskSyncOutboxExecutionPort,
     @Inject(TASK_SYNC_WORKER_CONFIG)
     private readonly config: TaskSyncWorkerConfig,
+    @Inject(TASK_SYNC_TERMINAL_FAILURE_SINK)
+    private readonly terminalFailures: TaskSyncTerminalFailureSink,
   ) {
     super();
   }
@@ -113,6 +119,11 @@ export class TaskSyncOutboxWorker extends WorkerHost {
           dbNow: settlement.dbNow,
           nextAttemptAt: settlement.nextAttemptAt,
         });
+      }
+      if (settlement?.status === "failed") {
+        await this.terminalFailures.reportTerminalFailure(
+          settlement.outboxId,
+        );
       }
       return;
     }

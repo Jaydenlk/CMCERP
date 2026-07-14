@@ -2,6 +2,7 @@ import { BullModule } from "@nestjs/bullmq";
 import {
   Module,
   type DynamicModule,
+  type ModuleMetadata,
   type Provider,
 } from "@nestjs/common";
 import type {
@@ -20,11 +21,17 @@ import {
 import { TaskSyncOutboxRecoveryService } from "./task-sync-outbox-recovery.service";
 import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
 import { TaskSyncOutboxWorker } from "./task-sync.worker";
+import {
+  TASK_SYNC_TERMINAL_FAILURE_SINK,
+  type TaskSyncTerminalFailureSink,
+} from "./task-sync-terminal-failure.sink";
 
 export interface TaskSyncWorkerModuleOptions {
   readonly config: TaskSyncWorkerConfig;
   readonly bullPrefix: string;
+  readonly imports: NonNullable<ModuleMetadata["imports"]>;
   readonly executorProvider: Provider<TaskSyncOutboxExecutionPort>;
+  readonly terminalFailureSinkProvider: Provider<TaskSyncTerminalFailureSink>;
 }
 
 function requireExecutorProvider(
@@ -38,6 +45,22 @@ function requireExecutorProvider(
   ) {
     throw new Error(
       "TaskSyncWorkerModule requires an explicit TaskSync Outbox executor provider",
+    );
+  }
+  return provider;
+}
+
+function requireTerminalFailureSinkProvider(
+  provider: Provider<TaskSyncTerminalFailureSink>,
+): Provider<TaskSyncTerminalFailureSink> {
+  if (
+    typeof provider !== "object" ||
+    provider === null ||
+    !("provide" in provider) ||
+    provider.provide !== TASK_SYNC_TERMINAL_FAILURE_SINK
+  ) {
+    throw new Error(
+      "TaskSyncWorkerModule requires an explicit terminal failure sink provider",
     );
   }
   return provider;
@@ -57,6 +80,7 @@ export class TaskSyncWorkerModule {
     return {
       module: TaskSyncWorkerModule,
       imports: [
+        ...options.imports,
         BullModule.forRoot(TASK_SYNC_OUTBOX_BULL_CONFIG_KEY, {
           connection: { url: redisUrl },
           prefix: requirePrefix(options.bullPrefix),
@@ -72,6 +96,9 @@ export class TaskSyncWorkerModule {
           useValue: options.config,
         },
         requireExecutorProvider(options.executorProvider),
+        requireTerminalFailureSinkProvider(
+          options.terminalFailureSinkProvider,
+        ),
         TaskSyncOutboxStore,
         TaskSyncOutboxQueue,
         TaskSyncOutboxWorker,
