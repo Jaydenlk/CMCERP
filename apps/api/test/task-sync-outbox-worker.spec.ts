@@ -34,6 +34,7 @@ import {
   TASK_SYNC_TERMINAL_FAILURE_SINK,
   type TaskSyncTerminalFailureSink,
 } from "../src/modules/task-sync/task-sync-terminal-failure.sink";
+import { seedInitialTaskSyncCandidateRun } from "../test-support/task-sync-reconciliation-fixture";
 
 interface SeededOutbox {
   readonly outboxId: string;
@@ -434,10 +435,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
       `INSERT INTO "task_sync_bindings" ("id", "taskId") VALUES ($1, $2)`,
       [bindingId, taskId],
     );
-    await setup.query(
-      `INSERT INTO "sync_runs" ("id", "bindingId", "scope", "source") VALUES ($1, $2, 'full', 'system')`,
-      [runId, bindingId],
-    );
+    await seedInitialTaskSyncCandidateRun(setup, { bindingId, runId });
     await setup.query(
       `INSERT INTO "sync_outbox" (
          "id", "bindingId", "runId", "generation", "desiredPatch", "operation", "payload", "idempotencyKey"
