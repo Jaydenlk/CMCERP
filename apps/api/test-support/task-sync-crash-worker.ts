@@ -10,6 +10,20 @@ import {
   type TaskSyncOutboxExecutionResult,
 } from "../src/modules/task-sync/task-sync-outbox-contracts";
 import { TaskSyncWorkerModule } from "../src/modules/task-sync/task-sync-worker.module";
+import {
+  TASK_SYNC_TERMINAL_FAILURE_SINK,
+  type TaskSyncTerminalFailureSink,
+} from "../src/modules/task-sync/task-sync-terminal-failure.sink";
+
+class CrashWorkerTerminalFailureSink implements TaskSyncTerminalFailureSink {
+  reportTerminalFailure(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  reconcileMissedTerminalFailures(): Promise<number> {
+    return Promise.resolve(0);
+  }
+}
 
 function required(name: string): string {
   const value = process.env[name]?.trim();
@@ -83,9 +97,14 @@ async function main(): Promise<void> {
       TaskSyncWorkerModule.register({
         config,
         bullPrefix: required("TASK_SYNC_CRASH_BULL_PREFIX"),
+        imports: [],
         executorProvider: {
           provide: TASK_SYNC_OUTBOX_EXECUTION_PORT,
           useValue: executor,
+        },
+        terminalFailureSinkProvider: {
+          provide: TASK_SYNC_TERMINAL_FAILURE_SINK,
+          useValue: new CrashWorkerTerminalFailureSink(),
         },
       }),
     ],

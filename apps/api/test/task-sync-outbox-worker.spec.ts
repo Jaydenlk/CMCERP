@@ -30,6 +30,10 @@ import { TaskSyncWorkerModule } from "../src/modules/task-sync/task-sync-worker.
 import { TaskSyncOutboxWorker } from "../src/modules/task-sync/task-sync.worker";
 import { taskSyncOutboxJobId } from "../src/modules/task-sync/task-sync-outbox-policy";
 import { TaskSyncModule } from "../src/modules/task-sync/task-sync.module";
+import {
+  TASK_SYNC_TERMINAL_FAILURE_SINK,
+  type TaskSyncTerminalFailureSink,
+} from "../src/modules/task-sync/task-sync-terminal-failure.sink";
 
 interface SeededOutbox {
   readonly outboxId: string;
@@ -42,6 +46,31 @@ interface WorkerContext {
   readonly queue: Queue;
   readonly outboxQueue: TaskSyncOutboxQueue;
   readonly recovery: TaskSyncOutboxRecoveryService;
+  readonly terminalFailures: RecordingTerminalFailureSink;
+}
+
+class RecordingTerminalFailureSink implements TaskSyncTerminalFailureSink {
+  readonly reported: string[] = [];
+  reconciliationCalls = 0;
+
+  async reportTerminalFailure(outboxId: string): Promise<void> {
+    this.reported.push(outboxId);
+  }
+
+  async reconcileMissedTerminalFailures(): Promise<number> {
+    this.reconciliationCalls += 1;
+    return 0;
+  }
+}
+
+class NonRetriableExecutor implements TaskSyncOutboxExecutionPort {
+  execute(): Promise<never> {
+    throw TaskSyncOutboxExecutionError.create({
+      source: "provider",
+      kind: "forbidden",
+      retriable: false,
+    });
+  }
 }
 
 interface WorkerTiming {
@@ -339,6 +368,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
         timing.recoveryBatchSize ?? 100,
       ),
     });
+    const terminalFailures = new RecordingTerminalFailureSink();
     const module = await Test.createTestingModule({
       imports: [
         TypeOrmModule.forRoot({
@@ -351,9 +381,14 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
         TaskSyncWorkerModule.register({
           config,
           bullPrefix,
+          imports: [],
           executorProvider: {
             provide: TASK_SYNC_OUTBOX_EXECUTION_PORT,
             useValue: executor,
+          },
+          terminalFailureSinkProvider: {
+            provide: TASK_SYNC_TERMINAL_FAILURE_SINK,
+            useValue: terminalFailures,
           },
         }),
       ],
@@ -364,6 +399,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
       queue: module.get<Queue>(getQueueToken(TASK_SYNC_OUTBOX_QUEUE_NAME)),
       outboxQueue: module.get(TaskSyncOutboxQueue),
       recovery: module.get(TaskSyncOutboxRecoveryService),
+      terminalFailures,
     };
     contexts.push(context);
     return context;
@@ -617,9 +653,14 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     const registered = TaskSyncWorkerModule.register({
       config,
       bullPrefix,
+      imports: [],
       executorProvider: {
         provide: TASK_SYNC_OUTBOX_EXECUTION_PORT,
         useValue: new SocketExecutor(endpoint),
+      },
+      terminalFailureSinkProvider: {
+        provide: TASK_SYNC_TERMINAL_FAILURE_SINK,
+        useValue: new RecordingTerminalFailureSink(),
       },
     });
     expect(registered.imports ?? []).not.toContain(TaskSyncModule);
@@ -777,6 +818,23 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
       expect(job?.opts.backoff).toBeUndefined();
     }
     expect(socketCalls).toHaveLength(3);
+    expect(context.terminalFailures.reported).toEqual([]);
+  });
+
+  it("reports a non-retriable terminal settlement through the required sink", async () => {
+    const context = await createWorkerContext(new NonRetriableExecutor());
+    const seeded = await seedPendingOutbox();
+    await context.recovery.runOnce();
+    await waitFor(async () => {
+      const row = singleRow(
+        await setup.query(
+          `SELECT "status" FROM "sync_outbox" WHERE "id"=$1`,
+          [seeded.outboxId],
+        ),
+      );
+      return row.status === "failed";
+    });
+    expect(context.terminalFailures.reported).toEqual([seeded.outboxId]);
   });
 
   it("moves a real short-delay Bull probe from delayed to active", async () => {
@@ -870,6 +928,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     );
     expect(staleSettlement).toBeNull();
     expect(socketCalls).toHaveLength(0);
+    expect(context.terminalFailures.reported).toEqual([]);
   });
 
   it("treats stale, future and early Bull jobs as no-ops then repairs the legitimate delayed wakeup", async () => {
@@ -911,6 +970,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     );
     expect(noOpRow).toMatchObject({ status: "retry_wait", attempts: 1 });
     expect(socketCalls).toHaveLength(0);
+    expect(context.terminalFailures.reported).toEqual([]);
 
     await context.recovery.runOnce();
     const repaired = await context.queue.getJob(taskSyncOutboxJobId(seeded.outboxId, 2));
@@ -948,6 +1008,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
       "attempt must be an integer from 1 through 4",
     );
     expect(socketCalls).toHaveLength(0);
+    expect(context.terminalFailures.reported).toEqual([seeded.outboxId]);
   });
 
   it("repairs multiple PostgreSQL-only batches but bounds each recovery tick", async () => {
@@ -1262,12 +1323,33 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
       TaskSyncWorkerModule.register({
         config,
         bullPrefix,
+        imports: [],
         executorProvider: {
           provide: Symbol("wrong-executor-token"),
           useValue: new SocketExecutor(endpoint),
         },
+        terminalFailureSinkProvider: {
+          provide: TASK_SYNC_TERMINAL_FAILURE_SINK,
+          useValue: new RecordingTerminalFailureSink(),
+        },
       }),
     ).toThrow("requires an explicit TaskSync Outbox executor provider");
+
+    expect(() =>
+      TaskSyncWorkerModule.register({
+        config,
+        bullPrefix,
+        imports: [],
+        executorProvider: {
+          provide: TASK_SYNC_OUTBOX_EXECUTION_PORT,
+          useValue: new SocketExecutor(endpoint),
+        },
+        terminalFailureSinkProvider: {
+          provide: Symbol("wrong-terminal-sink-token"),
+          useValue: new RecordingTerminalFailureSink(),
+        },
+      }),
+    ).toThrow("requires an explicit terminal failure sink provider");
 
     const context = await createWorkerContext();
     await context.module.get(TaskSyncOutboxWorker).worker.waitUntilReady();

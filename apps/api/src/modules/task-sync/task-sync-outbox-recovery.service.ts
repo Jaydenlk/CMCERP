@@ -12,6 +12,10 @@ import {
   TaskSyncOutboxQueue,
 } from "./task-sync-outbox.queue";
 import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
+import {
+  TASK_SYNC_TERMINAL_FAILURE_SINK,
+  type TaskSyncTerminalFailureSink,
+} from "./task-sync-terminal-failure.sink";
 
 const TASK_SYNC_OUTBOX_RECOVERY_MAX_BATCHES = 10;
 
@@ -29,6 +33,8 @@ export class TaskSyncOutboxRecoveryService
     private readonly wakeups: TaskSyncOutboxQueue,
     @Inject(TASK_SYNC_WORKER_CONFIG)
     private readonly config: TaskSyncWorkerConfig,
+    @Inject(TASK_SYNC_TERMINAL_FAILURE_SINK)
+    private readonly terminalFailures: TaskSyncTerminalFailureSink,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -71,6 +77,13 @@ export class TaskSyncOutboxRecoveryService
       const recovered = await this.store.recoverExpiredLeases(
         batchSize,
       );
+      for (const settlement of recovered) {
+        if (settlement.status === "failed") {
+          await this.terminalFailures.reportTerminalFailure(
+            settlement.outboxId,
+          );
+        }
+      }
       recoveredCount += recovered.length;
       remainingItems -= recovered.length;
       if (recovered.length < batchSize) break;
@@ -89,6 +102,9 @@ export class TaskSyncOutboxRecoveryService
       for (const wakeup of batch) await this.wakeups.enqueue(wakeup);
       if (batch.length < this.config.recoveryBatchSize) break;
     }
+    await this.terminalFailures.reconcileMissedTerminalFailures(
+      this.config.recoveryBatchSize,
+    );
     if (recoveredCount > 0 || wakeups.length > 0) {
       this.logger.log(
         `TaskSync Outbox recovery recovered=${recoveredCount} wakeups=${wakeups.length}`,
