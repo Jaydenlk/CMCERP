@@ -19,10 +19,13 @@ import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { TaskSyncTaskCommandPort } from "./task-sync-task-command.port";
 import { TaskSyncOutboxStore } from "./task-sync-outbox.store";
 import { TaskSyncIncidentRecipientsService } from "./task-sync-incident-recipients.service";
+import { NotificationModule } from "../notification/notification.module";
+import { TaskSyncIncidentService } from "./task-sync-incident.service";
 
 @Module({
   imports: [
     TaskModule,
+    NotificationModule,
     TypeOrmModule.forFeature([
       TaskSyncBinding,
       SyncOutbox,
@@ -45,12 +48,14 @@ import { TaskSyncIncidentRecipientsService } from "./task-sync-incident-recipien
     TaskSyncTaskCommandPort,
     TaskSyncOutboxStore,
     TaskSyncIncidentRecipientsService,
+    TaskSyncIncidentService,
   ],
   exports: [
     TypeOrmModule,
     TaskSyncTaskCommandPort,
     TaskSyncOutboxStore,
     TaskSyncIncidentRecipientsService,
+    TaskSyncIncidentService,
   ],
 })
 export class TaskSyncModule {}
