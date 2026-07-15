@@ -128,6 +128,10 @@ export function verifyResendWebhookSignature(
   }
 
   let key: Buffer;
+  // 防御性保留（GAP-A2-1，C-6 复核）：`Buffer.from(str,'base64')` 实测对任意
+  // 输入（含畸形/空字符串）宽松解码、不抛异常，此 catch 分支在当前 Node 版本
+  // 理论不可达；保留仅为未来 Node base64 解码行为变化的兜底，不删除以避免
+  // 无必要地缩小 fail-closed 防线（A2 独立审计 ad2c2f0e 登记，docs/14 GAP-A2-1）。
   try {
     key = decodeSecretKey(secret);
   } catch {

@@ -213,10 +213,11 @@ export class Task {
   requiredSkillTags!: TaskRequiredSkillTag[] | null;
 
   /**
-   * `Equipment` 实体属于 T18（equipment 域）范围，尚未落地。文档要求
-   * "多对多"关联，但目标表不存在时无法建立真实关联表/FK，暂以裸 `uuid[]`
-   * 数组列落地（与 `MemberSkill.equipmentProficiencyTags` 对开放式多值列的
-   * 处理手法一致），待 T18 落地 `Equipment` 实体后由该任务补充关联表。
+   * `Equipment` 实体已在 `apps/api/src/modules/equipment/entities/equipment.entity.ts`
+   * 落地（T18 已完成）。本字段仍是裸 `uuid[]` 数组列而非真实
+   * `@ManyToMany`/`@JoinTable` 关联——这是有意保留的技术债（与
+   * `MemberSkill.equipmentProficiencyTags` 对开放式多值列的处理手法一致），
+   * 升级为真实关联表属产品功能升级而非文档卫生，非本卡范围，需另开卡评估。
    */
   @Column({ type: "uuid", array: true, nullable: true })
   requiredEquipmentIds!: string[] | null;

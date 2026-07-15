@@ -9,8 +9,13 @@
 // 无 `mh_real_jwt` Cookie 时 `fetchRealApi` 抛 401，与既有 mock 行为一致
 // （未登录 → 401 UNAUTHENTICATED），未绕过真实 VisibilityGuard（R9）。
 //
-// 剩余全部 equipment 相关 route.ts（categories/borrow-records 等）与其余 63
-// 个 route.ts 尚未迁移，见 worktree 根 `runbook-剩余迁移.md`。
+// 剩余全部 equipment 相关 route.ts（categories/borrow-records 等）与
+// admin-console 其余 route.ts 的迁移进度持续推进中，具体数字会随 dev 分支
+// 变化——2026-07-15 C-6 复核重新统计：admin-console `app/api/**/route.ts`
+// 内仍直接 `import ... from ".../mock-*-service"` 的剩余 18 个（grep
+// `from ['"].*mock-.*-service['"]` 于 apps/admin-console/src/app/api 实测），
+// 历史 "63" 数字已过期删除（原口径不明确是否含 mobile-portal/landing 及是否
+// 排除已迁移路由，不可回溯校验；本行以本次实测方法论替代）。
 import { NextRequest, NextResponse } from "next/server";
 import { RealApiError, fetchRealApi, forwardRealApiResponseBody } from "../../../lib/real-session";
 
