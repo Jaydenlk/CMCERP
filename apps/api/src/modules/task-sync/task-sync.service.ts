@@ -21,6 +21,7 @@ import {
   type TaskSyncTaskCommandDecision,
 } from "./task-sync-task-command";
 import { TaskSyncTaskCommandPort } from "./task-sync-task-command.port";
+import { transitionTaskSyncBindingStatus } from "./task-sync-state-machine";
 import {
   type NormalizedTaskSyncFields,
   type TaskSyncFieldName,
@@ -197,6 +198,15 @@ export class TaskSyncService {
       .where("binding.id = :bindingId", { bindingId: input.bindingId })
       .getOne();
     if (!binding) throw new TaskSyncObservationError("missing_binding", input.bindingId);
+    if (binding.status === "conflicted") {
+      const existingConflictRun = await manager
+        .getRepository(SyncRun)
+        .createQueryBuilder("run")
+        .where("run.bindingId = :bindingId", { bindingId: binding.id })
+        .orderBy("run.startedAt", "DESC")
+        .getOneOrFail();
+      return Object.freeze({ runId: existingConflictRun.id, wakeups: [] });
+    }
     const task = await manager
       .getRepository(Task)
       .createQueryBuilder("task")
@@ -290,6 +300,12 @@ export class TaskSyncService {
         outcome.kind === "rejected" ||
         (outcome.kind !== "conflict" && !actionable.has(outcome.field)),
     );
+    if (conflictOutcomes.length > 0) {
+      const conflictedStatus = transitionTaskSyncBindingStatus(binding.status, "conflicted");
+      await manager.getRepository(TaskSyncBinding).update(binding.id, {
+        status: conflictedStatus,
+      });
+    }
     const outboxes = await this.buildOutboxes(
       manager,
       binding,

@@ -611,6 +611,34 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
       `SELECT "fieldName","type"::text,"status"::text FROM "sync_incidents" WHERE "runId"=$1`,
       [result.runId],
     )).toEqual([{ fieldName: "priority", type: "conflict", status: "open" }]);
+    expect(await dataSource.query(
+      `SELECT "status"::text FROM "task_sync_bindings" WHERE "id"=$1`,
+      [facts.bindingId],
+    )).toEqual([{ status: "conflicted" }]);
+
+    const secondBatchId = randomUUID();
+    await dataSource.query(
+      `INSERT INTO "sync_batches" ("id","requestKey","source","scope","scopeTaskId","status")
+       VALUES ($1,$2,'manual','task',$3,'processing')`,
+      [secondBatchId, `manual:${suite}-${sequence}-conflict-second`, facts.taskId],
+    );
+    await dataSource.query(
+      `UPDATE "task_sync_bindings" SET "documentVersion"=1 WHERE "id"=$1`,
+      [facts.bindingId],
+    );
+    protocol.reset(defaultFields({ [MAPPING.priority]: "紧急" }));
+
+    const second = await service().reconcileBinding({ ...input(facts), batchId: secondBatchId });
+
+    expect(second.runId).toBe(result.runId);
+    expect(await dataSource.query(
+      `SELECT count(*)::integer AS count FROM "sync_conflicts" WHERE "bindingId"=$1`,
+      [facts.bindingId],
+    )).toEqual([{ count: 1 }]);
+    expect(await dataSource.query(
+      `SELECT count(*)::integer AS count FROM "sync_incidents" WHERE "bindingId"=$1`,
+      [facts.bindingId],
+    )).toEqual([{ count: 1 }]);
   });
 
   it("routes a supported inbound Bitable deadline edit through the real Task command port", async () => {

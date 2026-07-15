@@ -7,7 +7,11 @@ import {
 } from "./entities/sync-outbox.entity";
 import { SyncRun, type SyncRunStatus } from "./entities/sync-run.entity";
 import { TaskSyncBinding } from "./entities/task-sync-binding.entity";
-import { transitionSyncRunStatus } from "./task-sync-state-machine";
+import {
+  resolveTaskSyncBindingConflict,
+  transitionSyncRunStatus,
+  transitionTaskSyncBindingStatus,
+} from "./task-sync-state-machine";
 
 const ACTIVE_OUTBOX_STATUSES: ReadonlySet<SyncOutboxStatus> = new Set([
   "pending",
@@ -37,7 +41,7 @@ export class TaskSyncRunFinalizerService {
       .getOne();
     if (!run || this.isTerminal(run.status)) return false;
 
-    await manager
+    const binding = await manager
       .getRepository(TaskSyncBinding)
       .createQueryBuilder("binding")
       .setLock("pessimistic_write")
@@ -93,6 +97,7 @@ export class TaskSyncRunFinalizerService {
       .orderBy("conflict.id", "ASC")
       .getOne();
     if (unresolvedConflict) {
+      await this.markBindingConflicted(manager, binding);
       await this.markTerminal(manager, run, "conflicted", {
         succeededCount,
         failedCount: run.failedCount,
@@ -115,6 +120,7 @@ export class TaskSyncRunFinalizerService {
       })
       .execute();
     if (accepted.affected !== 1) {
+      await this.markBindingConflicted(manager, binding);
       await this.markTerminal(manager, run, "conflicted", {
         succeededCount,
         failedCount: run.failedCount,
@@ -131,8 +137,50 @@ export class TaskSyncRunFinalizerService {
     return true;
   }
 
+  async resolveBindingConflict(bindingId: string): Promise<boolean> {
+    return this.dataSource.transaction(async (manager) => {
+      const binding = await manager
+        .getRepository(TaskSyncBinding)
+        .createQueryBuilder("binding")
+        .setLock("pessimistic_write")
+        .where("binding.id = :bindingId", { bindingId })
+        .getOneOrFail();
+      const activeStatus = resolveTaskSyncBindingConflict(binding.status);
+      const unresolvedConflict = await manager
+        .getRepository(SyncConflict)
+        .createQueryBuilder("conflict")
+        .select("conflict.id")
+        .where("conflict.bindingId = :bindingId", { bindingId })
+        .andWhere(
+          `NOT EXISTS (
+            SELECT 1 FROM "sync_conflict_resolutions" AS "resolution"
+            WHERE "resolution"."conflictId" = "conflict"."id"
+          )`,
+        )
+        .orderBy("conflict.id", "ASC")
+        .getOne();
+      if (unresolvedConflict) return false;
+      await manager.getRepository(TaskSyncBinding).update(binding.id, {
+        status: activeStatus,
+      });
+      return true;
+    });
+  }
+
   private isTerminal(status: SyncRunStatus): boolean {
     return status === "succeeded" || status === "failed" || status === "conflicted";
+  }
+
+  private async markBindingConflicted(
+    manager: EntityManager,
+    binding: TaskSyncBinding,
+  ): Promise<void> {
+    if (binding.status === "conflicted") return;
+    const conflictedStatus = transitionTaskSyncBindingStatus(binding.status, "conflicted");
+    await manager.getRepository(TaskSyncBinding).update(binding.id, {
+      status: conflictedStatus,
+    });
+    binding.status = conflictedStatus;
   }
 
   private async markTerminal(

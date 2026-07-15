@@ -263,6 +263,19 @@ describe("TaskSync accepted snapshot finalization (real PostgreSQL)", () => {
     return rows[0] as Readonly<Record<string, unknown>>;
   }
 
+  async function bindingStatus(bindingId: string): Promise<string> {
+    const rows: unknown = await dataSource.query(
+      `SELECT "status"::text FROM "task_sync_bindings" WHERE "id"=$1`,
+      [bindingId],
+    );
+    if (!Array.isArray(rows) || rows.length !== 1 || typeof rows[0] !== "object" || rows[0] === null) {
+      throw new Error("Expected exactly one Binding status row");
+    }
+    const status = (rows[0] as { readonly status?: unknown }).status;
+    if (typeof status !== "string") throw new Error("Expected Binding status");
+    return status;
+  }
+
   it("advances the accepted Binding exactly to an immutable all-succeeded candidate", async () => {
     const seeded = await seedRun(["succeeded", "succeeded"]);
     const candidateBefore = await dataSource.query(`SELECT * FROM "sync_snapshots" WHERE "id"=$1`, [seeded.candidateSnapshotId]);
@@ -347,6 +360,26 @@ describe("TaskSync accepted snapshot finalization (real PostgreSQL)", () => {
       finishedAt: expect.any(Date),
     });
     expect(await bindingState(seeded.bindingId)).toEqual({ currentGeneration: 0, currentSnapshotId: null });
+    expect(await bindingStatus(seeded.bindingId)).toBe("conflicted");
+    const conflicts = await dataSource.query(
+      `SELECT "id" FROM "sync_conflicts" WHERE "runId"=$1`,
+      [seeded.runId],
+    );
+    const members = await dataSource.query(
+      `SELECT "createdByMemberId" AS "memberId" FROM "tasks"
+       WHERE "id"=(SELECT "taskId" FROM "task_sync_bindings" WHERE "id"=$1)`,
+      [seeded.bindingId],
+    );
+    await dataSource.query(
+      `INSERT INTO "sync_conflict_resolutions" (
+         "conflictId","decision","chosenSource","resolvedValue","resolvedByMemberId"
+       ) VALUES ($1,'choose_source','erp','"erp"'::jsonb,$2)`,
+      [conflicts[0].id, members[0].memberId],
+    );
+
+    await expect(finalizer.resolveBindingConflict(seeded.bindingId)).resolves.toBe(true);
+
+    expect(await bindingStatus(seeded.bindingId)).toBe("active");
   });
 
   it("turns a stale accepted-base CAS into a truthful conflict without overwriting", async () => {
