@@ -16,11 +16,13 @@
 // `RetentionCleanupCron`/知识库摘要常见的凌晨 3 点，减少同一时刻多个定时
 // 任务扎堆的可能性），不新增 `.env` 变量。
 //
-// 触发装配现状：与 `retention-cleanup.cron.ts` 同款先例——`notification/`
-// 尚未接入 `app.module.ts`（见 `notification.module.ts` 头部注释），未装配
-// `ScheduleModule` 时本文件 `@Cron` 元数据不产生调度副作用；
-// `flushDueDigests()` 本身作为独立可测试方法导出，`notification.spec.ts`
-// 直接调用验证聚合逻辑，不依赖 `@Cron` 触发时机。
+// 触发装配现状（C-6 复核，2026-07-15 重新核实）：`NotificationModule` 已在
+// `app.module.ts` 导入（`import { NotificationModule } ...`）并注册进
+// `PERSISTENT_DOMAIN_MODULES`；持久化环境变量（`DATABASE_URL`/`REDIS_URL`）
+// 配置齐全时该数组随 `ScheduleModule.forRoot()` 一起装配，本文件 `@Cron`
+// 装饰器在真实运行时确实生效（非仅元数据）。`flushDueDigests()` 本身仍作为
+// 独立可测试方法导出，`notification.spec.ts` 直接调用验证聚合逻辑，不依赖
+// `@Cron` 触发时机（两种验证路径并存，非互斥）。
 import { Injectable } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
 import { DailyDigestBufferService } from "./daily-digest-buffer.service";
