@@ -57,6 +57,42 @@ interface ProducerResult {
 
 class StaleTaskSyncObservation extends Error {}
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function queryRows(value: unknown): unknown {
+  if (
+    Array.isArray(value) &&
+    value.length === 2 &&
+    Array.isArray(value[0]) &&
+    typeof value[1] === "number"
+  ) {
+    return value[0];
+  }
+  return value;
+}
+
+function returnedIncidentId(value: unknown): string | null {
+  const rows = queryRows(value);
+  if (!Array.isArray(rows)) {
+    throw new Error("TaskSync incident database result is invalid");
+  }
+  if (rows.length === 0) return null;
+  if (
+    rows.length !== 1 ||
+    !isRecord(rows[0]) ||
+    typeof rows[0].id !== "string" ||
+    !UUID_PATTERN.test(rows[0].id)
+  ) {
+    throw new Error("TaskSync incident database result is invalid");
+  }
+  return rows[0].id.toLowerCase();
+}
+
 function mutableFields(
   normalized: NormalizedTaskSyncFields,
 ): Partial<TaskSyncProtocolFields> {
@@ -309,7 +345,7 @@ export class TaskSyncService {
       );
     }
     for (const outcome of [...conflictOutcomes, ...rejectedOutcomes]) {
-      await this.insertIncident(manager, {
+      await this.createOrTouchIncident(manager, {
         incidentKey: `reconcile/${runId}/${outcome.field}`,
         type: outcome.kind === "conflict" ? "conflict" : "system_failure",
         bindingId: binding.id,
@@ -549,7 +585,7 @@ export class TaskSyncService {
     return binding.imUserId;
   }
 
-  private async insertIncident(
+  private async createOrTouchIncident(
     manager: EntityManager,
     input: {
       readonly incidentKey: string;
@@ -561,7 +597,9 @@ export class TaskSyncService {
       readonly editorOpenId: string | null;
       readonly summary: string;
     },
-  ): Promise<void> {
+  ): Promise<boolean> {
+    const existingId = await this.touchIncident(manager, input.incidentKey);
+    if (existingId !== null) return false;
     let editorMemberIds: string[] = [];
     if (input.editorOpenId !== null) {
       const editor = await manager.getRepository(ImAccountBinding).findOneBy({
@@ -575,20 +613,54 @@ export class TaskSyncService {
       input.bindingId,
       editorMemberIds,
     );
-    await manager.getRepository(SyncIncident).insert({
-      incidentKey: input.incidentKey,
-      type: input.type,
-      severity: input.type === "conflict" ? "warning" : "critical",
-      status: "open",
-      bindingId: input.bindingId,
-      runId: input.runId,
-      batchId: input.batchId,
-      fieldName: input.fieldName,
-      affectedMemberIds,
-      editorMemberIds,
-      recoveredAt: null,
-      summary: input.summary,
-    });
+    const inserted: unknown = await manager.query(
+      `INSERT INTO "sync_incidents" (
+         "incidentKey","type","severity","status","bindingId","runId","batchId",
+         "fieldName","affectedMemberIds","editorMemberIds","recoveredAt","summary"
+       ) VALUES (
+         $1,$2::"sync_incident_type_enum",$3::"sync_incident_severity_enum",'open',
+         $4::uuid,$5::uuid,$6::uuid,$7,$8::uuid[],$9::uuid[],NULL,$10
+       )
+       ON CONFLICT ("incidentKey") DO NOTHING
+       RETURNING "id" AS "id"`,
+      [
+        input.incidentKey,
+        input.type,
+        input.type === "conflict" ? "warning" : "critical",
+        input.bindingId,
+        input.runId,
+        input.batchId,
+        input.fieldName,
+        affectedMemberIds,
+        editorMemberIds,
+        input.summary,
+      ],
+    );
+    if (returnedIncidentId(inserted) !== null) return true;
+    const winnerId = await this.touchIncident(manager, input.incidentKey);
+    if (winnerId === null) {
+      throw new Error("TaskSync incident concurrent insert disappeared");
+    }
+    return false;
+  }
+
+  private async touchIncident(
+    manager: EntityManager,
+    incidentKey: string,
+  ): Promise<string | null> {
+    const result: unknown = await manager.query(
+      `WITH "db_clock" AS MATERIALIZED (
+         SELECT clock_timestamp() AS "dbNow"
+       )
+       UPDATE "sync_incidents" AS "incident"
+       SET "lastSeenAt"="db_clock"."dbNow",
+           "updatedAt"="db_clock"."dbNow"
+       FROM "db_clock"
+       WHERE "incident"."incidentKey"=$1
+       RETURNING "incident"."id" AS "id"`,
+      [incidentKey],
+    );
+    return returnedIncidentId(result);
   }
 
   private async resolveIncidentAudience(
@@ -640,11 +712,7 @@ export class TaskSyncService {
         .setLock("pessimistic_write")
         .where("batch.id = :batchId", { batchId: input.batchId })
         .getOneOrFail();
-      if (error.code === "missing_binding") batch.missingBindingsCount += 1;
-      if (error.code === "missing_document") batch.orphanDocumentsCount += 1;
-      if (error.code === "missing_bitable_record") batch.missingBitableRecordsCount += 1;
-      await manager.getRepository(SyncBatch).save(batch);
-      await this.insertIncident(manager, {
+      const created = await this.createOrTouchIncident(manager, {
         incidentKey: `observation/${input.batchId}/${input.bindingId}/${error.code}`,
         type: incidentType(error),
         bindingId: error.code === "missing_binding" ? null : input.bindingId,
@@ -654,6 +722,11 @@ export class TaskSyncService {
         editorOpenId: null,
         summary: `Task sync observation failed: ${error.code}`,
       });
+      if (!created) return;
+      if (error.code === "missing_binding") batch.missingBindingsCount += 1;
+      if (error.code === "missing_document") batch.orphanDocumentsCount += 1;
+      if (error.code === "missing_bitable_record") batch.missingBitableRecordsCount += 1;
+      await manager.getRepository(SyncBatch).save(batch);
     });
   }
 }

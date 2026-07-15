@@ -752,6 +752,25 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
     protocol.reset(defaultFields());
     protocol.missingDocument = true;
     await expect(service().reconcileBinding(input(document))).rejects.toMatchObject({ code: "missing_document" });
+    const oldSeenAt = new Date("2000-01-01T00:00:00.000Z");
+    await dataSource.query(
+      `UPDATE "sync_incidents"
+       SET "firstSeenAt"=$2,"lastSeenAt"=$2,"updatedAt"=$2
+       WHERE "batchId"=$1`,
+      [document.batchId, oldSeenAt],
+    );
+    await expect(service().reconcileBinding(input(document))).rejects.toMatchObject({ code: "missing_document" });
+    const captureDocumentFailure = async (): Promise<string> => {
+      try {
+        await service().reconcileBinding(input(document));
+        return "resolved";
+      } catch (error: unknown) {
+        if (error instanceof TaskSyncObservationError) return error.code;
+        throw error;
+      }
+    };
+    expect(await Promise.all([captureDocumentFailure(), captureDocumentFailure()]))
+      .toEqual(["missing_document", "missing_document"]);
     const record = await seed();
     protocol.reset(defaultFields());
     protocol.missingRecord = true;
@@ -769,9 +788,24 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
     expect(await dataSource.query(`SELECT "missingBindingsCount" FROM "sync_batches" WHERE "id"=$1`, [missing.batchId]))
       .toEqual([{ missingBindingsCount: 1 }]);
     expect(await dataSource.query(
-      `SELECT "type"::text,"bindingId","runId","status"::text FROM "sync_incidents" WHERE "batchId"=$1`,
+      `SELECT "type"::text,"bindingId","runId","status"::text,"firstSeenAt","lastSeenAt","updatedAt"
+       FROM "sync_incidents" WHERE "batchId"=$1`,
       [document.batchId],
-    )).toEqual([{ type: "missing_document", bindingId: document.bindingId, runId: null, status: "open" }]);
+    )).toEqual([{
+      type: "missing_document",
+      bindingId: document.bindingId,
+      runId: null,
+      status: "open",
+      firstSeenAt: oldSeenAt,
+      lastSeenAt: expect.any(Date),
+      updatedAt: expect.any(Date),
+    }]);
+    const documentIncident = await dataSource.query(
+      `SELECT "lastSeenAt","updatedAt" FROM "sync_incidents" WHERE "batchId"=$1`,
+      [document.batchId],
+    );
+    expect(documentIncident[0].lastSeenAt.valueOf()).toBeGreaterThan(oldSeenAt.valueOf());
+    expect(documentIncident[0].updatedAt).toEqual(documentIncident[0].lastSeenAt);
     expect(await dataSource.query(
       `SELECT "type"::text,"bindingId","runId","status"::text FROM "sync_incidents" WHERE "batchId"=$1`,
       [record.batchId],
