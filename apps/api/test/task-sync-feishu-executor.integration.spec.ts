@@ -593,7 +593,7 @@ describe("TaskSync Feishu production executor over a real local HTTP server", ()
     }, "bitable"), new AbortController().signal)).resolves.toEqual({ receipt: { resourceId: "rec-task" } });
     expect(protocol.requests).toContainEqual({
       method: "GET",
-      url: "/open-apis/bitable/v1/apps/app-task/tables/tbl-task/records/rec-task?user_id_type=open_id",
+      url: "/open-apis/bitable/v1/apps/app-task/tables/tbl-task/records/rec-task?user_id_type=open_id&automatic_fields=true",
       authorization: "Bearer tenant-1",
       body: undefined,
     });

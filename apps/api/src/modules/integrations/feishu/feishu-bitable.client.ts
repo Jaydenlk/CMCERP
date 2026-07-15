@@ -422,7 +422,7 @@ export class FeishuBitableClient {
       timeoutMs: this.timeoutMs,
       method: "GET",
       path: `bitable/v1/apps/${encodeURIComponent(input.appToken)}/tables/${encodeURIComponent(input.tableId)}/records/${encodeURIComponent(input.recordId)}`,
-      query: { user_id_type: "open_id" },
+      query: { user_id_type: "open_id", automatic_fields: "true" },
       signal: input.signal,
     });
     const record = parseRecord(requiredRecord(requiredRecord(payload, "data"), "record"));
