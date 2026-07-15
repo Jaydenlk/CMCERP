@@ -7,7 +7,7 @@ import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { Task } from "../task/entities/task.entity";
 import { TaskAssignment } from "../task/entities/task-assignment.entity";
 import { SyncBatch } from "./entities/sync-batch.entity";
-import type { SyncConflictValue } from "./entities/sync-conflict.entity";
+import { SyncConflict, type SyncConflictValue } from "./entities/sync-conflict.entity";
 import { SyncIncident } from "./entities/sync-incident.entity";
 import { SyncOutbox } from "./entities/sync-outbox.entity";
 import { SyncRun } from "./entities/sync-run.entity";
@@ -198,15 +198,21 @@ export class TaskSyncService {
       .where("binding.id = :bindingId", { bindingId: input.bindingId })
       .getOne();
     if (!binding) throw new TaskSyncObservationError("missing_binding", input.bindingId);
-    if (binding.status === "conflicted") {
-      const existingConflictRun = await manager
-        .getRepository(SyncRun)
-        .createQueryBuilder("run")
-        .where("run.bindingId = :bindingId", { bindingId: binding.id })
-        .orderBy("run.startedAt", "DESC")
-        .getOneOrFail();
-      return Object.freeze({ runId: existingConflictRun.id, wakeups: [] });
-    }
+    const unresolvedConflictRows = await manager
+      .getRepository(SyncConflict)
+      .createQueryBuilder("conflict")
+      .select("conflict.fieldName", "fieldName")
+      .where("conflict.bindingId = :bindingId", { bindingId: binding.id })
+      .andWhere(
+        `NOT EXISTS (
+          SELECT 1 FROM "sync_conflict_resolutions" AS "resolution"
+          WHERE "resolution"."conflictId" = "conflict"."id"
+        )`,
+      )
+      .getRawMany<{ readonly fieldName: string }>();
+    const unresolvedConflictFields = new Set(
+      unresolvedConflictRows.map(({ fieldName }) => fieldName),
+    );
     const task = await manager
       .getRepository(Task)
       .createQueryBuilder("task")
@@ -248,6 +254,9 @@ export class TaskSyncService {
           ? baseline?.normalizedFields.fields ?? {}
           : observation.bitable.fields,
     });
+    const reconcilableChanges = diff.changes.filter(
+      (outcome) => !unresolvedConflictFields.has(outcome.field),
+    );
     const candidate = mutableFields(
       baseline?.normalizedFields ?? { schemaVersion: 1, fields: {} },
     );
@@ -255,9 +264,9 @@ export class TaskSyncService {
       manager,
       task,
       observation,
-      diff.changes,
+      reconcilableChanges,
     );
-    for (const outcome of diff.changes) {
+    for (const outcome of reconcilableChanges) {
       if (!actionable.has(outcome.field)) continue;
       const value = candidateValue(outcome);
       if (value !== undefined) Object.assign(candidate, { [outcome.field]: value });
@@ -291,11 +300,11 @@ export class TaskSyncService {
       bitableFingerprint: observation.bitableFingerprint,
     });
 
-    const conflictOutcomes = diff.changes.filter(
+    const conflictOutcomes = reconcilableChanges.filter(
       (outcome): outcome is Extract<TaskSyncFieldOutcome, { readonly kind: "conflict" }> =>
         outcome.kind === "conflict",
     );
-    const rejectedOutcomes = diff.changes.filter(
+    const rejectedOutcomes = reconcilableChanges.filter(
       (outcome) =>
         outcome.kind === "rejected" ||
         (outcome.kind !== "conflict" && !actionable.has(outcome.field)),
@@ -313,7 +322,7 @@ export class TaskSyncService {
       generation,
       observation,
       normalizedCandidate,
-      diff.changes,
+      reconcilableChanges,
       actionable,
       input.scope,
     );

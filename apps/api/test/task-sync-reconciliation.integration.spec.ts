@@ -626,11 +626,15 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
       `UPDATE "task_sync_bindings" SET "documentVersion"=1 WHERE "id"=$1`,
       [facts.bindingId],
     );
-    protocol.reset(defaultFields({ [MAPPING.priority]: "紧急" }));
+    const changedDeadline = new Date("2031-02-03T04:05:06.000Z");
+    protocol.reset(defaultFields({
+      [MAPPING.priority]: "紧急",
+      [MAPPING.deliverableDeadline]: changedDeadline.valueOf(),
+    }));
 
     const second = await service().reconcileBinding({ ...input(facts), batchId: secondBatchId });
 
-    expect(second.runId).toBe(result.runId);
+    expect(second.runId).not.toBe(result.runId);
     expect(await dataSource.query(
       `SELECT count(*)::integer AS count FROM "sync_conflicts" WHERE "bindingId"=$1`,
       [facts.bindingId],
@@ -639,6 +643,10 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
       `SELECT count(*)::integer AS count FROM "sync_incidents" WHERE "bindingId"=$1`,
       [facts.bindingId],
     )).toEqual([{ count: 1 }]);
+    expect(await dataSource.query(
+      `SELECT "deliverableDeadline" FROM "tasks" WHERE "id"=$1`,
+      [facts.taskId],
+    )).toEqual([{ deliverableDeadline: changedDeadline }]);
   });
 
   it("routes a supported inbound Bitable deadline edit through the real Task command port", async () => {
