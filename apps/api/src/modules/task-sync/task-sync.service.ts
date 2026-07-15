@@ -169,7 +169,7 @@ export class TaskSyncService {
       .getOneOrFail();
     if (
       binding.currentGeneration !== observation.observedBaseGeneration ||
-      task.updatedAt.valueOf() !== observation.taskUpdatedAt.valueOf()
+      task.updatedAt.valueOf() !== observation.taskUpdatedAtMs
     ) {
       throw new StaleTaskSyncObservation();
     }

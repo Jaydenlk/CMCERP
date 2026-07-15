@@ -8,7 +8,7 @@ import "reflect-metadata";
 import { Test, type TestingModule } from "@nestjs/testing";
 import { TypeOrmModule } from "@nestjs/typeorm";
 import { getDataSourceToken } from "@nestjs/typeorm";
-import { DataSource } from "typeorm";
+import { DataSource, type EntitySubscriberInterface } from "typeorm";
 import { ALL_ENTITIES } from "../src/entities";
 import { AppDataSource } from "../src/data-source";
 import { FeishuAuthClient } from "../src/modules/integrations/feishu/feishu-auth.client";
@@ -51,6 +51,7 @@ interface RecordedRequest {
 
 class ObservationProtocol {
   readonly requests: RecordedRequest[] = [];
+  readonly completedRequests: RecordedRequest[] = [];
   documentTitle = "Baseline title";
   documentBody = "Baseline body";
   documentRevision = 7;
@@ -61,6 +62,11 @@ class ObservationProtocol {
   delayMs = 0;
   beforeExternalResponse?: () => Promise<void>;
   private readonly server = createServer((request, response) => {
+    const recorded = Object.freeze({
+      method: request.method ?? "",
+      url: request.url ?? "",
+    });
+    response.once("finish", () => this.completedRequests.push(recorded));
     void this.route(request, response).catch((error: unknown) => {
       response.destroy(error instanceof Error ? error : new Error("protocol error"));
     });
@@ -74,6 +80,7 @@ class ObservationProtocol {
 
   reset(fields: Readonly<Record<string, unknown>>): void {
     this.requests.length = 0;
+    this.completedRequests.length = 0;
     this.documentTitle = "Baseline title";
     this.documentBody = "Baseline body";
     this.documentRevision = 7;
@@ -283,7 +290,9 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
     readonly status?: string;
     readonly baseline?: Readonly<Record<string, unknown>>;
     readonly documentId?: string | null;
-    readonly recordId?: string | null;
+    readonly bitableAppToken?: string | null;
+    readonly bitableTableId?: string | null;
+    readonly bitableRecordId?: string | null;
   } = {}): Promise<SeedFacts> {
     sequence += 1;
     const editorId = randomUUID();
@@ -335,9 +344,15 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
     await dataSource.query(
       `INSERT INTO "task_sync_bindings" (
         "id","taskId","documentId","bitableAppToken","bitableTableId","bitableRecordId"
-      ) VALUES ($1,$2,$3,'app-test','table-test',$4)`,
-      [bindingId, taskId, overrides.documentId === undefined ? "doc-test" : overrides.documentId,
-        overrides.recordId === undefined ? "record-test" : overrides.recordId],
+      ) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [
+        bindingId,
+        taskId,
+        overrides.documentId === undefined ? "doc-test" : overrides.documentId,
+        overrides.bitableAppToken === undefined ? "app-test" : overrides.bitableAppToken,
+        overrides.bitableTableId === undefined ? "table-test" : overrides.bitableTableId,
+        overrides.bitableRecordId === undefined ? "record-test" : overrides.bitableRecordId,
+      ],
     );
     const baseline = {
       title: "Baseline title",
@@ -405,9 +420,22 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
     expect(observed.bitable.fields).toMatchObject({ status: "pending_dispatch", assigneeMemberId: null });
     expect(observed.documentRevision).toBe(7);
     expect(observed.bitableFingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(typeof observed.taskUpdatedAtMs).toBe("number");
+    const taskUpdatedAtMs = observed.taskUpdatedAtMs;
     expect(Object.isFrozen(observed)).toBe(true);
     expect(Object.isFrozen(observed.erp)).toBe(true);
     expect(Object.isFrozen(observed.erp.fields)).toBe(true);
+    expect(Object.isFrozen(observed.document)).toBe(true);
+    expect(Object.isFrozen(observed.document.fields)).toBe(true);
+    expect(Object.isFrozen(observed.bitable)).toBe(true);
+    expect(Object.isFrozen(observed.bitable.fields)).toBe(true);
+    expect(Reflect.set(observed, "taskUpdatedAtMs", 0)).toBe(false);
+    expect(Reflect.set(observed.document.fields, "title", "mutated")).toBe(false);
+    expect(Reflect.set(observed.bitable.fields, "status", "completed")).toBe(false);
+    expect(observed.taskUpdatedAtMs).toBe(taskUpdatedAtMs);
+    expect(observed.document.fields.title).toBe("Baseline title");
+    expect(observed.bitable.fields.status).toBe("pending_dispatch");
+    expect(Object.hasOwn(observed, "taskUpdatedAt")).toBe(false);
   });
 
   it("requests automatic Bitable fields and retains lastModifiedBy.openId", async () => {
@@ -434,15 +462,29 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
   it("finishes every external GET before the producer opens its transaction", async () => {
     const facts = await seed({ title: "ERP changed" });
     protocol.reset(defaultFields());
-    const seen: number[] = [];
-    protocol.beforeExternalResponse = async () => {
-      const rows = await dataSource.query(`SELECT count(*)::integer AS count FROM "sync_runs" WHERE "batchId"=$1`, [facts.batchId]);
-      seen.push(rows[0].count);
+    let completedAtTransactionStart: readonly RecordedRequest[] | null = null;
+    const subscriber: EntitySubscriberInterface = {
+      beforeTransactionStart: () => {
+        if (completedAtTransactionStart === null) {
+          completedAtTransactionStart = [...protocol.completedRequests];
+        }
+      },
     };
-    await service().reconcileBinding(input(facts));
-    expect(seen.length).toBeGreaterThanOrEqual(2);
-    expect(seen).toEqual(expect.arrayContaining([0]));
-    expect(seen.every((count) => count === 0)).toBe(true);
+    dataSource.subscribers.push(subscriber);
+    try {
+      await service().reconcileBinding(input(facts));
+    } finally {
+      dataSource.subscribers.splice(dataSource.subscribers.indexOf(subscriber), 1);
+    }
+    expect(completedAtTransactionStart).not.toBeNull();
+    const completedGets = (completedAtTransactionStart ?? []).filter(
+      ({ method }) => method === "GET",
+    );
+    expect(completedGets.some(({ url }) => url.includes("/docx/"))).toBe(true);
+    expect(completedGets.some(({ url }) => url.includes("/bitable/"))).toBe(true);
+    expect(completedGets).toEqual(
+      protocol.completedRequests.filter(({ method }) => method === "GET"),
+    );
   });
 
   it("re-observes after locked Binding and Task revalidation detects stale facts", async () => {
@@ -515,6 +557,8 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
     });
     expect(Object.hasOwn(rows[0].desiredPatch.fields, "__proto__")).toBe(true);
     expect(rows[0].status).toBe("pending");
+    expect(protocol.requests.some(({ url }) => url.includes("/docx/"))).toBe(true);
+    expect(protocol.requests.some(({ url }) => url.includes("/bitable/"))).toBe(true);
   });
 
   it("naturally converges equal ERP and Bitable changes without an Outbox", async () => {
@@ -533,9 +577,21 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
       bitableRecordId: null,
     });
     protocol.reset(defaultFields());
+    protocol.documentBody = "Document-only body";
     const scopedResult = await service().reconcileBinding({ ...input(scoped), scope: "document" });
     expect(await dataSource.query(`SELECT count(*)::integer AS count FROM "sync_outbox" WHERE "runId"=$1`, [scopedResult.runId]))
       .toEqual([{ count: 0 }]);
+    expect(await dataSource.query(
+      `SELECT "normalizedFields"->'fields'->>'documentBody' AS body
+       FROM "sync_snapshots" WHERE "id"=(SELECT "candidateSnapshotId" FROM "sync_runs" WHERE "id"=$1)`,
+      [scopedResult.runId],
+    )).toEqual([{ body: "Document-only body" }]);
+    expect(await dataSource.query(
+      `SELECT "bitableAppToken","bitableTableId","bitableRecordId"
+       FROM "task_sync_bindings" WHERE "id"=$1`,
+      [scoped.bindingId],
+    )).toEqual([{ bitableAppToken: null, bitableTableId: null, bitableRecordId: null }]);
+    expect(protocol.requests.some(({ url }) => url.includes("/docx/"))).toBe(true);
     expect(protocol.requests.some(({ url }) => url.includes("/bitable/"))).toBe(false);
   });
 
@@ -547,20 +603,33 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
       `SELECT "fieldName","erpValue","bitableValue" FROM "sync_conflicts" WHERE "runId"=$1`,
       [result.runId],
     )).toEqual([{ fieldName: "priority", erpValue: "high", bitableValue: "urgent" }]);
-    expect(await dataSource.query(`SELECT "conflictCount" FROM "sync_runs" WHERE "id"=$1`, [result.runId]))
-      .toEqual([{ conflictCount: 1 }]);
+    expect(await dataSource.query(
+      `SELECT "attemptedCount","conflictCount","failedCount" FROM "sync_runs" WHERE "id"=$1`,
+      [result.runId],
+    )).toEqual([{ attemptedCount: 1, conflictCount: 1, failedCount: 0 }]);
+    expect(await dataSource.query(
+      `SELECT "fieldName","type"::text,"status"::text FROM "sync_incidents" WHERE "runId"=$1`,
+      [result.runId],
+    )).toEqual([{ fieldName: "priority", type: "conflict", status: "open" }]);
   });
 
   it("routes a supported inbound Bitable deadline edit through the real Task command port", async () => {
-    const facts = await seed();
+    const facts = await seed({ documentId: null });
     protocol.reset(defaultFields({
       [MAPPING.deliverableDeadline]: new Date("2031-02-03T04:05:06.000Z").valueOf(),
     }));
-    const result = await service().reconcileBinding(input(facts));
+    const result = await service().reconcileBinding({ ...input(facts), scope: "bitable" });
     expect(await dataSource.query(`SELECT "deliverableDeadline" FROM "tasks" WHERE "id"=$1`, [facts.taskId]))
       .toEqual([{ deliverableDeadline: new Date("2031-02-03T04:05:06.000Z") }]);
     expect(await dataSource.query(`SELECT count(*)::integer AS count FROM "sync_outbox" WHERE "runId"=$1`, [result.runId]))
       .toEqual([{ count: 0 }]);
+    expect(await dataSource.query(
+      `SELECT "normalizedFields"->'fields'->>'deliverableDeadline' AS deadline
+       FROM "sync_snapshots" WHERE "id"=(SELECT "candidateSnapshotId" FROM "sync_runs" WHERE "id"=$1)`,
+      [result.runId],
+    )).toEqual([{ deadline: "2031-02-03T04:05:06.000Z" }]);
+    expect(protocol.requests.some(({ url }) => url.includes("/docx/"))).toBe(false);
+    expect(protocol.requests.some(({ url }) => url.includes("/bitable/"))).toBe(true);
   });
 
   it("rejects a context-incomplete status command and creates a durable incident", async () => {
@@ -584,26 +653,81 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
   });
 
   it("rolls candidate Run incident conflict command and Outbox facts back atomically", async () => {
-    const facts = await seed({ title: "ERP changed" });
-    const originalDeadline = "2030-01-02T03:04:05.000Z";
+    const facts = await seed({ title: "ERP changed", priority: "high" });
+    const triggerName = `block_${suite}_${sequence}`;
     protocol.reset(defaultFields({
       [MAPPING.deliverableDeadline]: new Date("2031-02-03T04:05:06.000Z").valueOf(),
+      [MAPPING.priority]: encodeTaskSyncBitablePriority("urgent"),
+      [MAPPING.status]: encodeTaskSyncBitableStatus("cancelled"),
     }));
     await dataSource.query(
-      `CREATE FUNCTION "block_${suite}_${sequence}"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'blocked'; END $$`,
+      `CREATE FUNCTION "${triggerName}"() RETURNS trigger LANGUAGE plpgsql AS $$
+       BEGIN
+         IF NOT EXISTS (
+           SELECT 1 FROM "tasks" AS task
+           JOIN "task_sync_bindings" AS binding ON binding."taskId"=task."id"
+           WHERE binding."id"=NEW."bindingId"
+             AND task."deliverableDeadline"='2031-02-03T04:05:06.000Z'::timestamptz
+         ) THEN RAISE EXCEPTION 'rollback probe missing inbound command'; END IF;
+         IF NOT EXISTS (
+           SELECT 1 FROM "sync_runs" AS run
+           JOIN "sync_snapshots" AS snapshot ON snapshot."id"=run."candidateSnapshotId"
+           WHERE run."id"=NEW."runId" AND snapshot."generation"=2
+         ) THEN RAISE EXCEPTION 'rollback probe missing candidate or run'; END IF;
+         IF NOT EXISTS (
+           SELECT 1 FROM "sync_conflicts"
+           WHERE "runId"=NEW."runId" AND "fieldName"='priority'
+         ) THEN RAISE EXCEPTION 'rollback probe missing priority conflict'; END IF;
+         IF (
+           SELECT count(*) FROM "sync_incidents"
+           WHERE "runId"=NEW."runId" AND "fieldName" IN ('priority','status')
+         ) <> 2 THEN RAISE EXCEPTION 'rollback probe missing incidents'; END IF;
+         RAISE EXCEPTION 'late rollback probe';
+         RETURN NEW;
+       END $$`,
     );
     await dataSource.query(
-      `CREATE TRIGGER "block_${suite}_${sequence}" BEFORE INSERT ON "sync_outbox" FOR EACH ROW EXECUTE FUNCTION "block_${suite}_${sequence}"()`,
+      `CREATE TRIGGER "${triggerName}" AFTER INSERT ON "sync_outbox" FOR EACH ROW EXECUTE FUNCTION "${triggerName}"()`,
     );
-    await expect(service().reconcileBinding(input(facts))).rejects.toThrow("blocked");
-    await dataSource.query(`DROP TRIGGER "block_${suite}_${sequence}" ON "sync_outbox"`);
-    await dataSource.query(`DROP FUNCTION "block_${suite}_${sequence}"()`);
-    expect(await dataSource.query(`SELECT count(*)::integer AS count FROM "sync_runs" WHERE "batchId"=$1`, [facts.batchId]))
-      .toEqual([{ count: 0 }]);
-    expect(await dataSource.query(`SELECT count(*)::integer AS count FROM "sync_snapshots" WHERE "bindingId"=$1`, [facts.bindingId]))
-      .toEqual([{ count: 1 }]);
-    expect(await dataSource.query(`SELECT "deliverableDeadline" FROM "tasks" WHERE "id"=$1`, [facts.taskId]))
-      .toEqual([{ deliverableDeadline: new Date(originalDeadline) }]);
+    const observer = dataSource.createQueryRunner();
+    await observer.connect();
+    const initialTask = await observer.query(
+      `SELECT "deliverableDeadline","updatedAt" FROM "tasks" WHERE "id"=$1`,
+      [facts.taskId],
+    );
+    try {
+      await expect(service().reconcileBinding(input(facts))).rejects.toThrow("late rollback probe");
+      expect(await observer.query(
+        `SELECT "deliverableDeadline","updatedAt" FROM "tasks" WHERE "id"=$1`,
+        [facts.taskId],
+      )).toEqual(initialTask);
+      expect(await observer.query(
+        `SELECT count(*)::integer AS count FROM "sync_runs" WHERE "batchId"=$1`,
+        [facts.batchId],
+      )).toEqual([{ count: 0 }]);
+      expect(await observer.query(
+        `SELECT count(*)::integer AS count FROM "sync_snapshots" WHERE "bindingId"=$1`,
+        [facts.bindingId],
+      )).toEqual([{ count: 1 }]);
+      for (const table of ["sync_conflicts", "sync_incidents", "sync_outbox"] as const) {
+        expect(await observer.query(
+          `SELECT count(*)::integer AS count FROM "${table}" WHERE "bindingId"=$1`,
+          [facts.bindingId],
+        )).toEqual([{ count: 0 }]);
+      }
+      expect(await observer.query(
+        `SELECT count(*)::integer AS count FROM "task_state_logs" WHERE "taskId"=$1`,
+        [facts.taskId],
+      )).toEqual([{ count: 0 }]);
+      expect(await observer.query(
+        `SELECT count(*)::integer AS count FROM "bot_action_logs" WHERE "targetEntityId"=$1`,
+        [facts.taskId],
+      )).toEqual([{ count: 0 }]);
+    } finally {
+      await dataSource.query(`DROP TRIGGER IF EXISTS "${triggerName}" ON "sync_outbox"`);
+      await dataSource.query(`DROP FUNCTION IF EXISTS "${triggerName}"()`);
+      await observer.release();
+    }
   });
 
   it("enqueues only after the committed Outbox is visible on another connection", async () => {
@@ -644,6 +768,18 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
     ]));
     expect(await dataSource.query(`SELECT "missingBindingsCount" FROM "sync_batches" WHERE "id"=$1`, [missing.batchId]))
       .toEqual([{ missingBindingsCount: 1 }]);
+    expect(await dataSource.query(
+      `SELECT "type"::text,"bindingId","runId","status"::text FROM "sync_incidents" WHERE "batchId"=$1`,
+      [document.batchId],
+    )).toEqual([{ type: "missing_document", bindingId: document.bindingId, runId: null, status: "open" }]);
+    expect(await dataSource.query(
+      `SELECT "type"::text,"bindingId","runId","status"::text FROM "sync_incidents" WHERE "batchId"=$1`,
+      [record.batchId],
+    )).toEqual([{ type: "missing_bitable_record", bindingId: record.bindingId, runId: null, status: "open" }]);
+    expect(await dataSource.query(
+      `SELECT "type"::text,"bindingId","runId","status"::text FROM "sync_incidents" WHERE "batchId"=$1`,
+      [missing.batchId],
+    )).toEqual([{ type: "system_failure", bindingId: null, runId: null, status: "open" }]);
     expect(await dataSource.query(`SELECT count(*)::integer AS count FROM "sync_runs" WHERE "batchId" IN ($1,$2,$3)`, [document.batchId, record.batchId, missing.batchId]))
       .toEqual([{ count: 0 }]);
   });

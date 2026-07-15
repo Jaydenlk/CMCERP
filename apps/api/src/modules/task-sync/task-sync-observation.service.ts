@@ -36,7 +36,7 @@ export const TASK_SYNC_BITABLE_FIELD_MAPPING = Symbol(
 export interface TaskSyncObservation {
   readonly bindingId: string;
   readonly observedBaseGeneration: number;
-  readonly taskUpdatedAt: Date;
+  readonly taskUpdatedAtMs: number;
   readonly erp: NormalizedTaskSyncFields;
   readonly document: NormalizedTaskSyncFields;
   readonly bitable: NormalizedTaskSyncFields;
@@ -338,7 +338,7 @@ export class TaskSyncObservationService {
     return Object.freeze({
       bindingId: binding.id,
       observedBaseGeneration: binding.currentGeneration,
-      taskUpdatedAt: new Date(task.updatedAt),
+      taskUpdatedAtMs: task.updatedAt.valueOf(),
       erp,
       document: documentFields,
       bitable: bitableFields,
