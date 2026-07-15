@@ -23,6 +23,10 @@ import {
   TASK_SYNC_TERMINAL_FAILURE_SINK,
   type TaskSyncTerminalFailureSink,
 } from "./task-sync-terminal-failure.sink";
+import {
+  TASK_SYNC_SUCCESS_SINK,
+  type TaskSyncSuccessSink,
+} from "./task-sync-success.sink";
 
 function requireNextAttempt(attempt: number): 2 | 3 | 4 {
   const candidate = attempt + 1;
@@ -84,6 +88,8 @@ export class TaskSyncOutboxWorker extends WorkerHost {
     private readonly config: TaskSyncWorkerConfig,
     @Inject(TASK_SYNC_TERMINAL_FAILURE_SINK)
     private readonly terminalFailures: TaskSyncTerminalFailureSink,
+    @Inject(TASK_SYNC_SUCCESS_SINK)
+    private readonly successes: TaskSyncSuccessSink,
   ) {
     super();
   }
@@ -127,12 +133,15 @@ export class TaskSyncOutboxWorker extends WorkerHost {
       }
       return;
     }
-    await this.store.settleSuccess(
+    const settlement = await this.store.settleSuccess(
       claimed.claim.outboxId,
       claimed.claim.expectedAttempt,
       claimed.claim.fencingToken,
       result.receipt,
       result.providerRequestId,
     );
+    if (settlement?.status === "succeeded") {
+      await this.successes.reportSuccessfulSettlement(settlement.outboxId);
+    }
   }
 }

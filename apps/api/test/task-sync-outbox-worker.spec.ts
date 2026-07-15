@@ -34,6 +34,10 @@ import {
   TASK_SYNC_TERMINAL_FAILURE_SINK,
   type TaskSyncTerminalFailureSink,
 } from "../src/modules/task-sync/task-sync-terminal-failure.sink";
+import {
+  TASK_SYNC_SUCCESS_SINK,
+  type TaskSyncSuccessSink,
+} from "../src/modules/task-sync/task-sync-success.sink";
 import { seedInitialTaskSyncCandidateRun } from "../test-support/task-sync-reconciliation-fixture";
 
 interface SeededOutbox {
@@ -48,6 +52,7 @@ interface WorkerContext {
   readonly outboxQueue: TaskSyncOutboxQueue;
   readonly recovery: TaskSyncOutboxRecoveryService;
   readonly terminalFailures: RecordingTerminalFailureSink;
+  readonly successes: RecordingSuccessSink;
 }
 
 class RecordingTerminalFailureSink implements TaskSyncTerminalFailureSink {
@@ -59,6 +64,24 @@ class RecordingTerminalFailureSink implements TaskSyncTerminalFailureSink {
   }
 
   async reconcileMissedTerminalFailures(): Promise<number> {
+    this.reconciliationCalls += 1;
+    return 0;
+  }
+}
+
+class RecordingSuccessSink implements TaskSyncSuccessSink {
+  readonly reported: string[] = [];
+  readonly observedStatuses: unknown[] = [];
+  reconciliationCalls = 0;
+
+  constructor(private readonly observer?: (outboxId: string) => Promise<unknown>) {}
+
+  async reportSuccessfulSettlement(outboxId: string): Promise<void> {
+    if (this.observer) this.observedStatuses.push(await this.observer(outboxId));
+    this.reported.push(outboxId);
+  }
+
+  async reconcileMissedSuccessfulRuns(): Promise<number> {
     this.reconciliationCalls += 1;
     return 0;
   }
@@ -356,6 +379,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
   async function createWorkerContext(
     executor: TaskSyncOutboxExecutionPort = new SocketExecutor(endpoint),
     timing: WorkerTiming = {},
+    successes = new RecordingSuccessSink(),
   ): Promise<WorkerContext> {
     const config = resolveTaskSyncWorkerConfig({
       REDIS_URL: redisUrl,
@@ -391,6 +415,10 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
             provide: TASK_SYNC_TERMINAL_FAILURE_SINK,
             useValue: terminalFailures,
           },
+          successSinkProvider: {
+            provide: TASK_SYNC_SUCCESS_SINK,
+            useValue: successes,
+          },
         }),
       ],
     }).compile();
@@ -401,6 +429,7 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
       outboxQueue: module.get(TaskSyncOutboxQueue),
       recovery: module.get(TaskSyncOutboxRecoveryService),
       terminalFailures,
+      successes,
     };
     contexts.push(context);
     return context;
@@ -639,6 +668,74 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     ]);
   });
 
+  it("notifies the success sink only after the fenced success is durably settled", async () => {
+    const successes = new RecordingSuccessSink(async (outboxId) =>
+      singleRow(
+        await setup.query(
+          `SELECT "status"::text FROM "sync_outbox" WHERE "id"=$1`,
+          [outboxId],
+        ),
+      ).status,
+    );
+    const context = await createWorkerContext(
+      new SocketExecutor(endpoint),
+      {},
+      successes,
+    );
+    const seeded = await seedPendingOutbox();
+
+    await context.recovery.runOnce();
+    await waitFor(async () => successes.reported.length === 1);
+
+    expect(successes.reported).toEqual([seeded.outboxId]);
+    expect(successes.observedStatuses).toEqual(["succeeded"]);
+    expect(successes.reconciliationCalls).toBe(2);
+    expect(
+      singleRow(
+        await setup.query(
+          `SELECT "status"::text,"claimedBy","leaseUntil" FROM "sync_outbox" WHERE "id"=$1`,
+          [seeded.outboxId],
+        ),
+      ),
+    ).toEqual({ status: "succeeded", claimedBy: null, leaseUntil: null });
+  });
+
+  it("does not notify the success sink when a stale fencing owner loses settlement", async () => {
+    const successes = new RecordingSuccessSink();
+    const context = await createWorkerContext(
+      new SocketExecutor(endpoint),
+      {},
+      successes,
+    );
+    const seeded = await seedPendingOutbox();
+    heldOutboxes.add(seeded.outboxId);
+
+    await context.recovery.runOnce();
+    await waitFor(async () => heldResponses.has(seeded.outboxId));
+    const replacementFence = randomUUID();
+    await setup.query(
+      `UPDATE "sync_outbox" SET "claimedBy"=$2 WHERE "id"=$1`,
+      [seeded.outboxId, replacementFence],
+    );
+    heldResponses.get(seeded.outboxId)?.();
+    heldResponses.delete(seeded.outboxId);
+    await waitFor(
+      async () =>
+        (await context.queue.getJob(taskSyncOutboxJobId(seeded.outboxId, 1))) ===
+        undefined,
+    );
+
+    expect(successes.reported).toEqual([]);
+    expect(
+      singleRow(
+        await setup.query(
+          `SELECT "status"::text,"attempts","claimedBy" FROM "sync_outbox" WHERE "id"=$1`,
+          [seeded.outboxId],
+        ),
+      ),
+    ).toEqual({ status: "processing", attempts: 1, claimedBy: replacementFence });
+  });
+
   it("owns only the Outbox store and explicit Redis config without the TaskSync module chain", async () => {
     const config = resolveTaskSyncWorkerConfig({
       REDIS_URL: redisUrl,
@@ -659,6 +756,10 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
       terminalFailureSinkProvider: {
         provide: TASK_SYNC_TERMINAL_FAILURE_SINK,
         useValue: new RecordingTerminalFailureSink(),
+      },
+      successSinkProvider: {
+        provide: TASK_SYNC_SUCCESS_SINK,
+        useValue: new RecordingSuccessSink(),
       },
     });
     expect(registered.imports ?? []).not.toContain(TaskSyncModule);
@@ -1330,6 +1431,10 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
           provide: TASK_SYNC_TERMINAL_FAILURE_SINK,
           useValue: new RecordingTerminalFailureSink(),
         },
+        successSinkProvider: {
+          provide: TASK_SYNC_SUCCESS_SINK,
+          useValue: new RecordingSuccessSink(),
+        },
       }),
     ).toThrow("requires an explicit TaskSync Outbox executor provider");
 
@@ -1346,6 +1451,10 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
           provide: Symbol("wrong-terminal-sink-token"),
           useValue: new RecordingTerminalFailureSink(),
         },
+        successSinkProvider: {
+          provide: TASK_SYNC_SUCCESS_SINK,
+          useValue: new RecordingSuccessSink(),
+        },
       }),
     ).toThrow("requires an explicit terminal failure sink provider");
 
@@ -1358,5 +1467,66 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
     });
     await within(reopened.waitUntilReady().then(() => undefined), 5_000);
     await within(reopened.close(), 5_000);
+  });
+
+  it("rejects a missing success sink provider from the dynamic module", () => {
+    const config = resolveTaskSyncWorkerConfig({
+      REDIS_URL: redisUrl,
+      TASK_SYNC_RETRY_SECONDS: "60,300,1800",
+      TASK_SYNC_OUTBOX_LEASE_SECONDS: "120",
+      TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "90",
+      TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS: "300",
+      TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE: "100",
+    });
+    const missingSuccessProvider = {
+      config,
+      bullPrefix,
+      imports: [],
+      executorProvider: {
+        provide: TASK_SYNC_OUTBOX_EXECUTION_PORT,
+        useValue: new SocketExecutor(endpoint),
+      },
+      terminalFailureSinkProvider: {
+        provide: TASK_SYNC_TERMINAL_FAILURE_SINK,
+        useValue: new RecordingTerminalFailureSink(),
+      },
+    };
+
+    expect(() =>
+      Reflect.apply(TaskSyncWorkerModule.register, TaskSyncWorkerModule, [
+        missingSuccessProvider,
+      ]),
+    ).toThrow("requires an explicit success sink provider");
+  });
+
+  it("rejects a success sink provider registered under the wrong token", () => {
+    const config = resolveTaskSyncWorkerConfig({
+      REDIS_URL: redisUrl,
+      TASK_SYNC_RETRY_SECONDS: "60,300,1800",
+      TASK_SYNC_OUTBOX_LEASE_SECONDS: "120",
+      TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "90",
+      TASK_SYNC_OUTBOX_RECOVERY_INTERVAL_SECONDS: "300",
+      TASK_SYNC_OUTBOX_RECOVERY_BATCH_SIZE: "100",
+    });
+
+    expect(() =>
+      TaskSyncWorkerModule.register({
+        config,
+        bullPrefix,
+        imports: [],
+        executorProvider: {
+          provide: TASK_SYNC_OUTBOX_EXECUTION_PORT,
+          useValue: new SocketExecutor(endpoint),
+        },
+        terminalFailureSinkProvider: {
+          provide: TASK_SYNC_TERMINAL_FAILURE_SINK,
+          useValue: new RecordingTerminalFailureSink(),
+        },
+        successSinkProvider: {
+          provide: Symbol("wrong-success-sink-token"),
+          useValue: new RecordingSuccessSink(),
+        },
+      }),
+    ).toThrow("requires an explicit success sink provider");
   });
 });

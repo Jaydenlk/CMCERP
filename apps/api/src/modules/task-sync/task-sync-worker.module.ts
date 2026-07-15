@@ -25,6 +25,10 @@ import {
   TASK_SYNC_TERMINAL_FAILURE_SINK,
   type TaskSyncTerminalFailureSink,
 } from "./task-sync-terminal-failure.sink";
+import {
+  TASK_SYNC_SUCCESS_SINK,
+  type TaskSyncSuccessSink,
+} from "./task-sync-success.sink";
 
 export interface TaskSyncWorkerModuleOptions {
   readonly config: TaskSyncWorkerConfig;
@@ -32,6 +36,7 @@ export interface TaskSyncWorkerModuleOptions {
   readonly imports: NonNullable<ModuleMetadata["imports"]>;
   readonly executorProvider: Provider<TaskSyncOutboxExecutionPort>;
   readonly terminalFailureSinkProvider: Provider<TaskSyncTerminalFailureSink>;
+  readonly successSinkProvider: Provider<TaskSyncSuccessSink>;
 }
 
 function requireExecutorProvider(
@@ -73,6 +78,22 @@ function requirePrefix(prefix: string): string {
   return prefix;
 }
 
+function requireSuccessSinkProvider(
+  provider: Provider<TaskSyncSuccessSink>,
+): Provider<TaskSyncSuccessSink> {
+  if (
+    typeof provider !== "object" ||
+    provider === null ||
+    !("provide" in provider) ||
+    provider.provide !== TASK_SYNC_SUCCESS_SINK
+  ) {
+    throw new Error(
+      "TaskSyncWorkerModule requires an explicit success sink provider",
+    );
+  }
+  return provider;
+}
+
 @Module({})
 export class TaskSyncWorkerModule {
   static register(options: TaskSyncWorkerModuleOptions): DynamicModule {
@@ -99,6 +120,7 @@ export class TaskSyncWorkerModule {
         requireTerminalFailureSinkProvider(
           options.terminalFailureSinkProvider,
         ),
+        requireSuccessSinkProvider(options.successSinkProvider),
         TaskSyncOutboxStore,
         TaskSyncOutboxQueue,
         TaskSyncOutboxWorker,
