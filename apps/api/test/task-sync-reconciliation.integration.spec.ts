@@ -650,6 +650,33 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
       `SELECT "attemptedCount","failedCount","conflictCount" FROM "sync_runs" WHERE "id"=$1`,
       [result.runId],
     )).toEqual([{ attemptedCount: 2, failedCount: 2, conflictCount: 0 }]);
+    const first = await dataSource.query(
+      `SELECT "id","lastSeenAt","incidentKey" FROM "sync_incidents"
+       WHERE "bindingId"=$1 AND "fieldName"='status'`,
+      [facts.bindingId],
+    );
+    expect(first).toHaveLength(1);
+    await dataSource.query(`SELECT pg_sleep(0.01)`);
+    const secondBatchId = randomUUID();
+    await dataSource.query(
+      `INSERT INTO "sync_batches" ("id","requestKey","source","scope","scopeTaskId","status")
+       VALUES ($1,$2,'manual','task',$3,'processing')`,
+      [secondBatchId, `manual:${suite}-${sequence}-second`, facts.taskId],
+    );
+
+    await service().reconcileBinding({ ...input(facts), batchId: secondBatchId });
+
+    const second = await dataSource.query(
+      `SELECT "id","lastSeenAt","incidentKey" FROM "sync_incidents"
+       WHERE "bindingId"=$1 AND "fieldName"='status'`,
+      [facts.bindingId],
+    );
+    expect(second).toHaveLength(1);
+    expect(second[0].id).toBe(first[0].id);
+    expect(second[0].incidentKey).toBe(`reconcile/${facts.bindingId}/status`);
+    expect(new Date(second[0].lastSeenAt).valueOf()).toBeGreaterThan(
+      new Date(first[0].lastSeenAt).valueOf(),
+    );
   });
 
   it("rolls candidate Run incident conflict command and Outbox facts back atomically", async () => {

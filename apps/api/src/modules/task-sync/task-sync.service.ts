@@ -346,7 +346,7 @@ export class TaskSyncService {
     }
     for (const outcome of [...conflictOutcomes, ...rejectedOutcomes]) {
       await this.createOrTouchIncident(manager, {
-        incidentKey: `reconcile/${runId}/${outcome.field}`,
+        incidentKey: `reconcile/${binding.id}/${outcome.field}`,
         type: outcome.kind === "conflict" ? "conflict" : "system_failure",
         bindingId: binding.id,
         runId,
