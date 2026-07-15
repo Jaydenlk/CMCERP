@@ -90,6 +90,7 @@ export class AnnouncementService {
         status: "DRAFT",
         currentRevisionNumber: 1,
         publishedRevisionNumber: null,
+        publicVisible: dto.publicVisible ?? false,
         createdByMemberId: callerId,
         version: 1,
       }),
@@ -171,6 +172,10 @@ export class AnnouncementService {
 
     if (announcement.version !== dto.expectedVersion) {
       throw announcementVersionConflict();
+    }
+
+    if (dto.publicVisible !== undefined) {
+      announcement.publicVisible = dto.publicVisible;
     }
 
     this.validateContent(dto);

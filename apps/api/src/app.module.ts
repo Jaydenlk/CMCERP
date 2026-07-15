@@ -69,6 +69,7 @@ import { AnnouncementModule } from "./modules/announcement/announcement.module";
 import { FilesModule } from "./modules/files/files.module";
 import { LandingModule } from "./modules/landing/landing.module";
 import { TaskSyncModule } from "./modules/task-sync/task-sync.module";
+import { PublicModule } from "./modules/public/public.module";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -118,6 +119,7 @@ export const PERSISTENT_DOMAIN_MODULES = [
   FilesModule,
   LandingModule,
   TaskSyncModule,
+  PublicModule,
 ] as const;
 
 const persistenceImports = isPersistenceConfigured

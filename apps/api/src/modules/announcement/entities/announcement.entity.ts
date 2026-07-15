@@ -28,6 +28,11 @@ export type AnnouncementStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED";
 
 @Entity("announcements")
 @Index("idx_announcements_status", ["status"])
+@Index("idx_announcements_public_projection", [
+  "status",
+  "publicVisible",
+  "publishedRevisionNumber",
+])
 export class Announcement {
   @PrimaryGeneratedColumn("uuid")
   id!: string;
@@ -47,6 +52,10 @@ export class Announcement {
   /** 最近一次已发布（`POST /:id/publications`）冻结的 revision 号；未发布过为 null。 */
   @Column({ type: "int", nullable: true })
   publishedRevisionNumber!: number | null;
+
+  /** D1-A：公开投影的独立开关，不复用 revision 的受众语义。 */
+  @Column({ type: "boolean", default: false })
+  publicVisible!: boolean;
 
   /** 创建者（后续 revision 由 PATCH 调用者写入 `AnnouncementRevision.createdByMemberId`，本字段记录发起人）。 */
   @Column({ type: "uuid" })

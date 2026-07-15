@@ -17,6 +17,9 @@ export class AnnouncementRecordDto {
   @ApiProperty({ type: Number, nullable: true })
   publishedRevisionNumber!: number | null;
 
+  @ApiProperty({ type: Boolean })
+  publicVisible!: boolean;
+
   @ApiProperty({ type: String, format: "uuid" })
   createdByMemberId!: string;
 

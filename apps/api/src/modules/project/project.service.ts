@@ -45,7 +45,15 @@ const MAX_PAGE_SIZE = 100;
 const TASK_TERMINAL_STATUSES: readonly TaskStatus[] = ["completed", "archived", "cancelled"];
 
 /** `PATCH /projects/:id` 允许编辑的字段白名单（不含 `status`，见 `UpdateProjectDto` 头注释）。 */
-const UPDATABLE_PROJECT_FIELDS = ["name", "goal", "department", "startAt", "endAt"] as const;
+const UPDATABLE_PROJECT_FIELDS = [
+  "name",
+  "goal",
+  "department",
+  "startAt",
+  "endAt",
+  "published",
+  "publicVisible",
+] as const;
 
 @Injectable()
 export class ProjectService {
@@ -81,6 +89,8 @@ export class ProjectService {
       endAt,
       // 默认值——《数据模型》§6.1 约束列"必填，默认 active"，唯一初始化落点。
       status: "active",
+      published: dto.published ?? false,
+      publicVisible: dto.publicVisible ?? false,
       wrapupReportKnowledgeItemId: null,
     });
     const saved = await this.projectRepo.save(project);

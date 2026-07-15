@@ -42,6 +42,7 @@ export type ProjectStatus = "active" | "closed" | "archived";
 
 @Entity("projects")
 @Index("idx_projects_department_status", ["department", "status"])
+@Index("idx_projects_public_projection", ["published", "publicVisible", "startAt"])
 export class Project {
   @PrimaryGeneratedColumn("uuid")
   id!: string;
@@ -73,6 +74,14 @@ export class Project {
     default: "active",
   })
   status!: ProjectStatus;
+
+  /** D2-A：结项状态与公开发布状态独立。 */
+  @Column({ type: "boolean", default: false })
+  published!: boolean;
+
+  /** D2-A：公开投影的独立可见开关。 */
+  @Column({ type: "boolean", default: false })
+  publicVisible!: boolean;
 
   /**
    * 结项报告存入知识库（PRD §4.4"结项报告可由 Bot 生成并存入知识库"）。

@@ -29,4 +29,12 @@ export class CreateProjectDto {
   @ApiProperty({ type: String })
   @IsDateString()
   endAt!: string;
+
+  @ApiPropertyOptional({ type: Boolean, default: false })
+  @IsOptional()
+  publicVisible?: boolean;
+
+  @ApiPropertyOptional({ type: Boolean, default: false })
+  @IsOptional()
+  published?: boolean;
 }

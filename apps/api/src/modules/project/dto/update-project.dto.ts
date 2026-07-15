@@ -35,4 +35,12 @@ export class UpdateProjectDto {
   @IsOptional()
   @IsDateString()
   endAt?: string;
+
+  @ApiPropertyOptional({ type: Boolean })
+  @IsOptional()
+  publicVisible?: boolean;
+
+  @ApiPropertyOptional({ type: Boolean })
+  @IsOptional()
+  published?: boolean;
 }

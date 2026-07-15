@@ -20,6 +20,13 @@ async function bootstrap(): Promise<void> {
   // 路由的 `@Body()` 用法不受影响（NestJS 官方支持的标准做法，非本仓臆造）。
   const app = await NestFactory.create(AppModule, { rawBody: true });
 
+  // 只有显式配置可信代理时才让 Express 解析转发来源；默认使用直接 socket
+  // 地址，避免匿名公开端点被伪造 X-Forwarded-For 绕过限流。
+  app.getHttpAdapter().getInstance().set(
+    "trust proxy",
+    process.env.PUBLIC_TRUSTED_PROXY === "true",
+  );
+
   // CORS（docs/11 §5 mobile-portal 推荐策略"页面组件直调真实 apps/api"的前提
   // 条件——浏览器跨源请求不经反向代理/服务端转发时必须后端显式放行，此前
   // apps/api 从未配置过 CORS，本轮试点联调（真实浏览器 fetch 打 3105 端口）

@@ -1453,7 +1453,8 @@
                 "sent",
                 "delivered",
                 "failed",
-                "escalated_to_email"
+                "escalated_to_email",
+                "processing"
               ]
             }
           },
@@ -3744,6 +3745,187 @@
           "Landing"
         ]
       }
+    },
+    "/api/v1/public/landing": {
+      "get": {
+        "operationId": "public_landing",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicLandingResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "",
+        "tags": [
+          "public"
+        ]
+      }
+    },
+    "/api/v1/public/announcements": {
+      "get": {
+        "operationId": "public_announcements",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementPublicListResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "",
+        "tags": [
+          "public"
+        ]
+      }
+    },
+    "/api/v1/public/announcements/{id}": {
+      "get": {
+        "operationId": "public_announcement_detail",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementPublicDetailResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "",
+        "tags": [
+          "public"
+        ]
+      }
+    },
+    "/api/v1/public/works": {
+      "get": {
+        "operationId": "public_works",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkPublicListResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "",
+        "tags": [
+          "public"
+        ]
+      }
     }
   },
   "info": {
@@ -4465,6 +4647,14 @@
           },
           "endAt": {
             "type": "string"
+          },
+          "publicVisible": {
+            "type": "boolean",
+            "default": false
+          },
+          "published": {
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [
@@ -4496,6 +4686,12 @@
           },
           "endAt": {
             "type": "string"
+          },
+          "publicVisible": {
+            "type": "boolean"
+          },
+          "published": {
+            "type": "boolean"
           }
         }
       },
@@ -4905,6 +5101,10 @@
           },
           "eventEndAt": {
             "type": "string"
+          },
+          "publicVisible": {
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [
@@ -4935,6 +5135,9 @@
             "type": "number",
             "nullable": true
           },
+          "publicVisible": {
+            "type": "boolean"
+          },
           "createdByMemberId": {
             "type": "string",
             "format": "uuid"
@@ -4956,6 +5159,7 @@
           "status",
           "currentRevisionNumber",
           "publishedRevisionNumber",
+          "publicVisible",
           "createdByMemberId",
           "version",
           "createdAt",
@@ -5140,6 +5344,9 @@
           },
           "eventEndAt": {
             "type": "string"
+          },
+          "publicVisible": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -5676,6 +5883,290 @@
         "required": [
           "content",
           "publishedRevision"
+        ]
+      },
+      "PublicLandingHeroDto": {
+        "type": "object",
+        "properties": {
+          "eyebrow": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "primaryCtaLabel": {
+            "type": "string"
+          },
+          "primaryCtaHref": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "eyebrow",
+          "title",
+          "subtitle",
+          "primaryCtaLabel",
+          "primaryCtaHref"
+        ]
+      },
+      "PublicLandingRecruitmentDto": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "ctaLabel": {
+            "type": "string"
+          },
+          "ctaHref": {
+            "type": "string"
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "endsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "required": [
+          "enabled",
+          "title",
+          "body",
+          "ctaLabel",
+          "ctaHref",
+          "startsAt",
+          "endsAt"
+        ]
+      },
+      "PublicLandingSectionDto": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "heading": {
+            "type": "string"
+          },
+          "maxItems": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "enabled",
+          "heading",
+          "maxItems"
+        ]
+      },
+      "PublicLandingFooterDto": {
+        "type": "object",
+        "properties": {
+          "contactText": {
+            "type": "string"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "contactText",
+          "links"
+        ]
+      },
+      "PublicLandingDto": {
+        "type": "object",
+        "properties": {
+          "hero": {
+            "$ref": "#/components/schemas/PublicLandingHeroDto"
+          },
+          "recruitment": {
+            "$ref": "#/components/schemas/PublicLandingRecruitmentDto"
+          },
+          "announcementSection": {
+            "$ref": "#/components/schemas/PublicLandingSectionDto"
+          },
+          "featuredWorksSection": {
+            "$ref": "#/components/schemas/PublicLandingSectionDto"
+          },
+          "footer": {
+            "$ref": "#/components/schemas/PublicLandingFooterDto"
+          }
+        },
+        "required": [
+          "hero",
+          "recruitment",
+          "announcementSection",
+          "featuredWorksSection",
+          "footer"
+        ]
+      },
+      "PublicLandingResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PublicLandingDto"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      },
+      "AnnouncementPublicItemDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "bodyMarkdown": {
+            "type": "string"
+          },
+          "eventStartAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "eventEndAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "bodyMarkdown",
+          "eventStartAt",
+          "eventEndAt",
+          "publishedAt"
+        ]
+      },
+      "PublicListMetaDto": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "number"
+          },
+          "pageSize": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "page",
+          "pageSize",
+          "total"
+        ]
+      },
+      "AnnouncementPublicListResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnnouncementPublicItemDto"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PublicListMetaDto"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ]
+      },
+      "AnnouncementPublicDetailResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AnnouncementPublicItemDto"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      },
+      "WorkPublicItemDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "goal": {
+            "type": "object",
+            "nullable": true
+          },
+          "department": {
+            "type": "string",
+            "enum": [
+              "photo",
+              "video",
+              "joint"
+            ]
+          },
+          "startAt": {
+            "type": "string",
+            "format": "date"
+          },
+          "endAt": {
+            "type": "string",
+            "format": "date"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "goal",
+          "department",
+          "startAt",
+          "endAt"
+        ]
+      },
+      "WorkPublicListResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkPublicItemDto"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PublicListMetaDto"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
         ]
       }
     }

@@ -35,6 +35,14 @@ import {
 import { Member } from "../modules/org/entities/member.entity";
 import { RoleAssignment } from "../modules/org/entities/role-assignment.entity";
 import { VisibilityGuard } from "../modules/privacy/guards/visibility.guard";
+import { PublicController } from "../modules/public/public.controller";
+import { PublicRateLimiter } from "../modules/public/public-rate-limiter.service";
+import { PublicService } from "../modules/public/public.service";
+import {
+  PUBLIC_PROJECTION_READER,
+  PUBLIC_REDIS_CLIENT,
+  type PublicProjectionReader,
+} from "../modules/public/public.constants";
 
 const TEST_JWT_SECRET = "k2-provider-contract-test-secret-not-for-production";
 const API_PREFIX = "api/v1";
@@ -226,6 +234,53 @@ async function buildLandingHarness(): Promise<ContractHarness<FakeLandingDb>> {
   };
 }
 
+async function buildPublicHarness(): Promise<ContractHarness<PublicProjectionReader>> {
+  const reader: PublicProjectionReader = {
+    async getLanding() {
+      return {
+        hero: { eyebrow: "精选", title: "媒体中心", subtitle: "记录校园", primaryCtaLabel: "了解更多", primaryCtaHref: "/about" },
+        recruitment: { enabled: false, title: "", body: "", ctaLabel: "", ctaHref: "/", startsAt: null, endsAt: null },
+        announcementSection: { enabled: true, heading: "公告", maxItems: 3 },
+        featuredWorksSection: { enabled: true, heading: "作品", maxItems: 6 },
+        footer: { contactText: "联系我们", links: [] },
+      };
+    },
+    async listAnnouncements() {
+      return { data: [], total: 0 };
+    },
+    async getAnnouncement() {
+      return {
+        id: "11111111-1111-4111-8111-111111111111",
+        title: "公开公告",
+        bodyMarkdown: "公开正文",
+        eventStartAt: null,
+        eventEndAt: null,
+        publishedAt: "2026-07-15T08:00:00.000Z",
+      };
+    },
+    async listWorks() {
+      return { data: [], total: 0 };
+    },
+  };
+  const redis = new RedisMock();
+  await redis.flushall();
+  const moduleRef = await Test.createTestingModule({
+    imports: [JwtModule.register({ secret: TEST_JWT_SECRET })],
+    controllers: [PublicController],
+    providers: [
+      PublicService,
+      PublicRateLimiter,
+      { provide: PUBLIC_PROJECTION_READER, useValue: reader },
+      { provide: PUBLIC_REDIS_CLIENT, useValue: redis },
+    ],
+  }).compile();
+  const app = moduleRef.createNestApplication();
+  app.setGlobalPrefix(API_PREFIX);
+  app.set("trust proxy", true);
+  await app.init();
+  return { app, db: reader, jwtService: moduleRef.get(JwtService), document: createOpenApiDocument(app) };
+}
+
 const VALID_ANNOUNCEMENT = {
   title: "K-2 契约公告",
   bodyMarkdown: "由真实 AnnouncementService 产生响应。",
@@ -261,6 +316,7 @@ const VALID_LANDING = {
 describe("K-2 announcement/landing provider contracts", () => {
   let announcement: ContractHarness<FakeAnnouncementDb>;
   let landing: ContractHarness<FakeLandingDb>;
+  let publicApi: ContractHarness<PublicProjectionReader>;
   let announcementChair: Member;
   let announcementStaff: Member;
   let landingChair: Member;
@@ -268,6 +324,7 @@ describe("K-2 announcement/landing provider contracts", () => {
   beforeAll(async () => {
     announcement = await buildAnnouncementHarness();
     landing = await buildLandingHarness();
+    publicApi = await buildPublicHarness();
     announcementChair = makeMember({ baseRole: "chair" });
     announcementStaff = makeMember({ baseRole: "staff" });
     landingChair = makeMember({ baseRole: "chair" });
@@ -276,7 +333,7 @@ describe("K-2 announcement/landing provider contracts", () => {
   });
 
   afterAll(async () => {
-    await Promise.all([announcement.app.close(), landing.app.close()]);
+    await Promise.all([announcement.app.close(), landing.app.close(), publicApi.app.close()]);
   });
 
   async function createAnnouncement(token: string, title: string): Promise<CreatedAnnouncementResponse> {
@@ -532,5 +589,33 @@ describe("K-2 announcement/landing provider contracts", () => {
 
     expect(response.body.error.code).toBe("UNAUTHENTICATED");
     assertResponseMatchesOpenApi(landing.document, "/api/v1/landing", "get", 401, response.body);
+  });
+
+  it("validates public landing against Nest-generated OpenAPI", async () => {
+    const response = await request(publicApi.app.getHttpServer() as never)
+      .get(`/${API_PREFIX}/public/landing`)
+      .expect(200);
+    assertResponseMatchesOpenApi(publicApi.document, "/api/v1/public/landing", "get", 200, response.body);
+  });
+
+  it("validates public announcement list against Nest-generated OpenAPI", async () => {
+    const response = await request(publicApi.app.getHttpServer() as never)
+      .get(`/${API_PREFIX}/public/announcements?page=1&pageSize=20`)
+      .expect(200);
+    assertResponseMatchesOpenApi(publicApi.document, "/api/v1/public/announcements", "get", 200, response.body);
+  });
+
+  it("validates public announcement detail against Nest-generated OpenAPI", async () => {
+    const response = await request(publicApi.app.getHttpServer() as never)
+      .get(`/${API_PREFIX}/public/announcements/11111111-1111-4111-8111-111111111111`)
+      .expect(200);
+    assertResponseMatchesOpenApi(publicApi.document, "/api/v1/public/announcements/{id}", "get", 200, response.body);
+  });
+
+  it("validates public works against Nest-generated OpenAPI", async () => {
+    const response = await request(publicApi.app.getHttpServer() as never)
+      .get(`/${API_PREFIX}/public/works`)
+      .expect(200);
+    assertResponseMatchesOpenApi(publicApi.document, "/api/v1/public/works", "get", 200, response.body);
   });
 });

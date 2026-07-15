@@ -61,4 +61,8 @@ export class UpdateAnnouncementDto {
   @IsOptional()
   @IsDateString()
   eventEndAt?: string;
+
+  @ApiPropertyOptional({ type: Boolean })
+  @IsOptional()
+  publicVisible?: boolean;
 }
