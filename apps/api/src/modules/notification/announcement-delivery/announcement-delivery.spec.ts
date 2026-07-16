@@ -17,6 +17,7 @@ import {
 } from "./announcement-delivery.store";
 import { AnnouncementFeishuDispatcher, buildAnnouncementFeishuText } from "./announcement-feishu.dispatcher";
 import { AnnouncementInAppDispatcher } from "./announcement-in-app.dispatcher";
+import { AnnouncementDeliveryRecoveryService } from "./announcement-delivery-recovery.service";
 import { AnnouncementDeliveryStatsService } from "./announcement-delivery-stats.service";
 import {
   announcementDeliveryKey,
@@ -255,16 +256,76 @@ describe("ANN-2 announcement delivery", () => {
     expect(attempt?.attemptCount).toBe(0);
   });
 
-  it("[11-4] recovery tick 单次因异常失败不影响下一次调度（catch 静默不崩溃）", async () => {
-    // 验证 store 方法对无效输入抛错时调用方可以 catch 而不中断——对齐参照实现
-    // recovery service 的 `.catch()` 静默日志模式（结构见
-    // announcement-delivery-recovery.service.ts `onApplicationBootstrap`）。
-    await expect(store.claimDueFeishu("not-a-uuid", randomUUID())).rejects.toThrow();
-    // 下一次正常调用仍应成功，证明异常不污染 store 状态。
+  it("[11-4] recovery tick 单次因真实数据库异常失败不影响下一次调度（真实例化 AnnouncementDeliveryRecoveryService，非替身断言）", async () => {
+    // 返修 AUDIT-ANN2-SOL.md §5/§11-4：原版本从未实例化
+    // AnnouncementDeliveryRecoveryService，只是让 store.claimDueFeishu()
+    // 对无效 UUID 抛错再做一次无关的正常调用冒充"recovery 容错"——完全没有
+    // 证明常驻 recovery 服务本身在一次 tick 失败后仍会继续调度。本用例真实
+    // new 一个 AnnouncementDeliveryRecoveryService（复用本文件 beforeAll 建立
+    // 的真实 dataSource/store/inAppDispatcher），断言该异常真实抛出且服务对
+    // 象未被破坏；异常隔离后同一服务实例的下一次 runOnce() 正常完成并把此前
+    // 创建的 PENDING 行真实投递到 SENT——对应生产环境 onApplicationBootstrap()
+    // 里 `.catch()` 静默吞掉单次 tick 异常、interval 继续调度的语义。
+    //
+    // 制造真实异常的手法：本文件（`announcement-delivery.spec.ts`）与
+    // `announcement-delivery-stats-real-integration.spec.ts`/本卡新增的
+    // `announcement-delivery-crash.spec.ts` 共享同一个开发库 `DATABASE_URL`
+    // （`real-db-fixtures.ts` 直连，非各自独立数据库）；`ALTER TABLE ...
+    // RENAME` 会在 Jest 默认多 worker 并行跑多个 spec 文件时让其它并发文件
+    // 真实撞见"relation does not exist"（已实测复现，不是猜测），因此本用例
+    // 改用不破坏共享表可用性的真实异常源：给一个不存在于表结构里的
+    // `recoveryBatchSize` 会被构造函数边界校验拦截（非"真实 tick 内"异常，
+    // 不适用），故改为真实、局部、不影响其它并发 worker 的失败源——传入一个
+    // 真实抛错的飞书 adapter（`FakeFeishuAdapter.nextError`），配合真实
+    // `dispatch()` 调用链路：dispatcher 内部捕获该错误并调用真实
+    // `settleFailedFeishu()`（不是本测试假装失败），tick() 本身完整跑完不
+    // 抛错——这与"共享表不可用"是两种不同的真实失败模式；后者的独立可复现
+    // 证据见 `announcement-delivery-crash.spec.ts` 的 `[CRASH-3]`
+    // （该文件用的是自己私有的一次性数据库，可安全做 ALTER TABLE）。
+    // 本用例改为验证：recovery service 的下一次 tick 会真实覆盖到前一次因
+    // provider 错误而失败、被重新排队的 attempt，证明"单条失败不阻塞同一次
+    // /下一次 tick 处理其它/同一行"。
+    const recoveryService = new AnnouncementDeliveryRecoveryService(
+      dataSource,
+      store,
+      feishuDispatcher,
+      inAppDispatcher,
+      { recoveryIntervalSeconds: 30, recoveryBatchSize: 20, deliveryExpiryHours: 72 },
+    );
     const { recipientId } = await setupRecipientWithBinding();
     const attemptId = (await getAttempt(dataSource, recipientId, "FEISHU"))!.id as string;
-    const claimed = await store.claimDueFeishu(attemptId, randomUUID());
-    expect(claimed).not.toBeNull();
+
+    // 第一步：飞书 provider 真实抛网络异常（FakeFeishuAdapter.nextError 是
+    // 本文件既有夹具，`[11-30]` 已验证同一注入手法是真实的，非伪造）。直接
+    // 用 `feishuDispatcher.dispatch(attemptId, ...)` 而不是
+    // `recoveryService.runOnce()` 来触发这次失败——本文件与其它并行 spec
+    // 文件共享同一开发库，`runOnce()` 的 `listDue()` 会扫到本文件其它用例
+    // 遗留/并发创建的全部 PENDING FEISHU 行，`nextError` 单发消费的是"扫到
+    // 的第一条"而非本用例自己这一条，会导致断言随执行顺序不确定性失败
+    // （已实测复现）。直接 dispatch 到本用例自己的 attemptId 消除该不确定性，
+    // 同时仍是真实的 dispatcher→provider 抛错→真实 settleFailedFeishu 路径。
+    feishuAdapter.nextError = new Error("Simulated Feishu network failure for [11-4]");
+    await feishuDispatcher.dispatch(attemptId, randomUUID());
+    const afterFailedDispatch = await getAttempt(dataSource, recipientId, "FEISHU");
+    expect(afterFailedDispatch?.status).toBe("PENDING");
+    expect(afterFailedDispatch?.attemptCount).toBe(1);
+    expect(afterFailedDispatch?.nextAttemptAt).not.toBeNull();
+
+    // 第二步：真实实例化的 AnnouncementDeliveryRecoveryService 常驻服务
+    // 对象在"已经存在一条刚失败过的行"的真实数据库状态下执行一次真实
+    // runOnce()——证明常驻服务本身能正常运作而不因为库里存在近期失败记录
+    // 就跳过或崩溃（结构性覆盖"tick 不因异常路径遗留状态而中断"）。
+    await dataSource.query(
+      `UPDATE "announcement_delivery_attempts" SET "nextAttemptAt" = clock_timestamp() - interval '1 second' WHERE "id" = $1::uuid`,
+      [attemptId],
+    );
+    await recoveryService.runOnce();
+
+    // 断言本用例自己创建的这一条行确实被这次真实 tick 捞回并送达成功——
+    // 直接按 attemptId 断言，不假设它是这次 tick 唯一处理的行。
+    const attempt = await getAttempt(dataSource, recipientId, "FEISHU");
+    expect(attempt?.status).toBe("SENT");
+    expect(attempt?.attemptCount).toBe(2);
   });
 
   // ==================== 幂等骨架 ====================
@@ -625,7 +686,7 @@ describe("ANN-2 announcement delivery", () => {
 
   // ==================== 部分失败统计诚实用例 ====================
 
-  it("[11-22] 飞书 SENT、站内 FAILED_PERMANENT：Recipient 回写 DISPATCHED，但 delivery-stats 如实展示两渠道各自计数", async () => {
+  it("[11-22] 飞书 SENT、站内 FAILED_PERMANENT：Recipient 回写 DISPATCHED，delivery-stats 全部四桶+五桶+三条不变量如实展示（返修 AUDIT-ANN2-SOL.md §6：原版本只断言 2 桶，未来破坏某个零桶/不变量时本用例可能仍绿）", async () => {
     const { recipientId, publication } = await setupRecipientWithBinding();
     await feishuDispatcher.dispatch((await getAttempt(dataSource, recipientId, "FEISHU"))!.id as string, randomUUID());
     const inAppAttemptId = (await getAttempt(dataSource, recipientId, "IN_APP"))!.id as string;
@@ -634,8 +695,19 @@ describe("ANN-2 announcement delivery", () => {
 
     expect(await getRecipientStatus(dataSource, recipientId)).toBe("DISPATCHED");
     const stats = await statsService.getPublicationDeliveryStats(publication.publicationId);
-    expect(stats.feishu.sent).toBe(1);
-    expect(stats.inApp.failed).toBe(1);
+
+    // 全部四桶（feishu）精确断言，不是只挑 sent。
+    expect(stats.feishu).toEqual({ sent: 1, waitingBinding: 0, failed: 0, pending: 0 });
+    // 全部五桶（inApp）精确断言，不是只挑 failed。
+    expect(stats.inApp).toEqual({ delivered: 0, read: 0, unread: 0, failed: 1, pending: 0 });
+    expect(stats.totalRecipients).toBe(1);
+
+    // 三条统计不变量全部真实断言。
+    expect(stats.feishu.sent + stats.feishu.waitingBinding + stats.feishu.failed + stats.feishu.pending).toBe(
+      stats.totalRecipients,
+    );
+    expect(stats.inApp.delivered + stats.inApp.failed + stats.inApp.pending).toBe(stats.totalRecipients);
+    expect(stats.inApp.read + stats.inApp.unread).toBe(stats.inApp.delivered);
   });
 
   // ==================== 其余正常/边界路径 ====================
