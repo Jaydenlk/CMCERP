@@ -49,6 +49,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     response.cookies.set(REAL_SESSION_COOKIE_NAME, responseBody.token, {
       httpOnly: true,
       sameSite: "lax",
+      // 波P⑤生产配置安全检查：`secure` 按 NODE_ENV 而非硬编码 true——本地
+      // 开发/联调走明文 HTTP（localhost），硬编码 true 会导致浏览器拒绝
+      // 写入该 Cookie（Secure 属性要求 HTTPS 上下文）。生产环境
+      // `NODE_ENV=production` 时该端点本就被 `isDevLoginEnabled()` 双保险
+      // 拒绝 404（见 auth-mode.ts），此处的 secure 属性是即使双保险失效
+      // 时的第三层纵深防御（Cookie 本身也不会被明文 HTTP 中间人窃取）。
+      secure: process.env.NODE_ENV === "production",
       path: "/",
       maxAge: 60 * 60 * 8,
     });
