@@ -23,6 +23,10 @@ import {
 } from "./action-registry";
 import { handleConfirmationDecision } from "./confirmation-flow";
 import { InMemoryIdempotencyStore, claimIdempotency } from "./idempotency";
+// G48——真调 issueToken() 落库的回归证据，见 [5c]。
+import RedisMock from "ioredis-mock";
+import type Redis from "ioredis";
+import { TaskBatchTokenStore } from "../../task/task-batch-token.store";
 
 import { LlmService } from "../../llm/llm.service";
 import { MockProvider } from "../../llm/providers/mock.provider";
@@ -138,6 +142,7 @@ function makeFakeAdapter(): ImChannelAdapter & {
 async function buildTestingModule(
   db: FakeBotDb,
   llmServiceOverride?: Pick<LlmService, "chat">,
+  taskBatchTokenStore?: TaskBatchTokenStore,
 ) {
   const moduleRef = await Test.createTestingModule({
     providers: [
@@ -156,6 +161,10 @@ async function buildTestingModule(
       { provide: getRepositoryToken(BotActionLog), useValue: makeFakeRepo(db.actionLogs) },
       { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
       { provide: getRepositoryToken(ImAccountBinding), useValue: makeFakeRepo(db.imAccountBindings) },
+      // G48——未提供时不注册该 provider（`@Optional()` 生效，走裸字符串兜底），
+      // 提供时用真实 `TaskBatchTokenStore` 实例（[5c] 用），同 `orchestrator.spec.ts`
+      // 既有"可选协作者未接线时降级"约定一致，不新增测试基建分叉。
+      ...(taskBatchTokenStore ? [{ provide: TaskBatchTokenStore, useValue: taskBatchTokenStore }] : []),
     ],
   }).compile();
   return moduleRef.get(OrchestratorService);
@@ -503,9 +512,9 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
   // ---------------------------------------------------------------------
   // [5] 目标集合≥5 返回深链而非逐条执行
   // ---------------------------------------------------------------------
-  it("[5] 目标集合 >=5 时直接返回深链，不逐条执行", () => {
+  it("[5] 目标集合 >=5 时直接返回深链，不逐条执行", async () => {
     const targetIds = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"];
-    const result = orchestrator.resolveBatchOrDeepLink("dispatch_task_invitation", targetIds);
+    const result = await orchestrator.resolveBatchOrDeepLink("dispatch_task_invitation", targetIds);
 
     expect(result.batch).toBe(true);
     expect(result.deepLink).toMatch(
@@ -513,12 +522,35 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
     );
   });
 
-  it("[5b] 目标集合 <5 时不返回深链，走逐条执行路径", () => {
+  it("[5b] 目标集合 <5 时不返回深链，走逐条执行路径", async () => {
     const targetIds = ["m1", "m2"];
-    const result = orchestrator.resolveBatchOrDeepLink("dispatch_task_invitation", targetIds);
+    const result = await orchestrator.resolveBatchOrDeepLink("dispatch_task_invitation", targetIds);
 
     expect(result.batch).toBe(false);
     expect(result.deepLink).toBeUndefined();
+  });
+
+  // ---------------------------------------------------------------------
+  // [5c]（G48 回归）真实 TaskBatchTokenStore 注入时，深链 token 真落库——
+  // 不是仅字符串格式匹配：token 可被 `peekToken()` 读回，payload 与
+  // targetIds 完全一致，证明 `generateOneTimeToken()` 裸字符串旧实现已被
+  // 真调用取代（doc25 核实的核心缺口）。
+  // ---------------------------------------------------------------------
+  it("[5c] 注入真实 TaskBatchTokenStore 时，深链 token 真实写入 Redis 且可被 peekToken() 读回", async () => {
+    const redis = new RedisMock() as unknown as Redis;
+    const tokenStore = new TaskBatchTokenStore(redis);
+    const withStore = await buildTestingModule(new FakeBotDb(), undefined, tokenStore);
+
+    const targetIds = ["task-1", "task-2", "task-3", "task-4", "task-5"];
+    const result = await withStore.resolveBatchOrDeepLink("dispatch_task_invitation", targetIds);
+
+    expect(result.batch).toBe(true);
+    const match = result.deepLink?.match(/token=([^&]+)$/);
+    expect(match).not.toBeNull();
+    const token = match![1]!;
+
+    const payload = await tokenStore.peekToken(token);
+    expect(payload).toEqual({ action: "dispatch", taskIds: targetIds });
   });
 
   // ---------------------------------------------------------------------

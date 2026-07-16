@@ -77,6 +77,12 @@ import { ConversationSession } from "../../entities/conversation-session.entity"
 import { ConversationMessage } from "../../entities/conversation-message.entity";
 import { BotActionLog } from "../../entities/bot-action-log.entity";
 import { MemberSkill } from "../../../org/entities/member-skill.entity";
+// G48——`DispatchTaskInvitationAction` 现构造函数注入真实 `TaskBatchTokenStore`
+// （同 `task-batch-token.store.spec.ts` 既有手法：`ioredis-mock` 起一个真实
+// Redis 协议实现，不手写 jest.fn() stub）。
+import RedisMock from "ioredis-mock";
+import type Redis from "ioredis";
+import { TaskBatchTokenStore } from "../../../task/task-batch-token.store";
 
 const WEEKDAYS: Weekday[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
@@ -169,6 +175,8 @@ interface Harness {
   dispatchTaskInvitationAction: DispatchTaskInvitationAction;
   updateTaskProgressAction: UpdateTaskProgressAction;
   sessions: ConversationSession[];
+  // G48——供 [8b] 断言深链 token 真实落库（`peekToken()` 读回），非仅字符串格式匹配。
+  taskBatchTokenStore: TaskBatchTokenStore;
 }
 
 /**
@@ -292,7 +300,11 @@ async function buildHarness(): Promise<Harness> {
     timetableSubmissionRepo,
     taskAssignmentRepo,
   );
-  const dispatchTaskInvitationAction = new DispatchTaskInvitationAction(taskService);
+  const taskBatchTokenStore = new TaskBatchTokenStore(new RedisMock() as unknown as Redis);
+  const dispatchTaskInvitationAction = new DispatchTaskInvitationAction(
+    taskService,
+    taskBatchTokenStore,
+  );
   const updateTaskProgressAction = new UpdateTaskProgressAction(taskService);
 
   return {
@@ -305,6 +317,7 @@ async function buildHarness(): Promise<Harness> {
     dispatchTaskInvitationAction,
     updateTaskProgressAction,
     sessions,
+    taskBatchTokenStore,
   };
 }
 
@@ -637,7 +650,7 @@ describe("T29 task-tools 执行能力测试（真实 TaskService + fake repo，�
   // （硬约束复核，§4.4 出参判据："targetMemberIds.length >= 5 时
   // dispatched=false 且必须返回 deepLink"；不落任何 TaskAssignment）。
   // ---------------------------------------------------------------------
-  it("[8b] dispatch_task_invitation 执行：目标≥5时不调用TaskService，直接返回深链", async () => {
+  it("[8b] dispatch_task_invitation 执行：目标≥5时不调用TaskService，直接返回深链，且 token 真实落库（G48 回归，非仅字符串格式匹配）", async () => {
     const harness = await buildHarness();
     const result = (await harness.dispatchTaskInvitationAction.execute({
       sessionId: "s1",
@@ -652,6 +665,12 @@ describe("T29 task-tools 执行能力测试（真实 TaskService + fake repo，�
     expect(result.dispatched).toBe(false);
     expect(result.deepLink).toMatch(/^https:\/\/.+\/batch\/dispatch_task_invitation\?token=.+$/);
     expect(harness.db.taskAssignments).toHaveLength(0);
+
+    // G48 核心断言：token 不是裸字符串，是真实写入 TaskBatchTokenStore（Redis）
+    // 的一次性凭据——peekToken() 能读回与 execute() 入参一致的 payload。
+    const token = result.deepLink!.split("token=")[1]!;
+    const payload = await harness.taskBatchTokenStore.peekToken(token);
+    expect(payload).toEqual({ action: "dispatch", taskIds: ["task-x"], method: "assign_confirm" });
   });
 
   // ---------------------------------------------------------------------

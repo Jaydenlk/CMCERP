@@ -1,31 +1,18 @@
-// `task/` 批量派发深链一次性 token 真实存储 — 《任务卡》C-2 G29。
+// `task/` 批量派发深链一次性 token 真实存储 — 《任务卡》C-2 G29，HTTP 接线
+// 见 G48（docs/25 §「G48 — task 域 batch-token 后端 HTTP 端点缺」）。
 //
-// 背景（交付报告"关键决定"一节详述）：`bot/orchestrator/orchestrator.service.ts`
-// `resolveBatchOrDeepLink()` 早已在目标 ≥5 时生成深链 token
-// （`generateOneTimeToken()`），但该 token 从未落地任何存储——只是拼进 URL
-// 字符串返回给调用方，真正的"校验/一次性消费"完全没有后端实现。admin-console
-// 侧（`apps/admin-console/src/app/api/tasks/batch-token/route.ts`、
-// `.../batch-dispatch/route.ts`）目前继续用前端专属的 `MOCK_BATCH_TOKENS`
-// 内存簿记顶替这一空缺（详见这两个文件头部注释"未发现对应的真实持久化层"）。
+// 背景：`bot/orchestrator/` 在目标 ≥5 时生成深链 token，本文件补齐"真实
+// 存储"这一半——Redis 一次性令牌，模式与 `../auth/oauth-state-store.service.ts`
+// （`OAuthStateStore`，飞书 OAuth `state` 防重放）同构：写入带 TTL，消费即
+// "读取并立即删除"，重放同一个 token 第二次必定拿不到数据。选 Redis 而非
+// 新表——深链 token 是短生命周期的一次性凭据，语义上与 `OAuthStateStore`/
+// `InviteCode` 使用场景更接近缓存而非需要长期审计追溯的持久化业务数据。
 //
-// 本文件补齐"真实存储"这一半——Redis 一次性令牌，模式与
-// `../auth/oauth-state-store.service.ts`（`OAuthStateStore`，飞书 OAuth
-// `state` 防重放）完全同构：写入带 TTL，消费即"读取并立即删除"，重放同一个
-// token 第二次必定拿不到数据。选 Redis 而非新表——同《任务卡》C-2 G29 段
-// 明文"Redis 一次性消费优先，避免新表"，且深链 token 本质是短生命周期的
-// 一次性凭据，语义上与 `OAuthStateStore`/`InviteCode` 使用场景更接近缓存
-// 而非需要长期审计追溯的持久化业务数据。
-//
-// 范围边界（明确，避免"跨模块大规模新建"，见《任务卡》C-2 G29 STOP 条件）：
-// 本次只交付 task 模块内可独立测试的存储服务类，**不**新增 HTTP
-// controller/DTO/端点契约（卡片未给出 §7 风格的固定接口契约，凭空发明一套
-// 端点形状等同于"重新设计"，超出本卡"只补迁出弧与后端化"的授权范围）；
-// **不**改动 `apps/admin-console` 任何 route.ts 接线（卡片"明确禁止"一节
-// 明文"不动前端"，把 route.ts 从调用 `mock-task-service.ts` 切换到调用本
-// 服务是前端接线工作，留给对应波B/前端卡处理，交付报告"缺口登记"节已登记）；
-// **不**改动 `bot/orchestrator/` 现有 `resolveBatchOrDeepLink()`/
-// `generateOneTimeToken()`（bot 模块未在本卡"允许修改的文件"范围内，接线
-// 属于跨模块改动，同样登记缺口）。
+// G48 修复（原 consumeToken 用 GET 后 DEL 两条独立命令，并发场景下两个
+// 请求可能都读到同一份数据后各自 DEL——不是真正的"一次性"）：改用 Lua
+// 脚本单次 EVAL 做"读取+删除"，Redis 单线程执行模型保证脚本内多条命令对
+// 其它客户端不可见中间态，两个并发 consumeToken() 调用只有一个能拿到非
+// null payload，另一个必定拿到 null——见 `consumeAtomicScript` 常量。
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import type Redis from "ioredis";
@@ -51,6 +38,17 @@ export interface BatchDispatchTokenPayload {
   role?: string;
 }
 
+/** "读取并删除" Lua 脚本——单次 EVAL 在 Redis 内原子执行，杜绝 GET+DEL 两条
+ * 独立命令之间的并发窗口（G48 修复，见文件头注释）。命中返回原始 JSON
+ * 字符串，未命中返回 Lua `false`（node-redis/ioredis 均转译为 JS `null`）。 */
+const CONSUME_ATOMIC_SCRIPT = `
+local v = redis.call("get", KEYS[1])
+if v then
+  redis.call("del", KEYS[1])
+end
+return v
+`;
+
 @Injectable()
 export class TaskBatchTokenStore {
   constructor(@Inject(TASK_REDIS_CLIENT) private readonly redis: Redis) {}
@@ -72,7 +70,7 @@ export class TaskBatchTokenStore {
   }
 
   /** 只读校验，不消费——供批量派发页渲染前先确认链接是否仍有效
-   * （对应 admin-console `GET /api/tasks/batch-token`）。 */
+   * （对应 `GET /tasks/batch-token`）。 */
   async peekToken(token: string): Promise<BatchDispatchTokenPayload | null> {
     const raw = await this.redis.get(this.key(token));
     if (raw === null) return null;
@@ -80,18 +78,28 @@ export class TaskBatchTokenStore {
   }
 
   /**
-   * 一次性消费：命中即立刻删除，重放同一个 token 第二次必定返回 `null`
-   * ——与 `OAuthStateStore.consumeState()` 同一原子"读取并删除"语义
-   * （批量提交时调用，对应 admin-console `POST /api/tasks/batch-dispatch`
-   * 提交成功后的 `consumeBatchToken()`）。
+   * 一次性消费：命中即立刻原子删除，重放同一个 token 第二次必定返回 `null`
+   * ——用 `CONSUME_ATOMIC_SCRIPT` 单次 EVAL 保证并发安全（批量提交时调用，
+   * 对应 `POST /tasks/batch-dispatch` 提交成功后消费 token）。
+   *
+   * 返回值归一化坑（实测踩过，两个 Redis 客户端实现不一致）：Lua 脚本
+   * `return v`（`v` 为 `false`，即 key 不存在时 `redis.call("get",...)` 的
+   * Lua 返回值）在真实 Redis/`ioredis` 经 RESP 协议解释为 nil bulk
+   * reply，JS 侧收到 `null`；但 `ioredis-mock`（单测用）的 `eval()` 对同一
+   * Lua `false` 直接原样返回 JS `false`，不转换成 `null`。用 `raw ? ... :
+   * null`（真值判断而非 `=== null`）同时兼容两种实现，避免"单测环境
+   * (`ioredis-mock`) 全绿、真实 Redis 环境 (`ioredis`) 语义相同但两边测试
+   * 断言写法不一致导致误判"。
    */
   async consumeToken(token: string): Promise<BatchDispatchTokenPayload | null> {
-    const key = this.key(token);
-    const raw = await this.redis.get(key);
-    if (raw === null) {
+    const raw = (await this.redis.eval(
+      CONSUME_ATOMIC_SCRIPT,
+      1,
+      this.key(token),
+    )) as string | false | null;
+    if (!raw) {
       return null;
     }
-    await this.redis.del(key);
     return JSON.parse(raw) as BatchDispatchTokenPayload;
   }
 }

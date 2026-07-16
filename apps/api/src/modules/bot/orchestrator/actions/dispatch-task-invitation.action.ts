@@ -42,6 +42,7 @@ import type {
 } from "../action-registry";
 import { shouldReturnDeepLink, buildBatchDeepLink } from "../action-registry";
 import { TaskService } from "../../../task/task.service";
+import { TaskBatchTokenStore } from "../../../task/task-batch-token.store";
 import type { TaskAssignmentMethod } from "../../../task/entities/task-assignment.entity";
 
 /** 《接口设计》§4.4 入参：`{ taskId, method, targetMemberIds: string[] }`。 */
@@ -72,11 +73,6 @@ function asArgs(args: Record<string, unknown>): DispatchArgs {
   return a as DispatchArgs;
 }
 
-/** 供 `execute()` 生成深链一次性 token，与 `orchestrator.service.ts generateOneTimeToken()` 同一实现思路（独立小工具，本 action 不反向依赖 OrchestratorService 实例）。 */
-function generateOneTimeToken(): string {
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-}
-
 @Injectable()
 export class DispatchTaskInvitationAction implements BotAction<"high"> {
   readonly name = "dispatch_task_invitation";
@@ -91,7 +87,16 @@ export class DispatchTaskInvitationAction implements BotAction<"high"> {
     "把任务派发/邀请给一个或多个候选人；目标人数达到批量阈值时改为返回网页操作深链";
   readonly parameters = DISPATCH_TASK_INVITATION_PARAMETERS;
 
-  constructor(private readonly taskService: TaskService) {}
+  constructor(
+    private readonly taskService: TaskService,
+    // G48 修复（docs/25 §「G48 — task 域 batch-token 后端 HTTP 端点缺」）：
+    // 原 `generateOneTimeToken()` 只拼裸字符串、从不落库，`TaskBatchTokenStore`
+    // 建成后本文件仍是零消费者之一（另一处是 `orchestrator.service.ts`）。
+    // 改为构造函数注入真实 store，`execute()` 深链闸门分支真调
+    // `issueToken()`，token 因此真正可被 `GET /tasks/batch-token`/
+    // `POST /tasks/batch-dispatch` 校验通过。
+    private readonly taskBatchTokenStore: TaskBatchTokenStore,
+  ) {}
 
   /**
    * 高风险确认卡片/回滚定位所需的目标实体 ID = 本工具入参里的 `taskId`
@@ -107,10 +112,29 @@ export class DispatchTaskInvitationAction implements BotAction<"high"> {
     const args = asArgs(context.args);
 
     // 批量深链闸门——必须在任何 TaskService 调用之前判定，见文件头注释。
+    //
+    // 已知字段口径缺口（G48 范围边界内如实登记，非本卡新引入）：
+    // `BatchDispatchTokenPayload.taskIds` 是"批量派发页"的既定契约字段
+    // （一个 token 绑定*多个任务*，同一 method/inviteeMemberId 派给它们，
+    // 见 `../../task/task-batch-token.store.ts` 头部注释与 admin-console
+    // `mock-task-data.ts MOCK_BATCH_TOKENS` 既定 shape），与本工具"一个
+    // taskId + 多个候选 targetMemberIds"的批量轴完全不同——本工具当前入参
+    // 只有单个 `taskId`，故写入 `taskIds:[args.taskId]`（单元素数组，非
+    // 语义错误，只是信息量比"多候选人"场景少）。候选人集合
+    // `targetMemberIds` 暂无字段可写入（超出 G48 授权的"接线既有 store"
+    // 范围，扩展 payload schema 属另一张设计卡），批量派发页收到本 token
+    // 后会展示"1 个任务待派发"，不会展示候选人名单——功能可用但降级，与
+    // G48 任务书"补齐 HTTP 端点+接线 issueToken()"授权范围一致，不越权
+    // 重新设计 token payload 结构。
     if (shouldReturnDeepLink(args.targetMemberIds.length)) {
+      const oneTimeToken = await this.taskBatchTokenStore.issueToken({
+        action: "dispatch",
+        taskIds: [args.taskId],
+        method: args.method,
+      });
       return {
         dispatched: false,
-        deepLink: buildBatchDeepLink(this.name, generateOneTimeToken()),
+        deepLink: buildBatchDeepLink(this.name, oneTimeToken),
       };
     }
 

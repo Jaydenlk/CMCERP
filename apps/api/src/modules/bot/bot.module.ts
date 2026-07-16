@@ -32,6 +32,9 @@ import { TimetableSlot } from "../org/timetable/entities/timetable-slot.entity";
 import { TimetableSubmission } from "../org/timetable/entities/timetable-submission.entity";
 import { TaskModule } from "../task/task.module";
 import { TaskService } from "../task/task.service";
+// G48——`dispatch_task_invitation` 批量深链 token 真实持久化，`TaskModule`
+// 已 export（见 `task.module.ts`）。
+import { TaskBatchTokenStore } from "../task/task-batch-token.store";
 import { Task } from "../task/entities/task.entity";
 import { TaskType } from "../task/entities/task-type.entity";
 import { TaskAssignment } from "../task/entities/task-assignment.entity";
@@ -174,6 +177,8 @@ export class BotModule implements OnModuleInit {
     private readonly orchestrator: OrchestratorService,
     private readonly feishuAdapter: FeishuAdapter,
     private readonly taskService: TaskService,
+    // G48——`registerTaskTools()` deps 见下方 onModuleInit()。
+    private readonly taskBatchTokenStore: TaskBatchTokenStore,
     private readonly knowledgeService: KnowledgeService,
     private readonly mockProvider: MockProvider,
     // 红-7 修复——高风险确认卡片目标实体回显解析器，见其文件头注释。
@@ -281,6 +286,7 @@ export class BotModule implements OnModuleInit {
       timetableSlotRepo: this.timetableSlotRepo,
       timetableSubmissionRepo: this.timetableSubmissionRepo,
       taskAssignmentRepo: this.taskAssignmentRepo,
+      taskBatchTokenStore: this.taskBatchTokenStore,
     });
 
     // T30 工具集 B（课表与接力）——追加一行，不改动上方 T29 调用行。
