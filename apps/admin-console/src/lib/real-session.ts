@@ -117,3 +117,66 @@ export async function fetchRealApi(
 export async function forwardRealApiResponseBody(response: Response): Promise<unknown> {
   return response.json().catch(() => ({}));
 }
+
+// ---------------------------------------------------------------------
+// 【B-AUTH 接线新增】Server Component 直读"当前真实登录成员"——
+// `(dashboard)/layout.tsx`、`home/page.tsx` 此前用 `readMockSession()`
+// 读 mock cookie 展示成员名/角色，B-AUTH 把这条路径切到真实
+// `GET /auth/me`。与 `readRealJwtMemberId()`（只解 JWT payload 不校验）
+// 不同，这里必须走 `fetchRealApi` 命中真实 `JwtAuthGuard` + `auth.service.ts
+// #me`，拿到的是数据库当前状态（如角色被后台改过、账号被禁用）而非
+// token 签发时的快照。
+// ---------------------------------------------------------------------
+
+/** 真实 `GET /auth/me` 响应体形状 —— 与 `apps/api/src/modules/auth/auth.service.ts#me` 一致。 */
+export interface RealCurrentUser {
+  member: {
+    id: string;
+    name: string;
+    studentId: string;
+    grade: string;
+    major: string | null;
+    phone: string;
+    email: string | null;
+    department: "photo" | "video";
+    baseRole: "instructor" | "chair" | "department_head" | "staff";
+    status: "active" | "departed";
+    authProvider: "feishu" | "invite_code";
+    createdAt: string;
+    updatedAt: string;
+  };
+  roles: ("IC" | "DH" | "ST" | "+PL" | "+EM" | "+SA")[];
+}
+
+/**
+ * 读取当前真实登录成员（Server Component 用）。无 token / token 失效 /
+ * 真实后端非 2xx 时统一返回 `null`，调用方按未登录处理——不在这层伪造
+ * 兜底身份（`proxy.ts` 已保证到达受保护路由时一定有某种会话 cookie，
+ * 但真实 JWT 可能已过期/被拉黑，仍须真实请求验证，不能只信 cookie 存在）。
+ */
+export async function readRealCurrentUser(): Promise<RealCurrentUser | null> {
+  try {
+    const response = await fetchRealApi("/auth/me");
+    if (!response.ok) {
+      return null;
+    }
+    return (await response.json()) as RealCurrentUser;
+  } catch {
+    return null;
+  }
+}
+
+/** 《接口》§1.5 角色代码表 —— baseRole 到展示文案的映射（与 `mock-session.ts#roleLabelOf` 同一份文案表，供真实会话路径复用）。 */
+export function realRoleLabelOf(baseRole: RealCurrentUser["member"]["baseRole"]): string {
+  switch (baseRole) {
+    case "instructor":
+    case "chair":
+      return "指导老师/主席";
+    case "department_head":
+      return "部长";
+    case "staff":
+      return "干事";
+    default:
+      return "成员";
+  }
+}
