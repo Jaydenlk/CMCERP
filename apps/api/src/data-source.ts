@@ -19,6 +19,11 @@
 import "reflect-metadata";
 import { DataSource } from "typeorm";
 import { ALL_ENTITIES } from "./entities";
+import {
+  PG_POOL_CONNECTION_TIMEOUT_MS,
+  PG_POOL_IDLE_TIMEOUT_MS,
+  resolvePgPoolMax,
+} from "./config/pg-pool";
 
 const DEFAULT_DATABASE_URL =
   "postgresql://mediahub:mediahub@localhost:5432/mediahub";
@@ -53,4 +58,12 @@ export const AppDataSource = new DataSource({
   migrationsTableName: "typeorm_migrations",
   synchronize: false, // 判据：全部 schema 变更必须走 migration，禁止依赖自动同步（《行为纪律》§7）
   logging: process.env.DATABASE_LOGGING === "true",
+  // 波P③容器资源预算：迁移 CLI 是短生命周期一次性进程，池上限沿用与主
+  // 应用相同的预算函数（见 `config/pg-pool.ts`），避免迁移工具与运行时
+  // 应用各自维护一份不一致的池假设。
+  extra: {
+    max: resolvePgPoolMax(),
+    idleTimeoutMillis: PG_POOL_IDLE_TIMEOUT_MS,
+    connectionTimeoutMillis: PG_POOL_CONNECTION_TIMEOUT_MS,
+  },
 });

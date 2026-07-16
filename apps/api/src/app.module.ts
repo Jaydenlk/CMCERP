@@ -70,6 +70,11 @@ import { FilesModule } from "./modules/files/files.module";
 import { LandingModule } from "./modules/landing/landing.module";
 import { TaskSyncModule } from "./modules/task-sync/task-sync.module";
 import { PublicModule } from "./modules/public/public.module";
+import {
+  PG_POOL_CONNECTION_TIMEOUT_MS,
+  PG_POOL_IDLE_TIMEOUT_MS,
+  resolvePgPoolMax,
+} from "./config/pg-pool";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -131,6 +136,14 @@ const persistenceImports = isPersistenceConfigured
           entities: [...ALL_ENTITIES],
           synchronize: false, // 判据：schema 变更一律走 migration（《行为纪律》§7）
           logging: process.env.DATABASE_LOGGING === "true",
+          // 波P③容器资源预算（docs/14 §4 波P A档）：显式连接池上限，依据与
+          // 30%余量推导见 `config/pg-pool.ts` 头部注释；可用 `PG_POOL_MAX`
+          // 环境变量覆盖。
+          extra: {
+            max: resolvePgPoolMax(),
+            idleTimeoutMillis: PG_POOL_IDLE_TIMEOUT_MS,
+            connectionTimeoutMillis: PG_POOL_CONNECTION_TIMEOUT_MS,
+          },
         }),
       }),
       ScheduleModule.forRoot(),

@@ -1,6 +1,8 @@
 # docker-compose.yml — 本地/开发环境编排骨架
 # 对应《技术架构》§6.2 服务拓扑；结构骨架，暂不要求可真实启动全部服务。
-# 生产环境编排见 docker-compose.prod.yml（含 reverse-proxy 统一对外暴露）。
+# 生产环境编排见 docker-compose.prod.yml（含 reverse-proxy 统一对外暴露 +
+# 波P③完整资源预算/CPU-内存限制，本文件仅补最基础的日志轮转，本地开发
+# 场景不需要生产级 CPU/内存硬限制，过度限制反而妨碍调试）。
 
 services:
   postgres:
@@ -14,15 +16,34 @@ services:
       - postgres-data:/var/lib/postgresql/data
     ports:
       - "5432:5432"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
   redis:
     image: redis:7
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    # 波P③：本地开发也显式声明淘汰策略（与 docker-compose.prod.yml 同一
+    # 依据——noeviction 防止本地联调时静默丢 BullMQ job/去重键，行为与
+    # 生产一致，避免"本地测试正常、生产因淘汰策略不同才暴露问题"）。
+    command:
+      [
+        "redis-server",
+        "--appendonly", "yes",
+        "--maxmemory", "200mb",
+        "--maxmemory-policy", "noeviction",
+      ]
     volumes:
       - redis-data:/data
     ports:
       - "6379:6379"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   api:
     build:
@@ -36,6 +57,11 @@ services:
       - redis
     ports:
       - "3000:3000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
   admin-console:
     build:
@@ -48,6 +74,11 @@ services:
       - api
     ports:
       - "3001:3000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   mobile-portal:
     build:
@@ -60,6 +91,11 @@ services:
       - api
     ports:
       - "3002:3000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   landing:
     build:
@@ -72,6 +108,11 @@ services:
       - api
     ports:
       - "3003:3000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   postgres-data:

@@ -70,6 +70,22 @@ async function executeWithTimeout(
   }
 }
 
+// 波P③容器资源预算——本 worker **刻意维持 BullMQ 默认 `concurrency: 1`**
+// （不显式覆盖），记录评估结论而非留空：
+//   1) 曾试验性设为 3（"I/O 密集型外呼，2 核可承受更高并发"的直觉），但
+//      `task-sync-outbox-worker.spec.ts`"delivers duplicate transport jobs
+//      to two real workers"用例（第704行起）红了——该用例的正确性断言依赖
+//      "每个 Worker 实例同时只处理 1 个 job"这一前提（用两个独立 Worker
+//      验证 PostgreSQL claim 谓词而非 Bull 层面去重同一批任务），并发>1
+//      时单个 Worker 实例可能连续抢到本该分给另一实例的 job，使断言的
+//      "每个实例各处理一个"不再成立。
+//   2) 按 docs/15 §2"改完五步"：本卡改动不得让既有测试变红去将就新配置，
+//      现有测试是对 fencing token/claim 谓词并发安全性的真实验证，其
+//      "1 worker=1 并发槽"前提是设计选择的一部分，不是本卡该动的范围。
+//   3) 水平扩展路径仍然存在：需要更高吞吐时应加**多个独立 Worker 进程/
+//      副本**（该模式已被本测试用例验证安全），而非在单进程内加大
+//      concurrency——两者对本 worker 都能提升吞吐，但前者经过测试验证，
+//      后者未经验证且与现有测试断言冲突。
 @Processor({
   name: TASK_SYNC_OUTBOX_QUEUE_NAME,
   configKey: TASK_SYNC_OUTBOX_BULL_CONFIG_KEY,
