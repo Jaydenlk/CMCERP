@@ -74,6 +74,24 @@ export interface NotificationFeishuDeliveryConfig {
   readonly baseUrl: URL;
 }
 
+/**
+ * ANN-2 公告投递独立运行期配置（docs/17d §7"派发子系统本身...独立 DI
+ * token、独立 env 变量前缀 `ANN2_*`，不共享既有
+ * `NOTIFICATION_DELIVERY_RUNTIME_CONFIG`"）。
+ */
+export interface AnnouncementDeliveryRuntimeConfig {
+  /** D11 终值：30-60 秒 tick。 */
+  readonly recoveryIntervalSeconds: number;
+  /** D11 终值：批量 20-50。 */
+  readonly recoveryBatchSize: number;
+  /** claim lease 时长（秒），沿用参照实现同一边界 30-900。 */
+  readonly claimLeaseSeconds: number;
+  /** D14-C 终值：每 1 小时重查绑定，默认 3600 秒，可调（未决数值，见卡首）。 */
+  readonly waitingBindingRecheckSeconds: number;
+  /** D15 终值：expiresAt 固化用小时数，默认 72（仅 FEISHU 生效）。 */
+  readonly deliveryExpiryHours: number;
+}
+
 export interface NotificationEmailDeliveryConfig {
   readonly apiKey: string;
   readonly baseUrl: URL;
@@ -416,5 +434,53 @@ export function resolveNotificationDeliveryConfig(
     feishu: resolveNotificationFeishuDeliveryConfig(env),
     resend: resolveNotificationEmailDeliveryConfig(env),
     ...runtime,
+  });
+}
+
+/**
+ * ANN-2 独立运行期配置解析（独立 env 前缀 `ANN2_*`，不复用/不篡改既有
+ * `resolveNotificationDeliveryRuntimeConfig`，第 4 节允许修改文件清单第 8
+ * 条逐字）。
+ */
+export function resolveAnnouncementDeliveryRuntimeConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): AnnouncementDeliveryRuntimeConfig {
+  const claimLeaseSeconds = boundedIntegerWithDefault(
+    env,
+    "ANN2_CLAIM_LEASE_SECONDS",
+    30,
+    900,
+    60,
+  );
+  return Object.freeze({
+    recoveryIntervalSeconds: boundedIntegerWithDefault(
+      env,
+      "ANN2_RECOVERY_INTERVAL_SECONDS",
+      30,
+      60,
+      45,
+    ),
+    recoveryBatchSize: boundedIntegerWithDefault(
+      env,
+      "ANN2_RECOVERY_BATCH_SIZE",
+      20,
+      50,
+      30,
+    ),
+    claimLeaseSeconds,
+    waitingBindingRecheckSeconds: boundedIntegerWithDefault(
+      env,
+      "ANN2_WAITING_BINDING_RECHECK_SECONDS",
+      60,
+      86_400,
+      3_600,
+    ),
+    deliveryExpiryHours: boundedIntegerWithDefault(
+      env,
+      "ANN2_DELIVERY_EXPIRY_HOURS",
+      1,
+      720,
+      72,
+    ),
   });
 }
