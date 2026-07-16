@@ -7,7 +7,7 @@
 // 场景②固定文案，任务卡 line 728/1543）。校验请求打给真实 mock 端点
 // `/api/tasks/batch-token`，不在前端本地硬编码"看起来正确"的 token 白名单——
 // token 的有效性判定权在后端（mock 层忠实复刻）。
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { Button, Table, type TableColumn } from "@mediahub/ui-desktop";
 import type { MockTask } from "../../../../../lib/mock-task-data";
@@ -16,7 +16,20 @@ import styles from "./batch.module.css";
 
 type PageState = "loading" | "invalid" | "ready" | "submitting" | "done";
 
+// G45（docs/14 §4 台账，2026-07-16 B-AUTH 暴露）：Next16 对 `useSearchParams()`
+// 强制要求 Suspense 边界，否则静态预渲染阶段直接 build exit1（baseline mock
+// session 下这棵子树此前恰好走动态渲染而未触发，B-AUTH 把 layout 改真实
+// session 校验后暴露）。修法：把依赖 `useSearchParams()` 的内容抽成独立
+// 组件，`export default` 的 page 组件只负责用 `<Suspense>` 包裹它。
 export default function BatchActionPage(): React.ReactElement {
+  return (
+    <Suspense fallback={<div className={styles.center}>校验链接中…</div>}>
+      <BatchActionPageInner />
+    </Suspense>
+  );
+}
+
+function BatchActionPageInner(): React.ReactElement {
   const params = useParams<{ action: string }>();
   const searchParams = useSearchParams();
   const token = searchParams.get("token");
