@@ -15,9 +15,9 @@
 // 硬约束（任务卡"禁止触碰清单"第1条，《数据模型》§12.2.1 状态机）：
 // `exhausted`/`expired`/`revoked` 三个终态**无任何**回到 `active` 的状态迁移。
 // 本页从两层防线杜绝"重新激活"入口：
-//   1）数据层：`mock-recruitment-service.ts revokeInviteCode()` 只有
-//      "active → revoked"一条合法出弧，函数体内不存在任何写 `status='active'`
-//      的分支。
+//   1）数据层：真实 `recruitment.service.ts revokeInviteCode()` 只有
+//      "active → revoked"一条合法出弧（`assertInviteCodeStatusTransition()`
+//      守卫），不存在任何写 `status='active'` 的分支。
 //   2）UI 层（本文件）：操作列只在 `status === 'active'` 时渲染"作废"按钮；
 //      三个终态行的操作列渲染纯文字状态说明，**不渲染任何按钮**——不是
 //      disabled 置灰（那仍暗示"这个操作存在，只是暂时点不了"），而是该单元格
@@ -26,33 +26,55 @@
 // 边界场景（任务卡 step 4，《接口》§3.11 行6 错误语义）：作废已用尽邀请码
 // →409 拦截提示。由于上一条硬约束已让终态行不出现任何按钮，正常操作路径
 // 无法触发这条 409（同 T21"低价值设备尝试审批"手法的设计困境与解法一致）。
-// 为了让 Phase-2 Playwright 走查能真实复现这条边界（而非"UI 从不暴露入口
-// 所以永远测不到"），本页保留一个独立的"边界场景演示区"，用固定的已用尽
-// 邀请码 id（`invcode-003`／`USEDUP2025`）发起真实的
+// 为了让 Phase-2 Playwright 走查能真实复现这条边界，本页保留一个独立的
+// "边界场景演示区"，对列表中第一条已用尽（`exhausted`）邀请码发起真实的
 // `PATCH /invite-codes/:id/revoke` 请求，展示后端返回的真实 409 拒绝文案——
-// 真交互、真请求、真拒绝，不是前端假装拦截。
+// 真交互、真请求、真拒绝，不是前端假装拦截。真实数据库无固定 id/codeValue
+// 可硬编码（旧 mock `invcode-003`/`USEDUP2025` 不再存在），演示区改为从当前
+// 已加载列表里动态查找第一条 `exhausted` 记录，没有则隐藏该区块（不编造）。
+//
+// 【已知契约差异】真实 `InviteCode` 实体（`apps/api/src/modules/auth/
+// entities/invite-code.entity.ts`）只有 `createdByMemberId`（FK），后端
+// `recruitment.service.ts` 未 join `Member` 关系，响应体不含创建人姓名
+// （旧 mock 的 `createdByMemberName` 是臆造字段）。本页"创建人"列改显示
+// `createdByMemberId` 截断或"—"，见 DELIVERY 报告缺口登记节。
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Badge, Button, Table, type TableColumn } from "@mediahub/ui-desktop";
-import {
-  INVITE_CODE_STATUS_LABEL,
-  type MockInviteCodeFull,
-  type MockInviteCodeStatus,
-  type MockInviteCodeType,
-  type MockInviteCodeUsageRecord,
-} from "../../../../lib/mock-recruitment-data";
+import type { InviteCodeUsageRecordItem } from "../../../../lib/bff-contracts/invite-usage-records";
 import styles from "./invite-codes.module.css";
 
-const STATUS_TONE: Record<MockInviteCodeStatus, "neutral" | "success"> = {
+/** `InviteCode`（真实后端实体形状，见
+ * `apps/api/src/modules/auth/entities/invite-code.entity.ts`）。 */
+export type InviteCodeType = "single_use" | "batch";
+export type InviteCodeStatus = "active" | "exhausted" | "expired" | "revoked";
+
+export interface InviteCode {
+  id: string;
+  codeValue: string;
+  codeType: InviteCodeType;
+  maxUses: number;
+  usedCount: number;
+  expiresAt: string;
+  createdByMemberId: string;
+  status: InviteCodeStatus;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+const INVITE_CODE_STATUS_LABEL: Record<InviteCodeStatus, string> = {
+  active: "生效中",
+  exhausted: "已用尽",
+  expired: "已过期",
+  revoked: "已作废",
+};
+
+const STATUS_TONE: Record<InviteCodeStatus, "neutral" | "success"> = {
   active: "success",
   exhausted: "neutral",
   expired: "neutral",
   revoked: "neutral",
 };
-
-/** 边界场景演示标的：mock 固定数据里已用尽的单人码（见 `mock-recruitment-data.ts`）。 */
-const EXHAUSTED_DEMO_CODE_ID = "invcode-003";
-const EXHAUSTED_DEMO_CODE_VALUE = "USEDUP2025";
 
 function formatDateTime(iso: string): string {
   const d = new Date(iso);
@@ -65,19 +87,19 @@ function toDateInputValue(iso: string): string {
 
 export default function InviteCodesPage(): React.ReactElement {
   const router = useRouter();
-  const [codes, setCodes] = useState<MockInviteCodeFull[]>([]);
+  const [codes, setCodes] = useState<InviteCode[]>([]);
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
-  const [codeType, setCodeType] = useState<MockInviteCodeType>("single_use");
+  const [codeType, setCodeType] = useState<InviteCodeType>("single_use");
   const [maxUses, setMaxUses] = useState(10);
   const [expiresAt, setExpiresAt] = useState(() => toDateInputValue(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()));
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [usageRecords, setUsageRecords] = useState<Record<string, MockInviteCodeUsageRecord[]>>({});
+  const [usageRecords, setUsageRecords] = useState<Record<string, InviteCodeUsageRecordItem[]>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [demoBusy, setDemoBusy] = useState(false);
@@ -152,11 +174,16 @@ export default function InviteCodesPage(): React.ReactElement {
     void load();
   }
 
-  /** 边界场景演示：对已用尽的邀请码发起真实作废请求，验证 409 拦截。 */
+  /** 边界场景演示：对当前已加载列表里第一条已用尽的邀请码发起真实作废请求，
+   * 验证 409 拦截。真实数据库没有固定 id/codeValue 可硬编码，从当前列表动态
+   * 查找（找不到则该演示区隐藏，见 JSX 渲染条件）。 */
+  const exhaustedDemoCode = codes.find((c) => c.status === "exhausted") ?? null;
+
   async function handleBoundaryDemo(): Promise<void> {
+    if (!exhaustedDemoCode) return;
     setDemoBusy(true);
     setDemoResult(null);
-    const res = await fetch(`/api/invite-codes/${EXHAUSTED_DEMO_CODE_ID}/revoke`, { method: "PATCH" });
+    const res = await fetch(`/api/invite-codes/${exhaustedDemoCode.id}/revoke`, { method: "PATCH" });
     const body = await res.json();
     setDemoResult({
       ok: res.ok,
@@ -165,7 +192,7 @@ export default function InviteCodesPage(): React.ReactElement {
     setDemoBusy(false);
   }
 
-  const columns: TableColumn<MockInviteCodeFull>[] = [
+  const columns: TableColumn<InviteCode>[] = [
     { key: "codeValue", header: "邀请码", width: "170px", render: (c) => <span className={styles.codeValue}>{c.codeValue}</span> },
     {
       key: "codeType",
@@ -181,7 +208,19 @@ export default function InviteCodesPage(): React.ReactElement {
       width: "100px",
       render: (c) => <Badge tone={STATUS_TONE[c.status]}>{INVITE_CODE_STATUS_LABEL[c.status]}</Badge>,
     },
-    { key: "createdBy", header: "创建人", width: "90px", render: (c) => c.createdByMemberName },
+    {
+      key: "createdBy",
+      header: "创建人",
+      width: "110px",
+      // 【已知契约差异】真实响应不含创建人姓名（见文件头部注释），只有
+      // `createdByMemberId`；显示截断 id 而非编造姓名（docs/15 §8 决策树
+      // 第1条：mock 独有字段无真实来源时按真 shape 渲染，不 hardcode 兜底）。
+      render: (c) => (
+        <span title={c.createdByMemberId} className={styles.staticValue}>
+          {c.createdByMemberId.slice(0, 8)}…
+        </span>
+      ),
+    },
     {
       key: "actions",
       header: "操作",
@@ -236,7 +275,7 @@ export default function InviteCodesPage(): React.ReactElement {
             <div className={styles.formFields}>
               <label className={styles.filterField}>
                 <span>类型</span>
-                <select value={codeType} onChange={(e) => setCodeType(e.target.value as MockInviteCodeType)}>
+                <select value={codeType} onChange={(e) => setCodeType(e.target.value as InviteCodeType)}>
                   <option value="single_use">单人（限用 1 次）</option>
                   <option value="batch">批量</option>
                 </select>
@@ -305,23 +344,25 @@ export default function InviteCodesPage(): React.ReactElement {
             </>
           )}
 
-          <div className={styles.section}>
-            <h2 className={styles.sectionTitle}>边界场景演示</h2>
-            <div className={styles.boundaryHint}>
-              邀请码 {EXHAUSTED_DEMO_CODE_VALUE} 已用尽（{INVITE_CODE_STATUS_LABEL.exhausted}），列表中该行已不再展示
-              "作废"按钮。此处仍保留一个真实请求入口，用于验证后端对"作废已终态邀请码"的拦截行为。
-              <div style={{ marginTop: 8 }}>
-                <Button variant="secondary" disabled={demoBusy} onClick={() => void handleBoundaryDemo()}>
-                  {demoBusy ? "请求中…" : "尝试作废这个已用尽的邀请码（预期被拒绝）"}
-                </Button>
+          {exhaustedDemoCode ? (
+            <div className={styles.section}>
+              <h2 className={styles.sectionTitle}>边界场景演示</h2>
+              <div className={styles.boundaryHint}>
+                邀请码 {exhaustedDemoCode.codeValue} 已用尽（{INVITE_CODE_STATUS_LABEL.exhausted}），列表中该行已不再展示
+                "作废"按钮。此处仍保留一个真实请求入口，用于验证后端对"作废已终态邀请码"的拦截行为。
+                <div style={{ marginTop: 8 }}>
+                  <Button variant="secondary" disabled={demoBusy} onClick={() => void handleBoundaryDemo()}>
+                    {demoBusy ? "请求中…" : "尝试作废这个已用尽的邀请码（预期被拒绝）"}
+                  </Button>
+                </div>
+                {demoResult ? (
+                  <p className={demoResult.ok ? styles.hint : styles.errorText} style={{ marginTop: 8 }}>
+                    {demoResult.text}
+                  </p>
+                ) : null}
               </div>
-              {demoResult ? (
-                <p className={demoResult.ok ? styles.hint : styles.errorText} style={{ marginTop: 8 }}>
-                  {demoResult.text}
-                </p>
-              ) : null}
             </div>
-          </div>
+          ) : null}
         </>
       )}
     </div>

@@ -1,41 +1,33 @@
-// `POST /recruitment/applications/:id/review` mock —— 《接口》§3.11 行2。
+// `POST /recruitment/applications/:id/review` —— 《接口》§3.11 行2。
+//
+// 【接线】波B-RECRUIT：薄代理转发真实 apps/api（`recruitment.controller.ts`
+// `reviewApplication`，权限 `DH+`）。请求体校验（`decision` 必须是
+// approved/rejected）由真实 `ReviewApplicationDto` + `ValidationPipe` 判定，
+// 本层不重复判断（R9/§8 决策树：不在薄代理层伪造校验）。真实响应
+// `{ application }` 原样透传。
 import { NextRequest, NextResponse } from "next/server";
-import { readMockSession } from "../../../../../../lib/mock-session";
-import { computeMockRoleCodes } from "../../../../../../lib/mock-role";
-import { MockRecruitmentError, reviewApplication } from "../../../../../../lib/mock-recruitment-service";
-
-interface ReviewBody {
-  decision?: unknown;
-  comment?: unknown;
-}
+import { RealApiError, fetchRealApi, forwardRealApiResponseBody } from "../../../../../../lib/real-session";
 
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<NextResponse> {
-  const session = await readMockSession();
-  if (!session) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHENTICATED", message: "登录状态过期了，重新登录一下" } },
-      { status: 401 },
-    );
-  }
   const { id } = await params;
-  const body = (await request.json().catch(() => ({}))) as ReviewBody;
-  if (body.decision !== "approved" && body.decision !== "rejected") {
-    return NextResponse.json(
-      { error: { code: "VALIDATION_FAILED", message: "审批决定必须是「通过」或「驳回」" } },
-      { status: 400 },
-    );
-  }
+  const payload = await request.json().catch(() => ({}));
 
-  const caller = { memberId: session.memberId, roleCodes: computeMockRoleCodes(session) };
   try {
-    const result = reviewApplication(caller, id, body.decision);
-    return NextResponse.json(result);
+    const response = await fetchRealApi(`/recruitment/applications/${id}/review`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const body = await forwardRealApiResponseBody(response);
+    return NextResponse.json(body, { status: response.status });
   } catch (err) {
-    if (err instanceof MockRecruitmentError) {
-      return NextResponse.json(err.toBody(), { status: err.status });
+    if (err instanceof RealApiError) {
+      return NextResponse.json(
+        { error: { code: err.code, message: err.message } },
+        { status: err.status },
+      );
     }
     throw err;
   }
