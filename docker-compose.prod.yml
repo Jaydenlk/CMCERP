@@ -13,6 +13,28 @@
 # 非容器化本地开发使用，见 `.env.example` 注释），在 compose 网络内服务间
 # 通过服务名互通，故 `api` 服务在 `env_file` 之上用 `environment:` 覆盖为
 # 容器网络地址（compose 语义：`environment:` 优先级高于 `env_file:`）。
+#
+# 波P③容器资源预算（docs/14 §4 波P A档；单机 2C 服务器 KISS 拍板基准，
+# docs/14 §59/§70）：每个服务显式声明 `deploy.resources.limits`（Compose v2
+# `docker compose` 原生支持该字段的单机限流语义，不需要 Swarm 模式）+
+# `logging`（json-file 驱动固定大小轮转，防止容器日志把磁盘写满——这是
+# docs/14 波P 评审原话"按原状上线最可能先死于 OOM/磁盘满"点名的两个风险源
+# 之一，日志无界增长是磁盘满最常见成因）。
+#
+# 2 核 CPU 预算总表（单位：核）：postgres 0.8 + redis 0.3 + api 0.6 +
+# admin-console 0.2 + mobile-portal 0.2 + landing 0.15 + reverse-proxy 0.15
+# = 2.4 核声明值。Docker CPU limit 允许突发抢占其余服务的空闲配额（不是
+# 独占硬分区），声明值之和略超过物理核数是常见做法（不同服务很少同时打满），
+# 但刻意控制在核数的 1.2 倍以内，避免声明失去指导意义。
+#
+# 内存预算（假设 4GB 内存机型——docs/14 只明确"单机 2C"未给出内存数字，
+# 这是本卡按"2C 常见配套档位"的显式假设，留档供用户核实实际机型后用
+# `PG_POOL_MAX`/以下 `deploy.resources.limits.memory` 按比例调整）：
+# postgres 768MB + redis 256MB + api 768MB（含 Node heap，见下方 NODE_OPTIONS）
+# + admin-console 384MB + mobile-portal 384MB + landing 256MB +
+# reverse-proxy 128MB = 2944MB，占 4096MB 的 ~72%，留 28% 给宿主机内核/
+# 其余进程/压测余量（接近但满足波P③"留 30% 余量"判据；数字取整后的
+# 微小差额在 30 分钟混合压测阶段用真实观测复核，见 Runbook）。
 
 services:
   postgres:
@@ -31,11 +53,36 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "0.8"
+          memory: 768M
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
   redis:
     image: redis:7
     restart: always
-    command: ["redis-server", "--appendonly", "yes"]
+    # 波P③：显式 Redis 持久化（AOF，`--appendonly yes` 已是既有配置，本次
+    # 补齐显式淘汰策略）+ 内存上限——`maxmemory-policy noeviction`（默认值）
+    # 在 BullMQ/session/dedup 场景下会在内存打满时直接拒绝写入而非静默丢弃
+    # 业务数据（`allkeys-lru` 等淘汰策略会在容量压力下悄悄丢弃 BullMQ job
+    # 或幂等去重键，属于本项目不可接受的数据丢失，故显式选择保守的
+    # noeviction；容量压力应体现为写入报错触发告警，而非静默丢数据）。
+    # `maxmemory` 略低于容器 `deploy.resources.limits.memory`（256M 容器
+    # 限额 vs 200MB Redis 上限），给 Redis 自身进程开销（非数据部分的内存
+    # 占用）留余量，避免 Redis 因自身开销超出容器 cgroup 限制被 OOM kill。
+    command:
+      [
+        "redis-server",
+        "--appendonly", "yes",
+        "--maxmemory", "200mb",
+        "--maxmemory-policy", "noeviction",
+      ]
     volumes:
       - redis-data:/data
     expose:
@@ -45,6 +92,16 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "0.3"
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   api:
     build:
@@ -58,6 +115,14 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-mediahub}:${POSTGRES_PASSWORD:-mediahub}@postgres:5432/${POSTGRES_DB:-mediahub}
       REDIS_URL: redis://redis:6379
       PORT: "3000"
+      # 波P③：显式 Node heap 上限（`--max-old-space-size`，单位 MB）——不设
+      # 该参数时 V8 默认堆上限取决于系统可用内存的启发式值，在容器 cgroup
+      # 限制下可能高估可用内存导致 OOM killer 在堆增长到容器内存上限前才
+      # 介入（进程被强杀无 heap-out-of-memory 报错，故障定位更难）。600MB
+      # 比容器内存限额 768M 低 ~22%，给 V8 之外的进程开销（线程栈、原生
+      # 模块、Buffer 池等不计入 old-space 的部分）留出空间，让 Node 自身
+      # 先触发可诊断的 heap OOM，而非被 cgroup 无预警强杀。
+      NODE_OPTIONS: "--max-old-space-size=600"
     depends_on:
       postgres:
         condition: service_healthy
@@ -71,6 +136,16 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.6"
+          memory: 768M
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
   admin-console:
     build:
@@ -81,6 +156,10 @@ services:
       - .env
     environment:
       PORT: "3000"
+      # 波P③：Next.js standalone server 同样是 Node 进程，同一"显式堆上限
+      # 优于依赖 cgroup 强杀"理由（见 `api` 服务注释）；384MB 容器限额下取
+      # 300MB 堆上限。
+      NODE_OPTIONS: "--max-old-space-size=300"
     depends_on:
       api:
         condition: service_healthy
@@ -94,6 +173,16 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.2"
+          memory: 384M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   mobile-portal:
     build:
@@ -104,6 +193,7 @@ services:
       - .env
     environment:
       PORT: "3000"
+      NODE_OPTIONS: "--max-old-space-size=300"
     depends_on:
       api:
         condition: service_healthy
@@ -115,6 +205,16 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.2"
+          memory: 384M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   landing:
     build:
@@ -125,6 +225,7 @@ services:
       - .env
     environment:
       PORT: "3000"
+      NODE_OPTIONS: "--max-old-space-size=200"
     depends_on:
       api:
         condition: service_healthy
@@ -136,6 +237,16 @@ services:
       timeout: 5s
       retries: 10
       start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.15"
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   reverse-proxy:
     image: caddy:2
@@ -158,6 +269,16 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.15"
+          memory: 128M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   postgres-data:

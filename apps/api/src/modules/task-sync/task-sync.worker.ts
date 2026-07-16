@@ -70,10 +70,66 @@ async function executeWithTimeout(
   }
 }
 
-@Processor({
-  name: TASK_SYNC_OUTBOX_QUEUE_NAME,
-  configKey: TASK_SYNC_OUTBOX_BULL_CONFIG_KEY,
-})
+// 波P③容器资源预算——2026-07-16 返修（G50，见 AUDIT-波P.md）：
+//
+// 【返修前的问题，已核实并修正】旧版注释以确定语气声称"concurrency 设3→
+// task-sync-outbox-worker.spec.ts 的双worker用例变红,故回退1"。核实发现
+// 两个问题：
+//   1) 旧代码的 `@Processor({ name, configKey })` 是**单参数写法**——读
+//      `@nestjs/bullmq@11.0.4` 源码（`bull-processor.interfaces.d.ts`）确认
+//      单参数 `ProcessorOptions` 类型只有 `name`/`scope`/`configKey` 三个
+//      字段，没有 `concurrency`。`concurrency` 只能通过**第二个参数**
+//      `workerOptions`（`processor.decorator.js` 里单独 `SetMetadata` 成
+//      `WORKER_METADATA`）传递，`bull.explorer.js` 的 `registerWorkers()`
+//      读取 `getWorkerOptionsMetadata()` 后原样 `...options` 展开进真实
+//      `new Worker(queueName, processor, {...options})` 构造函数。旧写法
+//      即使加了 `concurrency` 字段也根本不会生效，等于从未真正测试过
+//      "concurrency=3 时会怎样"。
+//   2) 用修正后的两参数写法重新验证（`@Processor(options, { concurrency })`），
+//      对 concurrency=3 和 concurrency=10 各跑多轮，
+//      `task-sync-outbox-worker.spec.ts`"delivers duplicate transport jobs
+//      to two real workers"用例均未变红——该用例断言的是"两个独立 Worker
+//      **实例**各自领到一个 job"，这由 Redis 层的阻塞拉取在两个 job/两个
+//      worker 场景下保证，与单个 Worker 实例内部"同时处理几个 job"的
+//      `concurrency` 参数是两个不同维度，没有观察到冲突。
+//
+// 【结论】旧注释"实测变红故回退1"的具体结论不成立，已删除。以下是修正后
+// 基于真实证据的并发取值决策：
+//
+// `TASK_SYNC_OUTBOX_CONCURRENCY = 2`。依据：
+//   - 部署目标是单机 2C + 约 4GB 内存（docs/14 §59/§70 拍板基准，同
+//     `pg-pool.ts`/`docker-compose.prod.yml` 头注释引用的同一基准），
+//     供几十人规模使用；
+//   - 本 worker 每个 job 按接口契约设计为 I/O 密集型（`executor.execute()`
+//     的入参/出参形状即 `TaskSyncOutboxExecutionPort`，预期未来接飞书/GLM
+//     等外部 Provider API；但该 worker 目前只在测试里通过
+//     `TaskSyncWorkerModule.register()` 装配自定义 executor，`app.module.ts`
+//     从未接线，没有生产 `TaskSyncOutboxExecutionPort` 实现，当前不实际
+//     发生任何外呼），中间穿插少量 PostgreSQL 短事务（`claimOne`/
+//     `settleSuccess`/`settleFailure`），预期不占满 CPU，属于"等待 I/O 时
+//     可以处理另一个 job"的典型场景；
+//   - 与本仓库同机型、同"I/O 密集型外呼飞书"场景下已落地并经审计 PASS 的
+//     `feishu-write.processor.ts`（`FEISHU_WRITE_CONCURRENCY = 2`）取相同
+//     值，作为同类工作负载的一致基线，而非另起一个未经检验的新数字；
+//   - PostgreSQL 连接池总预算 `resolvePgPoolMax()` 默认 10（见
+//     `apps/api/src/config/pg-pool.ts`），2 个并发槽位对该预算影响很小
+//     （每个 job 的 PG 查询是短事务，不会长期占用连接）；
+//   - 本项目暂无该外部 Provider 的官方 QPS 配额文档可引用（`feishu-api.types.ts`
+//     只对 429/`rate_limited` 响应做重试分类，未记录具体配额数字），因此
+//     不编造一个具体 QPS 上限；2 是"不明确外部配额时的保守起点"，若后续
+//     联调获得真实配额数据，应据此复核（配额收紧则降、配额宽松且有压测
+//     证据支持则可提高，两种情形都需要真实证据而非直觉）。
+//   - 水平扩展路径依然保留：需要更高吞吐时可加多个独立 Worker 进程/副本
+//     （已被"两个独立 Worker 实例各领一个 job"这条测试验证安全）。
+const TASK_SYNC_OUTBOX_CONCURRENCY = 2;
+
+@Processor(
+  {
+    name: TASK_SYNC_OUTBOX_QUEUE_NAME,
+    configKey: TASK_SYNC_OUTBOX_BULL_CONFIG_KEY,
+  },
+  { concurrency: TASK_SYNC_OUTBOX_CONCURRENCY },
+)
 export class TaskSyncOutboxWorker extends WorkerHost {
   constructor(
     private readonly store: TaskSyncOutboxStore,
