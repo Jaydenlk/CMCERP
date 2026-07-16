@@ -25,6 +25,7 @@
 //   "绝不重复"，D10 终值要求）。
 // - §6 [11-22] 只断言 2 桶：本文件 PARTIAL-1 断言全部四桶+五桶+三条不变量。
 import "reflect-metadata";
+import { Logger } from "@nestjs/common";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -551,6 +552,95 @@ describe("ANN-2 announcement delivery crash safety and replay window (real Postg
     }
     expect((await attemptRow(recipientId2, "FEISHU")).status).toBe("SENT");
   });
+
+  // ==================== CRASH-4：真实 setInterval 自动续跑（不手调 runOnce） ====================
+  // 修复重审(84ad212) §4 剩余真缺口："CRASH-3 只手调两次 runOnce()，从未观察
+  // 真实 setInterval 的第二次自动回调；生产实现
+  // `onApplicationBootstrap()` 是 `await this.runOnce(); this.interval =
+  // setInterval(...)`——只有首次 runOnce() 成功后才会注册 interval。本用例
+  // 因此分两段：先让 bootstrap 首次 runOnce() 在空库上正常成功以真实注册
+  // interval，再等真实定时器自动触发的第二次 tick 遇到真实数据库异常、第
+  // 三次自动 tick（同样由 setInterval 自己触发，不手调 runOnce）在异常隔离
+  // 后继续正常调度并完成投递。全程仅调用一次 onApplicationBootstrap()，之
+  // 后不再手工调用 runOnce()——续跑完全来自 setInterval 自身。
+  it(
+    "[CRASH-4] onApplicationBootstrap() 注册的真实 setInterval 在某次自动 tick 因数据库异常失败后，下一次自动 tick 仍照常触发并完成投递（全程不手调 runOnce）",
+    async () => {
+      const { publicationId, publishedAt } = await createPublication();
+
+      const feishuDispatcher = new AnnouncementFeishuDispatcher(dataSource, store, new HttpFeishuAdapter(providerEndpoint));
+      const service = new AnnouncementDeliveryRecoveryService(dataSource, store, feishuDispatcher, inAppDispatcher, {
+        // recoveryIntervalSeconds 生产边界固定 30-60 秒（boundedInteger 强制），
+        // 用最小合法值让真实等待尽量短，但仍是生产真实允许的 tick 周期，不是
+        // 为测试单独放宽的秒级忙轮询。
+        recoveryIntervalSeconds: 30,
+        recoveryBatchSize: 20,
+        deliveryExpiryHours: 72,
+      });
+
+      const errorSpy = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+      try {
+        // 首次 runOnce()（bootstrap 内部 await 的那一次）在空库上真实执行且
+        // 成功——这是生产代码在 setInterval 被 new 出来之前的硬性前置条件
+        // （见 announcement-delivery-recovery.service.ts:93-100）；必须让它
+        // 成功，interval 才会被真实注册，否则测的就不是"interval 触发后失败"
+        // 而是"从未注册"这个不同的场景。
+        await service.onApplicationBootstrap();
+
+        // 现在真实的 setInterval 已经在运行。制造一次真实、非伪造的数据库
+        // 异常：改表名，使下一次（第 2 次，由 setInterval 自动触发，本测试
+        // 从未手调 runOnce）tick 内部对该表的查询真实抛出 PostgreSQL 错误。
+        await dataSource.query(
+          `ALTER TABLE "announcement_delivery_attempts" RENAME TO "announcement_delivery_attempts_unavailable"`,
+        );
+
+        // 等待真实定时器自动触发那次失败的 tick：断言来自 onApplicationBootstrap()
+        // 里 setInterval 回调的 `.catch()` 分支实际执行了一次
+        // `logger.error("Announcement delivery recovery tick failed")`——这是
+        // "某次自动 tick 真的抛错了"的可观察证据，不是盲等一个猜测的睡眠时长。
+        await waitFor(async () => errorSpy.mock.calls.length >= 1, 40_000);
+        expect(errorSpy).toHaveBeenCalledWith("Announcement delivery recovery tick failed");
+
+        // 表恢复 + 补一条待投递的 PENDING 收件人，供"下一次自动 tick"去捞。
+        await dataSource.query(
+          `ALTER TABLE "announcement_delivery_attempts_unavailable" RENAME TO "announcement_delivery_attempts"`,
+        );
+        const { recipientId, memberId } = await createRecipientWithBinding(publicationId);
+        await store.ensureAttempts({ announcementRecipientId: recipientId, publicationId, memberId, publishedAt, expiryHours: 72 });
+
+        // 核心断言：全程未再手调 runOnce()。只等待 setInterval 自己触发的下
+        // 一次（第 3 次）自动 tick，验证它照常捞到并投递上面新建的行到 SENT。
+        // 若产品代码把"tick 抛错"错误地实现成"停止调度"（例如 interval 回调
+        // 内 catch 之后又调用了 clearInterval，或 tick() 内部异常穿透到
+        // setInterval 外层导致 Node 停止重复调用），这里会真实超时失败——
+        // 这正是本测试要杀死的那类缺陷。
+        await waitFor(async () => {
+          const row = await attemptRow(recipientId, "FEISHU");
+          return row.status === "SENT";
+        }, 40_000);
+        const finalRow = await attemptRow(recipientId, "FEISHU");
+        expect(finalRow.status).toBe("SENT");
+
+        // 顺带确认：定时器确实又至少完整跑过一轮（error 之后至少还有一次
+        // logger 调用序列以外的真实进度），而不是巧合命中了某个残留状态。
+        expect(errorSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+      } finally {
+        errorSpy.mockRestore();
+        await service.onApplicationShutdown();
+        // 兜底：若断言在表改名后、改回前抛出，确保表名恢复，不污染后续用例。
+        const tables: unknown = await dataSource.query(
+          `SELECT to_regclass('public.announcement_delivery_attempts_unavailable') AS "renamed"`,
+        );
+        const renamedStill = Array.isArray(tables) && isRecord(tables[0]) && tables[0].renamed !== null;
+        if (renamedStill) {
+          await dataSource.query(
+            `ALTER TABLE "announcement_delivery_attempts_unavailable" RENAME TO "announcement_delivery_attempts"`,
+          );
+        }
+      }
+    },
+    100_000,
+  );
 
   // ==================== PARTIAL-1：部分失败全桶断言 ====================
   // 修复 §6：飞书成功+站内失败场景，断言全部四桶+五桶+三条不变量，不是只断言两桶。

@@ -158,3 +158,37 @@ sol 审计（`wt/ann2-integrate/AUDIT-ANN2-SOL.md`）判定：provider 装配/�
 ### 8.6 铁律遵守声明
 
 本次返修只新增/修改 ANN-2 测试文件（`announcement-delivery.spec.ts` 原地修复 `[11-4]`/`[11-22]`）+ 必要 test-support（新增 `announcement-delivery-crash-worker.ts`）+ 新增独立 spec 文件（`announcement-delivery-crash.spec.ts`）+ 本交付报告；**未改动任何产品逻辑文件**（`announcement-delivery.store.ts`/`announcement-feishu.dispatcher.ts`/`announcement-in-app.dispatcher.ts`/`announcement-delivery-recovery.service.ts`/`announcement-delivery-stats.service.ts` 与 HEAD 逐字节相同，`git diff` 为空）——真崩溃测试过程中未暴露任何需要修产品代码的真实 bug。
+
+## 9. 重审(84ad212) #4 返修：真实 setInterval 自动续跑（2026-07-17）
+
+sol 重审 `AUDIT-ANN2-SOL.md`「重审(84ad212)」§4 判定：`[CRASH-3]` 仍只手调两次 `runOnce()`（bootstrap 内一次、异常表恢复后再手调一次），从未观察 `onApplicationBootstrap()` 真实注册的 `setInterval` 自己触发第二次 tick；且生产实现 `announcement-delivery-recovery.service.ts:93-100` 是 `await this.runOnce(); this.interval = setInterval(...)`——首次 `runOnce()` 若抛错，`interval` 根本不会被注册，这一实现事实此前也未被测试覆盖。上轮 8 项中"5 崩溃恢复/at-least-once"判 **FAIL**，是全项目最重要崩溃安全卡的最后一块真 gap。
+
+### 9.1 新增 `[CRASH-4]`：全程不手调 `runOnce()`，只等真实定时器
+
+新增 `announcement-delivery-crash.spec.ts` 的 `[CRASH-4]`（第 5 个用例，紧接 `[CRASH-3]` 之后）：
+
+1. `new AnnouncementDeliveryRecoveryService(...)`（`recoveryIntervalSeconds: 30`，生产边界 `boundedInteger` 强制的最小合法值，不是测试单独放宽的秒级忙轮询）。
+2. 唯一一次 `onApplicationBootstrap()`：内部首次 `runOnce()` 在空库上真实成功，`setInterval` 被真实注册——这一步刻意让首次 tick 成功，因为要测的是"interval 已在跑的情况下某次 tick 失败"，不是"从未注册"这个不同场景（该场景已由既有 `[CRASH-3]` 尾段覆盖）。
+3. 真实 `ALTER TABLE ... RENAME` 制造下一次（第 2 次，由 `setInterval` 自动触发，测试代码从未调用 `runOnce()`）tick 的真实 PostgreSQL 异常。
+4. 用 `jest.spyOn(Logger.prototype, "error")` 监听 `onApplicationBootstrap()` 里 `setInterval` 回调的 `.catch()` 分支，等到它真实记录一次 `"Announcement delivery recovery tick failed"`——这是"自动 tick 真的抛错了"的可观察证据，不是盲等一个猜测的睡眠时长。
+5. 表复原 + 新建一条 PENDING 收件人，然后**只等待**（不再调用 `runOnce()`）`setInterval` 自己触发的下一次（第 3 次）自动 tick，断言它照常捞到新行并投递到 `SENT`。
+
+全流程仅调用一次 `onApplicationBootstrap()`，此后再无任何手工 `runOnce()` 调用——第 3 次 tick 完全由真实 `setInterval` 定时器自己触发，这正是补上审计要求的"某次 tick 异常后，下一次 setInterval 自动继续调度"证据链。
+
+### 9.2 mutation 验红（真实杀死）
+
+把 `onApplicationBootstrap()` 的 interval 回调改成：`catch` 分支记录错误日志后，额外执行 `clearInterval(this.interval); this.interval = undefined`（即"tick 抛错就停循环"这一具体错误实现）。重跑 `[CRASH-4]`：**1 failed**，在等待第 3 次自动 tick 把新收件人投递到 `SENT` 的 `waitFor()` 上真实超时（`Timed out waiting for ANN-2 crash suite state`，`announcement-delivery-crash.spec.ts:617`）——因为定时器在第 2 次 tick 出错后被清掉，第 3 次自动 tick 从未发生。其余 4 个既有用例（`CRASH-1/2/3`、`PARTIAL-1`）不受影响。改回原实现后，`git diff` 对 `announcement-delivery-recovery.service.ts` 为空，`[CRASH-4]` 连同全部 5 个用例转绿。
+
+结论：`[CRASH-4]` 确实约束"tick 失败不清 interval"这条具体的常驻语义，不是巧合绿。
+
+### 9.3 未发现真实 bug
+
+产品实现 `announcement-delivery-recovery.service.ts` 的 `setInterval` 回调本身（`void this.runOnce().catch(() => { this.logger.error(...) })`）**没有**在 catch 分支里清理或停止 interval，`[CRASH-4]` 用真实定时器验证了"tick 抛错后下一次自动调度仍正常发生"这条路径本身是健壮的。唯一已知的实现边界（首次 bootstrap `runOnce()` 抛错时 interval 从未被注册）是既有 `[CRASH-3]` 尾段（`:515-552`）已经覆盖的场景，非本次新发现，也不构成需要修产品代码的 bug——那是"服务从未启动"，不是"服务启动后中途停摆"，两者是不同的失败模式，当前实现对两者都不会静默卡死（前者 `onApplicationBootstrap()` 的 Promise 会 reject 并可被调用方感知；后者本节 `[CRASH-4]` 证明不会发生）。因此本次返修**未修改任何产品逻辑文件**。
+
+### 9.4 门禁复跑
+
+`node scripts/gates.mjs --mod announcement-delivery`：lint(api) exit=0、tsc --noEmit exit=0、锚定 **64/64**（63 基线 + 1 新增 `[CRASH-4]`）、全量回归 **1786/1786**（1785 基线 + 1，0 fail、0 skip）。
+
+### 9.5 #4 闭环判定
+
+sol 重审 §4 指出的两个具体缺口——「`[CRASH-3]`/`[11-4]` 只手调 `runOnce()`，未观察真实 `setInterval` 第二次回调」与「首次 bootstrap 失败时 interval 根本未注册这一实现事实未被处理」——前者由本节 `[CRASH-4]` 用真实定时器 + 真实数据库异常 + `Logger` 监听 + mutation 验红直接补齐；后者本就是既有 `[CRASH-3]` 尾段测试的场景，本节确认其与 `[CRASH-4]` 覆盖的是两个不同、互补的失败模式，均有真实测试。**#4（崩溃恢复与 interval 自动续跑）本轮闭环。**
