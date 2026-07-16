@@ -100,10 +100,14 @@ async function executeWithTimeout(
 //   - 部署目标是单机 2C + 约 4GB 内存（docs/14 §59/§70 拍板基准，同
 //     `pg-pool.ts`/`docker-compose.prod.yml` 头注释引用的同一基准），
 //     供几十人规模使用；
-//   - 本 worker 每个 job 是 I/O 密集型（`executor.execute()` 外呼飞书/GLM
-//     等外部 Provider API，见 `TaskSyncOutboxExecutionPort`），中间穿插
-//     少量 PostgreSQL 短事务（`claimOne`/`settleSuccess`/`settleFailure`），
-//     不占满 CPU，属于"等待 I/O 时可以处理另一个 job"的典型场景；
+//   - 本 worker 每个 job 按接口契约设计为 I/O 密集型（`executor.execute()`
+//     的入参/出参形状即 `TaskSyncOutboxExecutionPort`，预期未来接飞书/GLM
+//     等外部 Provider API；但该 worker 目前只在测试里通过
+//     `TaskSyncWorkerModule.register()` 装配自定义 executor，`app.module.ts`
+//     从未接线，没有生产 `TaskSyncOutboxExecutionPort` 实现，当前不实际
+//     发生任何外呼），中间穿插少量 PostgreSQL 短事务（`claimOne`/
+//     `settleSuccess`/`settleFailure`），预期不占满 CPU，属于"等待 I/O 时
+//     可以处理另一个 job"的典型场景；
 //   - 与本仓库同机型、同"I/O 密集型外呼飞书"场景下已落地并经审计 PASS 的
 //     `feishu-write.processor.ts`（`FEISHU_WRITE_CONCURRENCY = 2`）取相同
 //     值，作为同类工作负载的一致基线，而非另起一个未经检验的新数字；
