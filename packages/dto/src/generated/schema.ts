@@ -1535,6 +1535,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/landing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["public_landing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/announcements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["public_announcements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/announcements/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["public_announcement_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/works": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["public_works"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1725,6 +1789,10 @@ export interface components {
             department: "photo" | "video" | "joint";
             startAt: string;
             endAt: string;
+            /** @default false */
+            publicVisible: boolean;
+            /** @default false */
+            published: boolean;
         };
         UpdateProjectDto: {
             name?: string;
@@ -1733,6 +1801,8 @@ export interface components {
             department?: "photo" | "video" | "joint";
             startAt?: string;
             endAt?: string;
+            publicVisible?: boolean;
+            published?: boolean;
         };
         AddProjectMemberDto: {
             memberId: string;
@@ -1844,6 +1914,8 @@ export interface components {
             audienceValues?: string[];
             eventStartAt?: string;
             eventEndAt?: string;
+            /** @default false */
+            publicVisible: boolean;
         };
         AnnouncementRecordDto: {
             /** Format: uuid */
@@ -1852,6 +1924,7 @@ export interface components {
             status: "DRAFT" | "PUBLISHED" | "ARCHIVED";
             currentRevisionNumber: number;
             publishedRevisionNumber: number | null;
+            publicVisible: boolean;
             /** Format: uuid */
             createdByMemberId: string;
             version: number;
@@ -1906,6 +1979,7 @@ export interface components {
             audienceValues?: string[];
             eventStartAt?: string;
             eventEndAt?: string;
+            publicVisible?: boolean;
         };
         CreatePublicationDto: {
             /** @enum {string} */
@@ -2042,6 +2116,83 @@ export interface components {
         LandingPublishResponseDto: {
             content: components["schemas"]["LandingContentRecordDto"];
             publishedRevision: components["schemas"]["LandingRevisionRecordDto"] | (null);
+        };
+        PublicLandingHeroDto: {
+            eyebrow: string;
+            title: string;
+            subtitle: string;
+            primaryCtaLabel: string;
+            primaryCtaHref: string;
+        };
+        PublicLandingRecruitmentDto: {
+            enabled: boolean;
+            title: string;
+            body: string;
+            ctaLabel: string;
+            ctaHref: string;
+            /** Format: date-time */
+            startsAt: string | null;
+            /** Format: date-time */
+            endsAt: string | null;
+        };
+        PublicLandingSectionDto: {
+            enabled: boolean;
+            heading: string;
+            maxItems: number;
+        };
+        PublicLandingFooterDto: {
+            contactText: string;
+            links: Record<string, never>[];
+        };
+        PublicLandingDto: {
+            hero: components["schemas"]["PublicLandingHeroDto"];
+            recruitment: components["schemas"]["PublicLandingRecruitmentDto"];
+            announcementSection: components["schemas"]["PublicLandingSectionDto"];
+            featuredWorksSection: components["schemas"]["PublicLandingSectionDto"];
+            footer: components["schemas"]["PublicLandingFooterDto"];
+        };
+        PublicLandingResponseDto: {
+            data: components["schemas"]["PublicLandingDto"];
+        };
+        AnnouncementPublicItemDto: {
+            /** Format: uuid */
+            id: string;
+            title: string;
+            bodyMarkdown: string;
+            /** Format: date-time */
+            eventStartAt: string | null;
+            /** Format: date-time */
+            eventEndAt: string | null;
+            /** Format: date-time */
+            publishedAt: string;
+        };
+        PublicListMetaDto: {
+            page: number;
+            pageSize: number;
+            total: number;
+        };
+        AnnouncementPublicListResponseDto: {
+            data: components["schemas"]["AnnouncementPublicItemDto"][];
+            meta: components["schemas"]["PublicListMetaDto"];
+        };
+        AnnouncementPublicDetailResponseDto: {
+            data: components["schemas"]["AnnouncementPublicItemDto"];
+        };
+        WorkPublicItemDto: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            goal: Record<string, never> | null;
+            /** @enum {string} */
+            department: "photo" | "video" | "joint";
+            /** Format: date */
+            startAt: string;
+            /** Format: date */
+            endAt: string;
+        };
+        WorkPublicListResponseDto: {
+            data: components["schemas"]["WorkPublicItemDto"][];
+            meta: components["schemas"]["PublicListMetaDto"];
         };
     };
     responses: never;
@@ -3053,7 +3204,7 @@ export interface operations {
         parameters: {
             query?: {
                 channel?: "feishu" | "dingtalk" | "wecom" | "in_app" | "sms" | "email";
-                status?: "pending" | "sent" | "delivered" | "failed" | "escalated_to_email";
+                status?: "pending" | "sent" | "delivered" | "failed" | "escalated_to_email" | "processing";
                 from?: string;
                 to?: string;
                 recipientMemberId?: string;
@@ -4656,6 +4807,122 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppErrorResponseDto"];
+                };
+            };
+        };
+    };
+    public_landing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicLandingResponseDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppErrorResponseDto"];
+                };
+            };
+        };
+    };
+    public_announcements: {
+        parameters: {
+            query?: {
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnnouncementPublicListResponseDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppErrorResponseDto"];
+                };
+            };
+        };
+    };
+    public_announcement_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnnouncementPublicDetailResponseDto"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppErrorResponseDto"];
+                };
+            };
+        };
+    };
+    public_works: {
+        parameters: {
+            query?: {
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkPublicListResponseDto"];
+                };
+            };
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
