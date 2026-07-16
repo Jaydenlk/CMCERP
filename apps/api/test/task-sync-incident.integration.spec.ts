@@ -126,7 +126,16 @@ const SAFE_FACTS = Object.freeze({
 });
 
 describe("TaskSyncIncidentService (real PostgreSQL + local HTTP)", () => {
-  jest.setTimeout(60_000);
+  // G39：本套件用真实 PostgreSQL + 本地 HTTP server，单独隔离跑（10 用例）
+  // 实测 10.5s，相对当时 60s 上限已有约 5.7 倍余量。逐行核对 `afterEach`/
+  // `afterAll`（第 230-257 行）：`provider.close()` 真等 HTTP server 关闭
+  // 回调转 Promise，`dataSource.destroy()`→终止残留后端连接→
+  // `DROP DATABASE`→`admin.destroy()` 全部真等且顺序正确，未发现固定
+  // sleep。与 outbox-worker 套件同类，判断为多 Jest worker 并发跑全量门禁
+  // 时的真实资源竞争抖动，非本文件 teardown 时序 bug。按任务卡允许的方向
+  // 把安全余量从 60s 提高到 120s（相对隔离基线提升到约 11 倍余量），不改变
+  // 任何断言语义。
+  jest.setTimeout(120_000);
 
   let admin: DataSource;
   let dataSource: DataSource;

@@ -67,6 +67,16 @@ const TEST_JWT_SECRET = "task-spec-test-secret-not-for-production-use-32c";
 /** `Date.getUTCDay()`（0=周日）与 `TimetableSlot.weekday` 枚举的映射，需与 `task.service.ts` 完全一致 */
 const WEEKDAYS: Weekday[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
+// G39：`buildTestHarness()` 每次都 `Test.createTestingModule().compile()` 一个
+// 覆盖 §3.2 全部 14 端点的大型 Nest 模块（TaskService/ApprovalService/
+// EscalationService/NotificationService 等约 20 个 provider + 12 张 fake
+// repo），首个用例要承担该编译的冷启动成本。单独隔离跑该用例观察到约
+// 2.6s（含 ts-jest 首次 transpile 本文件的一次性开销），但 2026-07-15/16
+// 两晚全量门禁在多 Jest worker 并发抢占 CPU 的真实场景下曾实测触发默认
+// 5s 超时（docs14 G39 登记）。此处放宽到 20s（约为隔离基线的 7-8 倍），
+// 覆盖并发负载下的合理抖动余量，不改变任何断言语义，仅本文件内生效。
+jest.setTimeout(20_000);
+
 interface TestHarness {
   app: INestApplication;
   db: FakeTaskDb;
