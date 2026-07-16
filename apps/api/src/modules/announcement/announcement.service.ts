@@ -16,8 +16,9 @@
 // 6. 发布事务原子——`publish()` 用 `announcementRepo.manager.transaction()`
 //    包裹"建 Publication→冻结 ACTIVE 受众→更新 publishedRevisionNumber"，
 //    enqueue（本卡无）会在事务外，不属本卡范围。
-import { Injectable } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
+import { isUUID } from "class-validator";
 import { In, IsNull, Repository } from "typeorm";
 import { Member, MemberBaseRole, MemberDepartment } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
@@ -53,7 +54,13 @@ import {
   announcementArchived,
   initialPublicationMustBroadcast,
   noUnpublishedChanges,
+  publicationNotFound,
 } from "./announcement-http-error.util";
+import {
+  ANNOUNCEMENT_DELIVERY_STATS_SERVICE,
+  type AnnouncementDeliveryStats,
+  type AnnouncementDeliveryStatsService,
+} from "./announcement-delivery-stats.contract";
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
@@ -73,6 +80,14 @@ export class AnnouncementService {
     private readonly publicationRepo: Repository<AnnouncementPublication>,
     @InjectRepository(AnnouncementRecipient)
     private readonly recipientRepo: Repository<AnnouncementRecipient>,
+    // D16：锁定接口注入（任务卡"依赖的锁定接口"），只认接口不认实现——本模块
+    // 不 import `notification/` 任何具体类（R10/契约文件头注释详述）。真实
+    // 绑定由 leader 在集成阶段于 `notification.module.ts`/
+    // `announcement.module.ts` 补齐；`@Inject` 字符串 token 在提供方缺席时
+    // DI 容器会报 `UnknownDependenciesException`（非 `@Optional`，故意——统计
+    // 端点若被调用但服务未接线，应该在启动期就暴露而非静默返回假数据）。
+    @Inject(ANNOUNCEMENT_DELIVERY_STATS_SERVICE)
+    private readonly deliveryStatsService: AnnouncementDeliveryStatsService,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -285,6 +300,47 @@ export class AnnouncementService {
 
       return { announcement: savedAnnouncement, publication };
     });
+  }
+
+  // ---------------------------------------------------------------------
+  // GET /announcements/:id/publications/:publicationId/delivery-stats
+  // （D16，docs/17d §7/§8：管理端投递统计端点）
+  // ---------------------------------------------------------------------
+
+  async getPublicationDeliveryStats(
+    callerId: string,
+    id: string,
+    publicationId: string,
+  ): Promise<AnnouncementDeliveryStats> {
+    // ①两路径参数均须 UUID，否则 400 VALIDATION_FAILED（任务卡"你的
+    // controller 职责"第①条；两个 `@Param()` 都是裸字符串，不经过
+    // body 用的 `ValidationPipe`，须服务层显式校验——同
+    // `equipment.service.ts` 对 `isUUID()` 的既有用法）。
+    if (!isUUID(id) || !isUUID(publicationId)) {
+      throw validationFailed("公告或发布记录的 ID 格式不对");
+    }
+
+    // ②权限守卫：指导老师/主席允许，部长/干事/纯 isSystemAdmin 403
+    // FORBIDDEN_ROLE（对齐 ANN-1 既有守卫模式，未登录 401 由
+    // `getCallerContext()` 内 `unauthenticated()` 处理，不到这里）。
+    const caller = await this.getCallerContext(callerId);
+    this.assertChairOrInstructor(caller.roleCodes);
+
+    // ③IDOR 铁律（docs/17d §8.2）：必须显式校验
+    // `publication.announcementId === :id`，不得只按 publicationId 查询而
+    // 忽略路径参数 `:id` 是否匹配；不存在或不匹配统一 404
+    // PUBLICATION_NOT_FOUND（不区分两种情况，防止探测别的 announcement 下
+    // 是否存在某个 publicationId）。
+    const publication = await this.publicationRepo.findOneBy({ id: publicationId });
+    if (!publication || publication.announcementId !== id) {
+      throw publicationNotFound();
+    }
+
+    // ④调用锁定服务聚合查询（本模块不实现聚合 SQL，见契约文件头注释）。
+    // ⑤响应包装（`{data: stats}`）在 controller 层完成，本方法只返回裸
+    // `AnnouncementDeliveryStats`，不额外暴露任何 memberId 列表/姓名
+    // （docs/17d §8.5——聚合服务本身按锁定接口签名也只返回计数，不含名单）。
+    return this.deliveryStatsService.getPublicationDeliveryStats(publicationId);
   }
 
   // ---------------------------------------------------------------------

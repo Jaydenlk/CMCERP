@@ -3566,6 +3566,84 @@
         ]
       }
     },
+    "/api/v1/announcements/{id}/publications/{publicationId}/delivery-stats": {
+      "get": {
+        "operationId": "AnnouncementController_getPublicationDeliveryStats",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "publicationId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementDeliveryStatsResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Announcement"
+        ]
+      }
+    },
     "/api/v1/announcements/{id}/archive": {
       "post": {
         "operationId": "AnnouncementController_archiveAnnouncement",
@@ -5508,6 +5586,86 @@
         "required": [
           "announcement",
           "publication"
+        ]
+      },
+      "AnnouncementDeliveryFeishuStatsDto": {
+        "type": "object",
+        "properties": {
+          "sent": {
+            "type": "number"
+          },
+          "waitingBinding": {
+            "type": "number"
+          },
+          "failed": {
+            "type": "number"
+          },
+          "pending": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "sent",
+          "waitingBinding",
+          "failed",
+          "pending"
+        ]
+      },
+      "AnnouncementDeliveryInAppStatsDto": {
+        "type": "object",
+        "properties": {
+          "delivered": {
+            "type": "number"
+          },
+          "read": {
+            "type": "number"
+          },
+          "unread": {
+            "type": "number"
+          },
+          "failed": {
+            "type": "number"
+          },
+          "pending": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "delivered",
+          "read",
+          "unread",
+          "failed",
+          "pending"
+        ]
+      },
+      "AnnouncementDeliveryStatsDto": {
+        "type": "object",
+        "properties": {
+          "totalRecipients": {
+            "type": "number"
+          },
+          "feishu": {
+            "$ref": "#/components/schemas/AnnouncementDeliveryFeishuStatsDto"
+          },
+          "inApp": {
+            "$ref": "#/components/schemas/AnnouncementDeliveryInAppStatsDto"
+          }
+        },
+        "required": [
+          "totalRecipients",
+          "feishu",
+          "inApp"
+        ]
+      },
+      "AnnouncementDeliveryStatsResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AnnouncementDeliveryStatsDto"
+          }
+        },
+        "required": [
+          "data"
         ]
       },
       "AnnouncementOnlyResponseDto": {

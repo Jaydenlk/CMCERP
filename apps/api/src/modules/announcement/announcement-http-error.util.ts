@@ -45,3 +45,15 @@ export function noUnpublishedChanges(
 ): HttpException {
   return appHttpError(HttpStatus.CONFLICT, "NO_UNPUBLISHED_CHANGES", message);
 }
+
+/**
+ * D16 统计端点逐字：`publication` 不存在，或存在但不属于路径参数 `:id` 指向
+ * 的 announcement（docs/17d §7/§8.2 铁律——嵌套资源归属校验防 IDOR 对象错配，
+ * 两种情况统一 404，不区分"不存在"与"不属于"两种响应，避免探测哪个
+ * publicationId 存在于别的 announcement 下）。
+ */
+export function publicationNotFound(
+  message = "没找到这条发布记录，可能已经被删掉了或不属于这条公告",
+): HttpException {
+  return appHttpError(HttpStatus.NOT_FOUND, "PUBLICATION_NOT_FOUND", message);
+}

@@ -1503,6 +1503,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/announcements/{id}/publications/{publicationId}/delivery-stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AnnouncementController_getPublicationDeliveryStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/announcements/{id}/archive": {
         parameters: {
             query?: never;
@@ -2034,6 +2050,27 @@ export interface components {
         AnnouncementPublicationResponseDto: {
             announcement: components["schemas"]["AnnouncementRecordDto"];
             publication: components["schemas"]["AnnouncementPublicationRecordDto"];
+        };
+        AnnouncementDeliveryFeishuStatsDto: {
+            sent: number;
+            waitingBinding: number;
+            failed: number;
+            pending: number;
+        };
+        AnnouncementDeliveryInAppStatsDto: {
+            delivered: number;
+            read: number;
+            unread: number;
+            failed: number;
+            pending: number;
+        };
+        AnnouncementDeliveryStatsDto: {
+            totalRecipients: number;
+            feishu: components["schemas"]["AnnouncementDeliveryFeishuStatsDto"];
+            inApp: components["schemas"]["AnnouncementDeliveryInAppStatsDto"];
+        };
+        AnnouncementDeliveryStatsResponseDto: {
+            data: components["schemas"]["AnnouncementDeliveryStatsDto"];
         };
         AnnouncementOnlyResponseDto: {
             announcement: components["schemas"]["AnnouncementRecordDto"];
@@ -4688,6 +4725,60 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppErrorResponseDto"];
+                };
+            };
+        };
+    };
+    AnnouncementController_getPublicationDeliveryStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                publicationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnnouncementDeliveryStatsResponseDto"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppErrorResponseDto"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppErrorResponseDto"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppErrorResponseDto"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -45,6 +45,8 @@ import { ProjectMember } from "./modules/project/entities/project-member.entity"
 import { NotificationRule } from "./modules/notification/entities/notification-rule.entity";
 import { NotificationRecord } from "./modules/notification/entities/notification-record.entity";
 import { EscalationRecord } from "./modules/notification/entities/escalation-record.entity";
+import { AnnouncementDeliveryAttempt } from "./modules/notification/entities/announcement-delivery-attempt.entity";
+import { AnnouncementInAppNotification } from "./modules/notification/entities/announcement-in-app-notification.entity";
 import { EquipmentCategory } from "./modules/equipment/entities/equipment-category.entity";
 import { Equipment } from "./modules/equipment/entities/equipment.entity";
 import { BorrowRecord } from "./modules/equipment/entities/borrow-record.entity";
@@ -142,6 +144,9 @@ export const ALL_ENTITIES = [
   AnnouncementRevision,
   AnnouncementPublication,
   AnnouncementRecipient,
+  // ANN-2 新增（公告投递子系统，docs/17d §6.2/§6.3：细分投递记录+站内落库）：
+  AnnouncementDeliveryAttempt,
+  AnnouncementInAppNotification,
   // C-4 新增（本地磁盘上传域，docs/17 §2 波C）：
   UploadedFile,
   // LAND-1 新增（landing 内容域：LandingContent 单例指针+LandingRevision

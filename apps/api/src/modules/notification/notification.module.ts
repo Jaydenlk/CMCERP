@@ -5,7 +5,9 @@ import {
   resolveNotificationEmailDeliveryConfig,
   resolveNotificationFeishuDeliveryConfig,
   resolveNotificationDeliveryRuntimeConfig,
+  resolveAnnouncementDeliveryRuntimeConfig,
   type NotificationDeliveryRuntimeConfig,
+  type AnnouncementDeliveryRuntimeConfig,
 } from "../../config/external-integrations";
 import { FeishuAuthClient } from "../integrations/feishu/feishu-auth.client";
 import { FeishuMessageClient } from "../integrations/feishu/feishu-message.client";
@@ -36,6 +38,17 @@ import {
 import { EscalationRecord } from "./entities/escalation-record.entity";
 import { NotificationRecord } from "./entities/notification-record.entity";
 import { NotificationRule } from "./entities/notification-rule.entity";
+import { AnnouncementDeliveryAttempt } from "./entities/announcement-delivery-attempt.entity";
+import { AnnouncementInAppNotification } from "./entities/announcement-in-app-notification.entity";
+import { Announcement } from "../announcement/entities/announcement.entity";
+import { AnnouncementRevision } from "../announcement/entities/announcement-revision.entity";
+import { AnnouncementPublication } from "../announcement/entities/announcement-publication.entity";
+import { AnnouncementRecipient } from "../announcement/entities/announcement-recipient.entity";
+import { AnnouncementDeliveryStore } from "./announcement-delivery/announcement-delivery.store";
+import { AnnouncementFeishuDispatcher } from "./announcement-delivery/announcement-feishu.dispatcher";
+import { AnnouncementInAppDispatcher } from "./announcement-delivery/announcement-in-app.dispatcher";
+import { AnnouncementDeliveryRecoveryService } from "./announcement-delivery/announcement-delivery-recovery.service";
+import { AnnouncementDeliveryStatsService } from "./announcement-delivery/announcement-delivery-stats.service";
 import { EscalationService } from "./escalation/escalation.service";
 import { NotificationController } from "./notification.controller";
 import {
@@ -56,6 +69,10 @@ export const NOTIFICATION_DELIVERY_RUNTIME_CONFIG = Symbol(
 );
 export const NOTIFICATION_DELIVERY_PROVIDER_CHANNELS = Symbol(
   "NOTIFICATION_DELIVERY_PROVIDER_CHANNELS",
+);
+/** ANN-2 独立 DI token（第 7 节固定接口契约：不共享 NOTIFICATION_DELIVERY_RUNTIME_CONFIG）。 */
+export const ANNOUNCEMENT_DELIVERY_RUNTIME_CONFIG = Symbol(
+  "ANNOUNCEMENT_DELIVERY_RUNTIME_CONFIG",
 );
 
 export function createLazyProviderChannels(
@@ -111,6 +128,12 @@ export function createLazyProviderChannels(
       ImAccountBinding,
       Task,
       TaskType,
+      AnnouncementDeliveryAttempt,
+      AnnouncementInAppNotification,
+      Announcement,
+      AnnouncementRevision,
+      AnnouncementPublication,
+      AnnouncementRecipient,
     ]),
     ImGatewayModule,
     FeishuModule,
@@ -219,12 +242,72 @@ export function createLazyProviderChannels(
       ],
     },
     NotificationService,
+    // ANN-2 公告投递子系统装配（docs/17d §7：独立 DI token、独立 env 前缀
+    // `ANN2_*`，不共享既有 NOTIFICATION_DELIVERY_RUNTIME_CONFIG）。
+    {
+      provide: ANNOUNCEMENT_DELIVERY_RUNTIME_CONFIG,
+      useFactory: resolveAnnouncementDeliveryRuntimeConfig,
+    },
+    {
+      provide: AnnouncementDeliveryStore,
+      useFactory: (
+        dataSource: DataSource,
+        config: AnnouncementDeliveryRuntimeConfig,
+      ): AnnouncementDeliveryStore =>
+        new AnnouncementDeliveryStore(dataSource, {
+          claimLeaseSeconds: config.claimLeaseSeconds,
+          waitingBindingRecheckSeconds: config.waitingBindingRecheckSeconds,
+        }),
+      inject: [DataSource, ANNOUNCEMENT_DELIVERY_RUNTIME_CONFIG],
+    },
+    {
+      provide: AnnouncementFeishuDispatcher,
+      useFactory: (
+        dataSource: DataSource,
+        store: AnnouncementDeliveryStore,
+        feishuAdapter: ImChannelAdapter,
+      ): AnnouncementFeishuDispatcher =>
+        new AnnouncementFeishuDispatcher(dataSource, store, feishuAdapter),
+      inject: [DataSource, AnnouncementDeliveryStore, FeishuAdapter],
+    },
+    {
+      provide: AnnouncementInAppDispatcher,
+      useFactory: (
+        dataSource: DataSource,
+        store: AnnouncementDeliveryStore,
+      ): AnnouncementInAppDispatcher => new AnnouncementInAppDispatcher(dataSource, store),
+      inject: [DataSource, AnnouncementDeliveryStore],
+    },
+    {
+      provide: AnnouncementDeliveryRecoveryService,
+      useFactory: (
+        dataSource: DataSource,
+        store: AnnouncementDeliveryStore,
+        feishuDispatcher: AnnouncementFeishuDispatcher,
+        inAppDispatcher: AnnouncementInAppDispatcher,
+        config: AnnouncementDeliveryRuntimeConfig,
+      ): AnnouncementDeliveryRecoveryService =>
+        new AnnouncementDeliveryRecoveryService(dataSource, store, feishuDispatcher, inAppDispatcher, {
+          recoveryIntervalSeconds: config.recoveryIntervalSeconds,
+          recoveryBatchSize: config.recoveryBatchSize,
+          deliveryExpiryHours: config.deliveryExpiryHours,
+        }),
+      inject: [
+        DataSource,
+        AnnouncementDeliveryStore,
+        AnnouncementFeishuDispatcher,
+        AnnouncementInAppDispatcher,
+        ANNOUNCEMENT_DELIVERY_RUNTIME_CONFIG,
+      ],
+    },
+    AnnouncementDeliveryStatsService,
   ],
   exports: [
     NotificationService,
     EscalationService,
     FeishuModule,
     NOTIFICATION_DELIVERY_RUNTIME_CONFIG,
+    AnnouncementDeliveryStatsService,
   ],
 })
 export class NotificationModule {}

@@ -146,3 +146,57 @@ export class AnnouncementOnlyResponseDto {
   @ApiProperty({ type: () => AnnouncementRecordDto })
   announcement!: AnnouncementRecordDto;
 }
+
+// ---------------------------------------------------------------------
+// D16：GET /:id/publications/:publicationId/delivery-stats
+// 口径逐字对齐 docs/17d §7"响应字段口径说明"（D5/D9 终值）：feishu 四桶、
+// inApp 五桶，禁止合成的总成功率/百分比字段，禁止 wechat 桶（连全零桶也不
+// 输出，D13 推翻结论）。
+// ---------------------------------------------------------------------
+
+export class AnnouncementDeliveryFeishuStatsDto {
+  @ApiProperty({ type: Number })
+  sent!: number;
+
+  @ApiProperty({ type: Number })
+  waitingBinding!: number;
+
+  @ApiProperty({ type: Number })
+  failed!: number;
+
+  @ApiProperty({ type: Number })
+  pending!: number;
+}
+
+export class AnnouncementDeliveryInAppStatsDto {
+  @ApiProperty({ type: Number })
+  delivered!: number;
+
+  @ApiProperty({ type: Number })
+  read!: number;
+
+  @ApiProperty({ type: Number })
+  unread!: number;
+
+  @ApiProperty({ type: Number })
+  failed!: number;
+
+  @ApiProperty({ type: Number })
+  pending!: number;
+}
+
+export class AnnouncementDeliveryStatsDto {
+  @ApiProperty({ type: Number })
+  totalRecipients!: number;
+
+  @ApiProperty({ type: () => AnnouncementDeliveryFeishuStatsDto })
+  feishu!: AnnouncementDeliveryFeishuStatsDto;
+
+  @ApiProperty({ type: () => AnnouncementDeliveryInAppStatsDto })
+  inApp!: AnnouncementDeliveryInAppStatsDto;
+}
+
+export class AnnouncementDeliveryStatsResponseDto {
+  @ApiProperty({ type: () => AnnouncementDeliveryStatsDto })
+  data!: AnnouncementDeliveryStatsDto;
+}
