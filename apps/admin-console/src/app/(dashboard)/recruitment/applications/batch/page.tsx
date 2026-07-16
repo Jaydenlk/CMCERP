@@ -6,30 +6,45 @@
 // 硬约束（任务卡"禁止触碰清单"第2条）：本页必须接收并校验一次性深链
 // `token`（query 参数），无效/失效 token 一律拦截并展示"链接已失效"——
 // 文案逐字复用 T14 `apps/admin-console/src/app/(dashboard)/tasks/batch/[action]/
-// page.tsx` 的固定口径，不另造新文案。校验请求打给真实 mock 端点
-// `/api/recruitment/applications/batch-token`，不在前端本地硬编码"看起来
-// 正确"的 token 白名单——token 的有效性判定权在后端（mock 层忠实复刻，
-// 与 T14 同一设计原则）。
+// page.tsx` 的固定口径，不另造新文案。校验请求打给真实接线端点
+// `/api/recruitment/applications/batch-token`——token 簿记本身是 BFF 本地
+// 状态（真实后端无批量 token 基建，见 `real-recruitment-batch-token.store.ts`
+// 头部注释，同 G48 处置口径），但 token 校验通过后返回的报名记录已改为
+// 真实 `GET /recruitment/applications` 数据，不是编出来的固定值。
 //
 // 入口说明（frontend-logic-design "孤岛页面"判定，非缺陷）：本页无法从
 // `/recruitment/applications` 常规导航跳转进入——批量审批链接由 Bot 主动
 // 下发（对应"审批分流"场景②"一批（≥5人）：Bot 给跳转链接，到网页端批量
 // 审批"），报名列表页仅以提示文案说明该入口存在，不提供可点击跳转（同 T14
 // 批量派发页设计原则：批量操作的入口收敛在 Bot 侧，网页只承接执行）。
-import { useEffect, useState } from "react";
+//
+// 【G45 修复】`useSearchParams()` 必须在 `<Suspense>` 边界内使用（Next16
+// 构建要求，见 docs/14 台账 G45）：真实 layout 改读真实 session 后触发该子树
+// 预渲染，未包 Suspense 会导致 `next build` exit1。拆出 `BatchReviewContent`
+// 承载原有全部逻辑，外层 `RecruitmentBatchReviewPage` 只负责包裹 Suspense +
+// 加载态 fallback。
+import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Button, Table, type TableColumn } from "@mediahub/ui-desktop";
-import type { MockRecruitmentApplication } from "../../../../../lib/mock-recruitment-data";
+import type { RecruitmentApplicationView } from "../../../../../lib/bff-contracts/batch-review";
 import styles from "./batch.module.css";
 
 type PageState = "loading" | "invalid" | "ready" | "submitting" | "done";
 
 export default function RecruitmentBatchReviewPage(): React.ReactElement {
+  return (
+    <Suspense fallback={<div className={styles.center}>校验链接中…</div>}>
+      <BatchReviewContent />
+    </Suspense>
+  );
+}
+
+function BatchReviewContent(): React.ReactElement {
   const searchParams = useSearchParams();
   const token = searchParams.get("token");
 
   const [state, setState] = useState<PageState>("loading");
-  const [applications, setApplications] = useState<MockRecruitmentApplication[]>([]);
+  const [applications, setApplications] = useState<RecruitmentApplicationView[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [result, setResult] = useState<{ approved: string[]; failed: { id: string; message: string }[] } | null>(
     null,
@@ -48,16 +63,16 @@ export default function RecruitmentBatchReviewPage(): React.ReactElement {
           return;
         }
         setApplications(body.applications ?? []);
-        setSelected(new Set((body.applications ?? []).map((a: MockRecruitmentApplication) => a.id)));
+        setSelected(new Set((body.applications ?? []).map((a: RecruitmentApplicationView) => a.id)));
         setState("ready");
       })
       .catch(() => setState("invalid"));
   }, [token]);
 
-  const columns: TableColumn<MockRecruitmentApplication>[] = [
-    { key: "name", header: "姓名", width: "100px", render: (a) => a.name },
-    { key: "phone", header: "手机号", width: "130px", render: (a) => a.phone },
-    { key: "email", header: "邮箱", render: (a) => a.email },
+  const columns: TableColumn<RecruitmentApplicationView>[] = [
+    { key: "name", header: "姓名", width: "100px", render: (a) => String(a.name ?? "—") },
+    { key: "phone", header: "手机号", width: "130px", render: (a) => String(a.phone ?? "—") },
+    { key: "email", header: "邮箱", render: (a) => String(a.email ?? "—") },
   ];
 
   async function handleSubmit(decision: "approved" | "rejected"): Promise<void> {

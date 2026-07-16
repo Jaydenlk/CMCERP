@@ -1,30 +1,26 @@
-// `GET /recruitment/applications` mock —— 《接口》§3.11 行1。
+// `GET /recruitment/applications` —— 《接口》§3.11 行1。
+//
+// 【接线】波B-RECRUIT：薄代理转发真实 apps/api（`recruitment.controller.ts`
+// `listApplications`，权限 `DH+`）。真实响应 `{ data, meta: { page, pageSize,
+// total, lastSyncedAt } }` 已是页面消费的形状，原样透传。异常测试要点
+// （同步延迟/失败仍返回上次成功同步数据+`lastSyncedAt`）由真实端点保证
+// （纯读库，见 `recruitment.service.ts listApplications()` 头部注释）。
 import { NextRequest, NextResponse } from "next/server";
-import { readMockSession } from "../../../../lib/mock-session";
-import { computeMockRoleCodes } from "../../../../lib/mock-role";
-import { listApplications, MockRecruitmentError } from "../../../../lib/mock-recruitment-service";
-import type { MockRecruitmentApplicationStatus } from "../../../../lib/mock-recruitment-data";
+import { RealApiError, fetchRealApi, forwardRealApiResponseBody } from "../../../../lib/real-session";
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
-  const session = await readMockSession();
-  if (!session) {
-    return NextResponse.json(
-      { error: { code: "UNAUTHENTICATED", message: "登录状态过期了，重新登录一下" } },
-      { status: 401 },
-    );
-  }
-  const caller = { memberId: session.memberId, roleCodes: computeMockRoleCodes(session) };
-  const params = request.nextUrl.searchParams;
-  const status = params.get("status") as MockRecruitmentApplicationStatus | null;
-  const page = params.get("page") ? Number(params.get("page")) : undefined;
-  const pageSize = params.get("pageSize") ? Number(params.get("pageSize")) : undefined;
+  const { search } = new URL(request.url);
 
   try {
-    const result = listApplications(caller, { status: status ?? undefined, page, pageSize });
-    return NextResponse.json(result);
+    const response = await fetchRealApi(`/recruitment/applications${search}`);
+    const body = await forwardRealApiResponseBody(response);
+    return NextResponse.json(body, { status: response.status });
   } catch (err) {
-    if (err instanceof MockRecruitmentError) {
-      return NextResponse.json(err.toBody(), { status: err.status });
+    if (err instanceof RealApiError) {
+      return NextResponse.json(
+        { error: { code: err.code, message: err.message } },
+        { status: err.status },
+      );
     }
     throw err;
   }

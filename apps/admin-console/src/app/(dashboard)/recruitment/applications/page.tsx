@@ -24,14 +24,30 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Badge, Table, type TableColumn } from "@mediahub/ui-desktop";
-import {
-  RECRUITMENT_APPLICATION_STATUS_LABEL,
-  type MockRecruitmentApplication,
-  type MockRecruitmentApplicationStatus,
-} from "../../../../lib/mock-recruitment-data";
 import styles from "./applications.module.css";
 
-const STATUS_TONE: Record<MockRecruitmentApplicationStatus, "neutral" | "info" | "success" | "warning" | "danger"> = {
+/** `RecruitmentApplication`（真实后端实体形状，见
+ * `apps/api/src/modules/recruitment/entities/recruitment-application.entity.ts`）。 */
+export type RecruitmentApplicationStatus = "submitted" | "pending_review" | "approved" | "rejected" | "onboarded";
+
+export interface RecruitmentApplication {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  status: RecruitmentApplicationStatus;
+  lastSyncedAt: string | null;
+}
+
+const RECRUITMENT_APPLICATION_STATUS_LABEL: Record<RecruitmentApplicationStatus, string> = {
+  submitted: "已提交",
+  pending_review: "待审批",
+  approved: "已通过",
+  rejected: "已驳回",
+  onboarded: "已入职",
+};
+
+const STATUS_TONE: Record<RecruitmentApplicationStatus, "neutral" | "info" | "success" | "warning" | "danger"> = {
   submitted: "neutral",
   pending_review: "warning",
   approved: "success",
@@ -39,7 +55,7 @@ const STATUS_TONE: Record<MockRecruitmentApplicationStatus, "neutral" | "info" |
   onboarded: "info",
 };
 
-const STATUS_OPTIONS: { value: MockRecruitmentApplicationStatus | ""; label: string }[] = [
+const STATUS_OPTIONS: { value: RecruitmentApplicationStatus | ""; label: string }[] = [
   { value: "", label: "全部状态" },
   { value: "pending_review", label: "待审批" },
   { value: "approved", label: "已通过" },
@@ -50,7 +66,7 @@ const STATUS_OPTIONS: { value: MockRecruitmentApplicationStatus | ""; label: str
 type LoadState =
   | { kind: "loading" }
   | { kind: "forbidden"; message: string }
-  | { kind: "ready"; data: MockRecruitmentApplication[]; lastSyncedAt: string | null };
+  | { kind: "ready"; data: RecruitmentApplication[]; lastSyncedAt: string | null };
 
 function formatDateTime(iso: string | null): string {
   if (!iso) return "尚未同步";
@@ -61,7 +77,7 @@ function formatDateTime(iso: string | null): string {
 export default function RecruitmentApplicationsPage(): React.ReactElement {
   const router = useRouter();
   const [state, setState] = useState<LoadState>({ kind: "loading" });
-  const [status, setStatus] = useState<MockRecruitmentApplicationStatus | "">("");
+  const [status, setStatus] = useState<RecruitmentApplicationStatus | "">("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
@@ -100,7 +116,7 @@ export default function RecruitmentApplicationsPage(): React.ReactElement {
     void load();
   }
 
-  const columns: TableColumn<MockRecruitmentApplication>[] = [
+  const columns: TableColumn<RecruitmentApplication>[] = [
     { key: "name", header: "姓名", width: "100px", render: (a) => a.name },
     { key: "phone", header: "手机号", width: "130px", render: (a) => a.phone },
     { key: "email", header: "邮箱", render: (a) => a.email },
@@ -174,7 +190,7 @@ export default function RecruitmentApplicationsPage(): React.ReactElement {
           <div className={styles.filters}>
             <label className={styles.filterField}>
               <span>状态</span>
-              <select value={status} onChange={(e) => setStatus(e.target.value as MockRecruitmentApplicationStatus | "")}>
+              <select value={status} onChange={(e) => setStatus(e.target.value as RecruitmentApplicationStatus | "")}>
                 {STATUS_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
