@@ -1,6 +1,7 @@
 // `recruitment.spec.ts` — 《任务卡》T39 step4/验证命令，覆盖《接口》§3.11
 // 表格全部 6 个 REST 端点的正常/异常测试要点，另加同步链路
 // （`syncFromFeishu()`）与去重合并成功/重复合并 409 两条专项用例。
+// G42（docs/23 §5 后端缺口）新增 `GET /invite-codes/:id/usage-records`。
 //
 // 用例与表格行号对应关系见每个 `describe()` 标题前缀 `[3.11-N]`：
 //   [3.11-1] GET   /recruitment/applications
@@ -9,6 +10,7 @@
 //   [3.11-4] POST  /invite-codes
 //   [3.11-5] GET   /invite-codes
 //   [3.11-6] PATCH /invite-codes/:id/revoke
+//   [G42]    GET   /invite-codes/:id/usage-records
 //   [sync]   syncFromFeishu()（非 REST 端点，飞书表单只读同步）
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
@@ -24,6 +26,7 @@ import { RecruitmentController } from "./recruitment.controller";
 import { RecruitmentService } from "./recruitment.service";
 import { RecruitmentApplication } from "./entities/recruitment-application.entity";
 import { InviteCode } from "../auth/entities/invite-code.entity";
+import { InviteCodeUsageRecord } from "../auth/entities/invite-code-usage-record.entity";
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { FakeRecruitmentDb, makeFakeRepo } from "./test-support/fake-recruitment-db";
@@ -89,6 +92,10 @@ async function buildTestHarness(): Promise<TestHarness> {
       { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
       { provide: getRepositoryToken(InviteCode), useValue: makeFakeRepo(db.inviteCodes) },
+      {
+        provide: getRepositoryToken(InviteCodeUsageRecord),
+        useValue: makeFakeRepo(db.inviteCodeUsageRecords),
+      },
       {
         provide: getRepositoryToken(RecruitmentApplication),
         useValue: makeFakeRepo(db.recruitmentApplications),
@@ -182,6 +189,20 @@ function makeInviteCode(overrides: Partial<InviteCode> = {}): InviteCode {
     updatedAt: new Date(),
     ...overrides,
   } as InviteCode;
+}
+
+function makeInviteCodeUsageRecord(
+  overrides: Partial<InviteCodeUsageRecord> = {},
+): InviteCodeUsageRecord {
+  const id = overrides.id ?? randomUUID();
+  return {
+    id,
+    inviteCodeId: overrides.inviteCodeId ?? randomUUID(),
+    usedByMemberId: overrides.usedByMemberId ?? randomUUID(),
+    usedAt: overrides.usedAt ?? new Date(),
+    createdAt: new Date(),
+    ...overrides,
+  } as InviteCodeUsageRecord;
 }
 
 describe("RecruitmentController (e2e-lite)", () => {
@@ -473,6 +494,114 @@ describe("RecruitmentController (e2e-lite)", () => {
 
       expect(res.status).toBe(409);
       expect(res.body.error.code).toBe("STATE_TRANSITION_ILLEGAL");
+    });
+  });
+
+  // -------------------------------------------------------------------
+  // [G42] GET /invite-codes/:id/usage-records（docs/23 §5 后端缺口）
+  // -------------------------------------------------------------------
+  describe("[G42] GET /invite-codes/:id/usage-records", () => {
+    it("DH+ 查询邀请码使用记录成功，含消费者姓名与使用时间，按 usedAt 降序", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      const consumer1 = makeMember({ name: "新生甲" });
+      const consumer2 = makeMember({ name: "新生乙" });
+      harness.db.members.push(dh, consumer1, consumer2);
+      const inviteCode = makeInviteCode({ codeType: "batch", maxUses: 10, usedCount: 2 });
+      harness.db.inviteCodes.push(inviteCode);
+      const earlier = new Date("2026-07-01T00:00:00.000Z");
+      const later = new Date("2026-07-10T00:00:00.000Z");
+      harness.db.inviteCodeUsageRecords.push(
+        makeInviteCodeUsageRecord({
+          inviteCodeId: inviteCode.id,
+          usedByMemberId: consumer1.id,
+          usedAt: earlier,
+        }),
+        makeInviteCodeUsageRecord({
+          inviteCodeId: inviteCode.id,
+          usedByMemberId: consumer2.id,
+          usedAt: later,
+        }),
+      );
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get(`/invite-codes/${inviteCode.id}/usage-records`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(2);
+      // 降序：later（新生乙）排前面
+      expect(res.body.data[0].usedByMemberId).toBe(consumer2.id);
+      expect(res.body.data[0].usedByMemberName).toBe("新生乙");
+      expect(res.body.data[0].usedAt).toBe(later.toISOString());
+      expect(res.body.data[1].usedByMemberId).toBe(consumer1.id);
+      expect(res.body.data[1].usedByMemberName).toBe("新生甲");
+    });
+
+    it("邀请码尚无使用记录 → 200 空数组（非错误）", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const inviteCode = makeInviteCode({ status: "active" });
+      harness.db.inviteCodes.push(inviteCode);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get(`/invite-codes/${inviteCode.id}/usage-records`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual([]);
+    });
+
+    it("干事（非 DH+）查询使用记录 → 403", async () => {
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const inviteCode = makeInviteCode();
+      harness.db.inviteCodes.push(inviteCode);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get(`/invite-codes/${inviteCode.id}/usage-records`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(403);
+    });
+
+    it("邀请码不存在 → 404 NOT_FOUND", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get(`/invite-codes/${randomUUID()}/usage-records`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe("NOT_FOUND");
+    });
+
+    it("非 UUID 的 :id → 400 VALIDATION_FAILED", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/invite-codes/not-a-uuid/usage-records")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("未带 token 查询使用记录 → 401", async () => {
+      const inviteCode = makeInviteCode();
+      harness.db.inviteCodes.push(inviteCode);
+
+      const res = await request(harness.app.getHttpServer()).get(
+        `/invite-codes/${inviteCode.id}/usage-records`,
+      );
+
+      expect(res.status).toBe(401);
     });
   });
 

@@ -20,12 +20,14 @@
 // 守卫，两者互相独立）。
 import { Inject, Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { IsNull, Repository } from "typeorm";
+import { In, IsNull, Repository } from "typeorm";
+import { isUUID } from "class-validator";
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { computeRoleCodes, RoleCode } from "../auth/role-code.util";
 import { unauthenticated } from "../auth/http-error.util";
 import { InviteCode, InviteCodeType } from "../auth/entities/invite-code.entity";
+import { InviteCodeUsageRecord } from "../auth/entities/invite-code-usage-record.entity";
 import {
   assertInviteCodeStatusTransition,
   IllegalInviteCodeStatusTransitionError,
@@ -79,6 +81,8 @@ export class RecruitmentService {
     private readonly applicationRepo: Repository<RecruitmentApplication>,
     @InjectRepository(InviteCode)
     private readonly inviteCodeRepo: Repository<InviteCode>,
+    @InjectRepository(InviteCodeUsageRecord)
+    private readonly inviteCodeUsageRecordRepo: Repository<InviteCodeUsageRecord>,
     private readonly approvalService: ApprovalService,
     @Inject(FEISHU_FORM_SYNC_PROVIDER)
     private readonly feishuSyncProvider: FeishuFormSyncProvider,
@@ -328,6 +332,55 @@ export class RecruitmentService {
     inviteCode.revokedAt = new Date();
     const saved = await this.inviteCodeRepo.save(inviteCode);
     return { inviteCode: saved };
+  }
+
+  // ---------------------------------------------------------------------
+  // GET /invite-codes/:id/usage-records（G42，docs/23 §5 后端缺口）
+  //
+  // 数据源核实结论（DELIVERY-G42.md 详述）：《数据模型》§12.3
+  // `InviteCodeUsageRecord` 表已由 T03 落地（`../auth/entities/
+  // invite-code-usage-record.entity.ts`），`auth.service.ts
+  // registerWithInviteCode()` 在邀请码注册成功事务内已写入该表——本端点
+  // 只是只读暴露既有数据，不需要新迁移/新表。
+  // ---------------------------------------------------------------------
+
+  async listInviteCodeUsageRecords(callerId: string, id: string) {
+    await this.assertDHPlus(callerId);
+
+    // 同 `dashboard.service.ts`（G12 判据）：非 UUID 的 `:id` 若直接进
+    // `findOneBy` 会被 TypeORM 原样拼进 SQL，Postgres 对非法 UUID 字面量抛
+    // `22P02`，未经本仓库任何异常过滤器转译会以 500 落地——不是"记录不存在"
+    // （404 语义），是"请求格式本身不对"，故查库前提前拦截返回 400。
+    if (!isUUID(id)) {
+      throw validationFailed("邀请码 id 格式不对，检查一下再试");
+    }
+
+    const inviteCode = await this.inviteCodeRepo.findOneBy({ id });
+    if (!inviteCode) throw notFound();
+
+    const records = await this.inviteCodeUsageRecordRepo.find({
+      where: { inviteCodeId: id },
+    });
+    // fake repo（测试替身）与 TypeORM 真实 Repository 均不保证 `find()` 顺序，
+    // 应用层显式按 `usedAt` 降序排序（最近使用在前，同 `listApplications`/
+    // `listInviteCodes` 既有"应用层处理列表"手法，不依赖数据库隐式顺序）。
+    records.sort((a, b) => b.usedAt.getTime() - a.usedAt.getTime());
+
+    const memberIds = [...new Set(records.map((r) => r.usedByMemberId))];
+    const members = memberIds.length
+      ? await this.memberRepo.find({ where: { id: In(memberIds) } })
+      : [];
+    const memberNameById = new Map(members.map((m) => [m.id, m.name]));
+
+    const data = records.map((record) => ({
+      id: record.id,
+      inviteCodeId: record.inviteCodeId,
+      usedByMemberId: record.usedByMemberId,
+      usedByMemberName: memberNameById.get(record.usedByMemberId) ?? "未知成员",
+      usedAt: record.usedAt,
+    }));
+
+    return { data };
   }
 
   // ---------------------------------------------------------------------

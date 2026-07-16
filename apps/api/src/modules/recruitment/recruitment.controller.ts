@@ -19,6 +19,7 @@ import {
   UsePipes,
   ValidationPipe,
 } from "@nestjs/common";
+import { ApiOkResponse, ApiOperation } from "@nestjs/swagger";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
 import { AuthenticatedUser } from "../auth/strategies/jwt.strategy";
 import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorator";
@@ -30,6 +31,7 @@ import { ReviewApplicationDto } from "./dto/review-application.dto";
 import { MergeApplicationDto } from "./dto/merge-application.dto";
 import { CreateInviteCodeDto } from "./dto/create-invite-code.dto";
 import { ListInviteCodesQueryDto } from "./dto/list-invite-codes-query.dto";
+import { InviteCodeUsageRecordListResponseDto } from "./dto/invite-code-usage-record-response.dto";
 
 interface AuthenticatedRequest {
   user: AuthenticatedUser;
@@ -100,5 +102,15 @@ export class RecruitmentController {
   @VisibilityScope("DH+")
   revokeInviteCode(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
     return this.recruitmentService.revokeInviteCode(req.user.memberId, id);
+  }
+
+  // G42（docs/23 §5 后端缺口，docs/14 任务卡台账）：权限对齐本文件其余
+  // invite-codes 端点，一律 `DH+`（不发明新权限档）。
+  @Get("invite-codes/:id/usage-records")
+  @VisibilityScope("DH+")
+  @ApiOperation({ operationId: "RecruitmentController_listInviteCodeUsageRecords" })
+  @ApiOkResponse({ type: InviteCodeUsageRecordListResponseDto })
+  listInviteCodeUsageRecords(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+    return this.recruitmentService.listInviteCodeUsageRecords(req.user.memberId, id);
   }
 }

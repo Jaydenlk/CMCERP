@@ -3134,6 +3134,37 @@
         ]
       }
     },
+    "/api/v1/invite-codes/{id}/usage-records": {
+      "get": {
+        "operationId": "RecruitmentController_listInviteCodeUsageRecords",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteCodeUsageRecordListResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "",
+        "tags": [
+          "Recruitment"
+        ]
+      }
+    },
     "/api/v1/bot/action-logs/{id}/rollback": {
       "post": {
         "operationId": "BotActionLogController_rollback",
@@ -5042,6 +5073,51 @@
         },
         "required": [
           "codeType"
+        ]
+      },
+      "InviteCodeUsageRecordItemDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "inviteCodeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "usedByMemberId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "usedByMemberName": {
+            "type": "string"
+          },
+          "usedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "inviteCodeId",
+          "usedByMemberId",
+          "usedByMemberName",
+          "usedAt"
+        ]
+      },
+      "InviteCodeUsageRecordListResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteCodeUsageRecordItemDto"
+            }
+          }
+        },
+        "required": [
+          "data"
         ]
       },
       "AppErrorDetailDto": {

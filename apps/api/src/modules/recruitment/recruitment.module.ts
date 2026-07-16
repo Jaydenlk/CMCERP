@@ -15,6 +15,7 @@ import { TypeOrmModule } from "@nestjs/typeorm";
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { InviteCode } from "../auth/entities/invite-code.entity";
+import { InviteCodeUsageRecord } from "../auth/entities/invite-code-usage-record.entity";
 import { RecruitmentApplication } from "./entities/recruitment-application.entity";
 import { PrivacyModule } from "../privacy/privacy.module";
 import { ApprovalModule } from "../approval/approval.module";
@@ -25,7 +26,13 @@ import { FixtureFeishuFormSyncProvider } from "./sync/fixture.provider";
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Member, RoleAssignment, RecruitmentApplication, InviteCode]),
+    TypeOrmModule.forFeature([
+      Member,
+      RoleAssignment,
+      RecruitmentApplication,
+      InviteCode,
+      InviteCodeUsageRecord,
+    ]),
     PrivacyModule,
     // 《接口》§3.11 行2：review 端点写 `ApprovalRecord` 复用 `ApprovalService`
     // （同 `../equipment/equipment.module.ts` 复用方式，不自建独立审批状态机）。

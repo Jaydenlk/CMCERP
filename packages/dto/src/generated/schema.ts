@@ -1423,6 +1423,22 @@ export interface paths {
         patch: operations["RecruitmentController_revokeInviteCode"];
         trace?: never;
     };
+    "/api/v1/invite-codes/{id}/usage-records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["RecruitmentController_listInviteCodeUsageRecords"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bot/action-logs/{id}/rollback": {
         parameters: {
             query?: never;
@@ -1896,6 +1912,20 @@ export interface components {
             codeType: "single_use" | "batch";
             maxUses?: number;
             expiresAt?: string;
+        };
+        InviteCodeUsageRecordItemDto: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            inviteCodeId: string;
+            /** Format: uuid */
+            usedByMemberId: string;
+            usedByMemberName: string;
+            /** Format: date-time */
+            usedAt: string;
+        };
+        InviteCodeUsageRecordListResponseDto: {
+            data: components["schemas"]["InviteCodeUsageRecordItemDto"][];
         };
         AppErrorDetailDto: {
             /** @example VALIDATION_FAILED */
@@ -4355,6 +4385,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    RecruitmentController_listInviteCodeUsageRecords: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteCodeUsageRecordListResponseDto"];
+                };
             };
         };
     };

@@ -8,6 +8,7 @@ import { FindOperator } from "typeorm";
 import { Member } from "../../org/entities/member.entity";
 import { RoleAssignment } from "../../org/entities/role-assignment.entity";
 import { InviteCode } from "../../auth/entities/invite-code.entity";
+import { InviteCodeUsageRecord } from "../../auth/entities/invite-code-usage-record.entity";
 import { RecruitmentApplication } from "../entities/recruitment-application.entity";
 import { ApprovalRecord } from "../../approval/entities/approval-record.entity";
 // `ApprovalService` 现注入真实 `EscalationService`（48 小时超时升级对接），
@@ -30,6 +31,12 @@ function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
       if (expected.type === "isNull") {
         return row[key] === null;
       }
+      // G42：`listInviteCodeUsageRecords()` 用 `In(memberIds)` 批量查成员姓名，
+      // 同 `../../announcement/test-support/fake-announcement-db.ts` 既有写法。
+      if (expected.type === "in") {
+        const values = expected.value as unknown[];
+        return values.includes(row[key]);
+      }
       throw new Error(`FakeRecruitmentDb: 未支持的 FindOperator 类型 ${expected.type}`);
     }
     return row[key] === expected;
@@ -40,6 +47,7 @@ export class FakeRecruitmentDb {
   members: Member[] = [];
   roleAssignments: RoleAssignment[] = [];
   inviteCodes: InviteCode[] = [];
+  inviteCodeUsageRecords: InviteCodeUsageRecord[] = [];
   recruitmentApplications: RecruitmentApplication[] = [];
   approvalRecords: ApprovalRecord[] = [];
   imAccountBindings: ImAccountBinding[] = [];
