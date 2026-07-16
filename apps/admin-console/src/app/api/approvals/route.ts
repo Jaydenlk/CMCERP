@@ -5,6 +5,8 @@
 import { NextResponse } from "next/server";
 import { readMockSession } from "../../../lib/mock-session";
 import { listPendingApprovals } from "../../../lib/mock-task-service";
+import { assertApprovalBoard } from "../../../lib/bff-contracts/approvals";
+import { BffContractError, contractErrorBody, internalErrorBody } from "../../../lib/bff-contracts/common";
 
 export async function GET(): Promise<NextResponse> {
   const session = await readMockSession();
@@ -14,6 +16,10 @@ export async function GET(): Promise<NextResponse> {
       { status: 401 },
     );
   }
-  const data = listPendingApprovals();
-  return NextResponse.json({ data });
+  try {
+    return NextResponse.json(assertApprovalBoard({ data: listPendingApprovals() }));
+  } catch (err) {
+    if (err instanceof BffContractError) return NextResponse.json(contractErrorBody(), { status: err.status });
+    return NextResponse.json(internalErrorBody(), { status: 500 });
+  }
 }

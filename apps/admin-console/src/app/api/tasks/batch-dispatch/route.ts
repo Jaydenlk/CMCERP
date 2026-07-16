@@ -1,75 +1,42 @@
-// 批量派发提交 —— 《架构》§4.3 深链批量判据。再次校验 token（防止页面停留期间
-// token 被消费/过期，同一次性 token 语义），通过后逐条派发并消费 token。
-//
-// 【fanout/task 接线】docs/11 §3.4：批量派发是前端专属 BFF 编排逻辑（一次性
-// token 校验 + 循环调真实 dispatch），真实后端没有也不需要"批量派发"单一
-// 端点。token 的生成/存储（`MOCK_BATCH_TOKENS`，由飞书 Bot 深链场景产生）
-// 本次未发现对应的真实持久化层（Bot 编排模块见 `apps/api/src/modules/bot`，
-// 未在本次范围内核实是否已有等价 token store），继续走 `validateBatchToken`/
-// `consumeBatchToken` 这层纯前端 token 簿记；**真正的业务动作**——逐条
-// 任务派发——改为调用真实 `POST /tasks/:id/dispatch`（`fetchRealApi`），
-// 不再落到 mock 数据。
 import { NextRequest, NextResponse } from "next/server";
 import { validateBatchToken, consumeBatchToken } from "../../../../lib/mock-task-service";
 import { RealApiError, fetchRealApi, forwardRealApiResponseBody } from "../../../../lib/real-session";
+import { assertBatchDispatchResult, type DispatchTaskDto } from "../../../../lib/bff-contracts/batch-dispatch";
+import { BffContractError, contractErrorBody, errorEnvelope, internalErrorBody } from "../../../../lib/bff-contracts/common";
 
-interface BatchDispatchBody {
-  token?: string;
-  taskIds?: string[];
-  method?: string;
-  inviteeMemberId?: string;
-  role?: string;
-}
+interface BatchDispatchBody { token?: unknown; taskIds?: unknown; method?: unknown; inviteeMemberId?: unknown; role?: unknown }
+function stringList(value: unknown): value is string[] { return Array.isArray(value) && value.every((item) => typeof item === "string" && item.length > 0); }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const body = (await request.json().catch(() => ({}))) as BatchDispatchBody;
-  const { token, taskIds, method, inviteeMemberId, role } = body;
+  const token = typeof body.token === "string" ? body.token : "";
+  const validation = validateBatchToken(token);
+  if (!validation.valid) return NextResponse.json({ error: { code: "STATE_TRANSITION_ILLEGAL", message: "链接已失效" } }, { status: 409 });
+  if (body.taskIds !== undefined && !stringList(body.taskIds)) return NextResponse.json({ error: { code: "VALIDATION_FAILED", message: "taskIds 必须是字符串数组" } }, { status: 400 });
 
-  const validation = validateBatchToken(token ?? "");
-  if (!validation.valid) {
-    return NextResponse.json(
-      { error: { code: "STATE_TRANSITION_ILLEGAL", message: "链接已失效" } },
-      { status: 409 },
-    );
-  }
-
-  const targetIds: string[] =
-    Array.isArray(taskIds) && taskIds.length > 0 ? taskIds : (validation.taskIds ?? []);
-
+  const targetIds = body.taskIds === undefined ? validation.taskIds ?? [] : body.taskIds;
+  const allowedIds = new Set(validation.taskIds ?? []);
+  if (!targetIds.every((id) => allowedIds.has(id))) return NextResponse.json({ error: { code: "VALIDATION_FAILED", message: "只能派发 token 绑定的任务" } }, { status: 400 });
+  const dto: DispatchTaskDto = {
+    method: body.method === "square_claim" || body.method === "assign_confirm" ? body.method : "direct_assign",
+    ...(typeof body.inviteeMemberId === "string" ? { inviteeMemberId: body.inviteeMemberId } : {}),
+    ...(typeof body.role === "string" ? { role: body.role as DispatchTaskDto["role"] } : {}),
+  };
   const dispatched: string[] = [];
   const failed: { taskId: string; message: string }[] = [];
-
-  for (const taskId of targetIds) {
-    try {
-      const response = await fetchRealApi(`/tasks/${taskId}/dispatch`, {
-        method: "POST",
-        body: JSON.stringify({
-          method: method ?? "direct_assign",
-          inviteeMemberId,
-          role,
-        }),
-      });
+  try {
+    for (const taskId of targetIds) {
+      const response = await fetchRealApi(`/tasks/${taskId}/dispatch`, { method: "POST", body: JSON.stringify(dto) });
       if (!response.ok) {
-        const errBody = (await forwardRealApiResponseBody(response)) as {
-          error?: { message?: string };
-        };
-        failed.push({ taskId, message: errBody?.error?.message ?? "派发失败" });
-        continue;
-      }
-      dispatched.push(taskId);
-    } catch (err) {
-      if (err instanceof RealApiError) {
-        // 未登录（无真实 JWT）：整批直接失败，不继续循环剩余任务。
-        return NextResponse.json(
-          { error: { code: err.code, message: err.message } },
-          { status: err.status },
-        );
-      }
-      throw err;
+        const result = errorEnvelope(await forwardRealApiResponseBody(response));
+        failed.push({ taskId, message: result.error.message });
+      } else dispatched.push(taskId);
     }
+    consumeBatchToken(token);
+    return NextResponse.json(assertBatchDispatchResult({ dispatched, failed }));
+  } catch (err) {
+    if (err instanceof BffContractError) return NextResponse.json(contractErrorBody(), { status: err.status });
+    if (err instanceof RealApiError) return NextResponse.json({ error: { code: err.code, message: err.message } }, { status: err.status });
+    return NextResponse.json(internalErrorBody(), { status: 500 });
   }
-
-  if (token) consumeBatchToken(token);
-
-  return NextResponse.json({ data: { dispatched, failed } });
 }

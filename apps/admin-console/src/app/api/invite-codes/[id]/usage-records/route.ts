@@ -7,6 +7,8 @@ import { NextResponse } from "next/server";
 import { readMockSession } from "../../../../../lib/mock-session";
 import { computeMockRoleCodes } from "../../../../../lib/mock-role";
 import { listInviteCodeUsageRecords, MockRecruitmentError } from "../../../../../lib/mock-recruitment-service";
+import { assertInviteCodeUsageRecordList } from "../../../../../lib/bff-contracts/invite-usage-records";
+import { BffContractError, contractErrorBody, internalErrorBody } from "../../../../../lib/bff-contracts/common";
 
 export async function GET(
   _request: Request,
@@ -23,11 +25,12 @@ export async function GET(
   const caller = { memberId: session.memberId, roleCodes: computeMockRoleCodes(session) };
   try {
     const result = listInviteCodeUsageRecords(caller, id);
-    return NextResponse.json(result);
+    return NextResponse.json(assertInviteCodeUsageRecordList(result));
   } catch (err) {
     if (err instanceof MockRecruitmentError) {
       return NextResponse.json(err.toBody(), { status: err.status });
     }
-    throw err;
+    if (err instanceof BffContractError) return NextResponse.json(contractErrorBody(), { status: err.status });
+    return NextResponse.json(internalErrorBody(), { status: 500 });
   }
 }
