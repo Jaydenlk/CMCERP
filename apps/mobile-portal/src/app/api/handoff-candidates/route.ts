@@ -5,6 +5,28 @@
 import { NextResponse } from "next/server";
 import { listHandoffCandidates } from "../../../lib/mock-task-data";
 
+class BffContractError extends Error {
+  readonly status = 502;
+  constructor() { super("CONTRACT_INVALID"); }
+}
+const property = (value: unknown, key: string): unknown => typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+const requiredString = (value: unknown, _field?: string): string => { void _field; if (typeof value !== "string" || value.length === 0) throw new BffContractError(); return value; };
+const requiredArray = (value: unknown): unknown[] => { if (!Array.isArray(value)) throw new BffContractError(); return value; };
+
+export function assertHandoffCandidates(value: unknown): { data: { id: string; name: string; status: "active" | "departed" }[] } {
+  return { data: requiredArray(property(value, "data")).map((item) => {
+    if (typeof item !== "object" || item === null) throw new BffContractError();
+    const status = requiredString(property(item, "status"), "candidate.status");
+    if (status !== "active" && status !== "departed") throw new BffContractError();
+    return { id: requiredString(property(item, "id"), "candidate.id"), name: requiredString(property(item, "name"), "candidate.name"), status };
+  }) };
+}
+
 export async function GET(): Promise<NextResponse> {
-  return NextResponse.json({ data: listHandoffCandidates() });
+  try {
+    return NextResponse.json(assertHandoffCandidates({ data: listHandoffCandidates() }));
+  } catch (err) {
+    if (err instanceof BffContractError) return NextResponse.json({ error: { code: "CONTRACT_INVALID", message: "上游响应不符合契约" } }, { status: err.status });
+    return NextResponse.json({ error: { code: "INTERNAL_ERROR", message: "请求处理失败，请稍后重试" } }, { status: 500 });
+  }
 }

@@ -5,6 +5,14 @@ import { NextResponse } from "next/server";
 import { readMockSession } from "../../../../lib/mock-session";
 import { computeMockRoleCodes } from "../../../../lib/mock-role";
 import { listMergeTargetMembers, MockRecruitmentError } from "../../../../lib/mock-recruitment-service";
+import { BffContractError, contractErrorBody, internalErrorBody, isObject, property, requiredArray, requiredString } from "../../../../lib/bff-contracts/common";
+
+export function assertMergeTargetMembers(value: unknown): { data: { id: string; name: string }[] } {
+  return { data: requiredArray(property(value, "data")).map((item) => {
+    if (!isObject(item)) throw new BffContractError();
+    return { id: requiredString(property(item, "id"), "member.id"), name: requiredString(property(item, "name"), "member.name") };
+  }) };
+}
 
 export async function GET(): Promise<NextResponse> {
   const session = await readMockSession();
@@ -16,11 +24,12 @@ export async function GET(): Promise<NextResponse> {
   }
   const caller = { memberId: session.memberId, roleCodes: computeMockRoleCodes(session) };
   try {
-    return NextResponse.json(listMergeTargetMembers(caller));
+    return NextResponse.json(assertMergeTargetMembers(listMergeTargetMembers(caller)));
   } catch (err) {
     if (err instanceof MockRecruitmentError) {
       return NextResponse.json(err.toBody(), { status: err.status });
     }
-    throw err;
+    if (err instanceof BffContractError) return NextResponse.json(contractErrorBody(), { status: err.status });
+    return NextResponse.json(internalErrorBody(), { status: 500 });
   }
 }
