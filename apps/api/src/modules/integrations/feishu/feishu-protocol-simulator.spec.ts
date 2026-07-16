@@ -1891,10 +1891,19 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
     expect(String(error)).not.toContain(body);
   });
 
+  // G39：以下 3 个用例断言"客户端 `timeoutMs` 早于模拟器人为延迟的响应到
+  // 达前中止请求"，命门是两个数字之间要留出真实的时间差，而不是具体绝对值。
+  // 原先 `timeoutMs: 30` vs 延迟 `150ms`（5倍余量）在 CI/夜间并发多 worker
+  // 抢占 CPU 时，Node 定时器调度抖动可能吃掉大半个余量，2026-07-15/16 夜
+  // 门禁日志记录了该用例的抖动。这里把两侧数值同比例放大约 2 倍
+  // （`timeoutMs: 60`/延迟 `300ms`，仍保持约 5 倍比例，只是绝对余量从 120ms
+  // 提升到 240ms），不改变"先超时后到达"这一断言语义，只降低对调度抖动的
+  // 敏感度；用例自身运行时长仍远小于本文件默认 5s 用例超时，故不需要另加
+  // 每用例的 Jest timeout 参数。
   it("aborts a timed-out request and returns a safe retriable error", async () => {
     enqueueToken();
     simulator.enqueue(async (_request, response) => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      await new Promise<void>((resolve) => setTimeout(resolve, 300));
       if (!response.destroyed) sendJson(response, 200, { code: 0, data: {} });
     });
     const auth = new FeishuAuthClient({
@@ -1902,9 +1911,9 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       appId: "cli_app",
       appSecret: "app-secret",
       now: () => 1_000_000,
-      timeoutMs: 30,
+      timeoutMs: 60,
     });
-    const docx = new FeishuDocxClient({ baseUrl, auth, timeoutMs: 30 });
+    const docx = new FeishuDocxClient({ baseUrl, auth, timeoutMs: 60 });
 
     const error = await docx.getDocument("doccn-a").catch((value: unknown) => value);
     expect(error).toMatchObject({ kind: "timeout", retriable: true });
@@ -1919,7 +1928,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         connection: "close",
       });
       response.flushHeaders();
-      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      await new Promise<void>((resolve) => setTimeout(resolve, 300));
       if (!response.destroyed) {
         response.end(JSON.stringify({
           code: 0,
@@ -1933,7 +1942,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       appSecret: "app-secret",
       timeoutMs: 5000,
     });
-    const docx = new FeishuDocxClient({ baseUrl, auth, timeoutMs: 30 });
+    const docx = new FeishuDocxClient({ baseUrl, auth, timeoutMs: 60 });
 
     await expect(docx.getDocument("doccn-a")).rejects.toMatchObject({
       kind: "timeout",
@@ -1948,7 +1957,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         connection: "close",
       });
       response.flushHeaders();
-      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      await new Promise<void>((resolve) => setTimeout(resolve, 300));
       if (!response.destroyed) {
         response.end(JSON.stringify({
           code: 0,
@@ -1961,7 +1970,7 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
       baseUrl,
       appId: "cli_app",
       appSecret: "app-secret",
-      timeoutMs: 30,
+      timeoutMs: 60,
     });
 
     await expect(auth.getTenantAccessToken()).rejects.toMatchObject({

@@ -215,7 +215,20 @@ class ResolveSynchronouslyOnAbortExecutor
 }
 
 describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () => {
-  jest.setTimeout(120_000);
+  // G39：本套件用真实 PostgreSQL + 真实 Redis + 真实 BullMQ Worker/Queue，
+  // 单独隔离跑（18 用例）实测 49.2s，相对当时 120s 上限已有约 2.4 倍余量；
+  // 但 2026-07-15/16 两晚全量门禁在多 Jest worker 并发跑全部 ~1700+ 用例、
+  // 争抢真实 PostgreSQL 连接与 Redis 连接时，各出现过一次 ioredis/BullMQ
+  // teardown 抖动。逐行核对本文件 `afterEach`/`afterAll`（第 319-353 行）：
+  // 关闭顺序已是 `await contexts.pop()?.module.close()`（逐个真等）→
+  // `cleanup.obliterate()`→`cleanup.close()`（真等 BullMQ Queue 清空）→
+  // `httpServer.close()` 回调转 Promise 真等 → `setup.destroy()` 真等 →
+  // 终止残留后端连接 → `DROP DATABASE` → `admin.destroy()` 真等，未发现
+  // 固定 sleep 或缺 await 的 teardown 环节。判断为并发负载下的真实资源竞争
+  // 抖动而非本文件可修的 teardown 时序 bug，故按任务卡允许的方向把安全
+  // 余量从 120s 提高到 180s（相对隔离基线 49.2s 提升到约 3.7 倍余量），
+  // 不改变任何断言语义。
+  jest.setTimeout(180_000);
 
   const baseDatabaseUrl = envValue("DATABASE_URL");
   const redisUrl = envValue("REDIS_URL");
