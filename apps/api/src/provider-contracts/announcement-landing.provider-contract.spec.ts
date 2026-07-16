@@ -20,6 +20,11 @@ import {
   FakeAnnouncementDb,
   makeFakeRepo as makeFakeAnnouncementRepo,
 } from "../modules/announcement/test-support/fake-announcement-db";
+import {
+  ANNOUNCEMENT_DELIVERY_STATS_SERVICE,
+  type AnnouncementDeliveryStats,
+  type AnnouncementDeliveryStatsService,
+} from "../modules/announcement/announcement-delivery-stats.contract";
 import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../modules/auth/auth.constants";
 import { JwtStrategy } from "../modules/auth/strategies/jwt.strategy";
 import { TokenBlacklistService } from "../modules/auth/token-blacklist.service";
@@ -177,6 +182,16 @@ async function buildAnnouncementHarness(): Promise<ContractHarness<FakeAnnouncem
       {
         provide: getRepositoryToken(AnnouncementRecipient),
         useValue: makeFakeAnnouncementRepo(db, db.announcementRecipients),
+      },
+      // D16 依赖：本契约测试不覆盖统计端点，仅需让 `AnnouncementService`
+      // DI 能解析（构造函数新增必需依赖）。
+      {
+        provide: ANNOUNCEMENT_DELIVERY_STATS_SERVICE,
+        useValue: {
+          async getPublicationDeliveryStats(): Promise<AnnouncementDeliveryStats> {
+            throw new Error("本 provider-contract 测试不应调用 D16 统计服务");
+          },
+        } satisfies AnnouncementDeliveryStatsService,
       },
     ],
   }).compile();
