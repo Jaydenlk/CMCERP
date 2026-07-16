@@ -46,6 +46,7 @@ import {
 } from "@nestjs/swagger";
 import { AppErrorResponseDto } from "../../common/openapi/app-error-response.dto";
 import {
+  AnnouncementDeliveryStatsResponseDto,
   AnnouncementDetailResponseDto,
   AnnouncementListResponseDto,
   AnnouncementOnlyResponseDto,
@@ -134,6 +135,29 @@ export class AnnouncementController {
     @Body() dto: CreatePublicationDto,
   ) {
     return this.announcementService.createPublication(req.user.memberId, id, dto);
+  }
+
+  // D16（docs/17d §7）：GET /:id/publications/:publicationId/delivery-stats
+  // 管理端投递统计端点。权限矩阵对齐 ANN-1（本文件头注释）；IDOR 嵌套资源
+  // 归属校验（publication.announcementId === :id）与统计聚合调用均在
+  // `AnnouncementService.getPublicationDeliveryStats()` 内完成（§8.2 铁律）。
+  // 不返回任何 memberId 列表/姓名（§8.5），只返回聚合计数。
+  @Get(":id/publications/:publicationId/delivery-stats")
+  @VisibilityScope("IC")
+  @ApiOkResponse({ type: AnnouncementDeliveryStatsResponseDto })
+  @ApiBadRequestResponse({ type: AppErrorResponseDto })
+  @ApiNotFoundResponse({ type: AppErrorResponseDto })
+  async getPublicationDeliveryStats(
+    @Req() req: AuthenticatedRequest,
+    @Param("id") id: string,
+    @Param("publicationId") publicationId: string,
+  ) {
+    const stats = await this.announcementService.getPublicationDeliveryStats(
+      req.user.memberId,
+      id,
+      publicationId,
+    );
+    return { data: stats };
   }
 
   // 卡文《接口契约》行6：POST /:id/archive（幂等）

@@ -30,6 +30,11 @@ import { AnnouncementRecipient } from "./entities/announcement-recipient.entity"
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { FakeAnnouncementDb, makeFakeRepo } from "./test-support/fake-announcement-db";
+import {
+  ANNOUNCEMENT_DELIVERY_STATS_SERVICE,
+  type AnnouncementDeliveryStats,
+  type AnnouncementDeliveryStatsService,
+} from "./announcement-delivery-stats.contract";
 
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { JwtStrategy } from "../auth/strategies/jwt.strategy";
@@ -78,6 +83,18 @@ async function buildTestHarness(): Promise<TestHarness> {
       {
         provide: getRepositoryToken(AnnouncementRecipient),
         useValue: makeFakeRepo(db, db.announcementRecipients),
+      },
+      // D16 依赖：本文件（ANN-1 既有 6 端点测试）不测统计端点，此处只需让
+      // `AnnouncementService` 的 DI 能解析出来（构造函数新增的必需依赖），
+      // 具体统计行为的权限/IDOR/口径测试见同目录
+      // `announcement-delivery-stats.spec.ts`。
+      {
+        provide: ANNOUNCEMENT_DELIVERY_STATS_SERVICE,
+        useValue: {
+          async getPublicationDeliveryStats(): Promise<AnnouncementDeliveryStats> {
+            throw new Error("本文件（ANN-1 既有端点测试）不应调用 D16 统计服务");
+          },
+        } satisfies AnnouncementDeliveryStatsService,
       },
     ],
   }).compile();
