@@ -5,21 +5,29 @@
 // `new`s `TaskSyncService`/`TaskSyncObservationService` to bypass DI — see
 // that file's `service()`/`observationService()` helpers), this suite boots
 // the real `TaskSyncModule` through Nest's DI container
-// (`Test.createTestingModule({ imports: [...] }).compile()` +
+// (`createSafeTestingModule({ imports: [...] }).compile()` +
 // `moduleRef.get(...)`) specifically to prove requirement #1 of the S5 card:
 // `TaskSyncService`/`TaskSyncObservationService` are now real, resolvable DI
 // providers, not classes only ever constructed by hand in tests.
+//
+// G64: `TaskSyncModule` transitively imports `NotificationModule` →
+// `ImGatewayModule`, so booting it for real (like the sibling
+// `task-sync-reconciliation.integration.spec.ts`) hits the same teardown-hang
+// hazard (`FeishuEventSubscriber`/`NotificationRequiredDeliveryRecoveryService`/
+// `AnnouncementDeliveryRecoveryService`) — use `createSafeTestingModule`
+// instead of bare `Test.createTestingModule` (see `test-support/safe-testing-module.ts`).
 import "reflect-metadata";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Test, type TestingModule } from "@nestjs/testing";
+import type { TestingModule } from "@nestjs/testing";
 import { ScheduleModule, SchedulerRegistry } from "@nestjs/schedule";
 import { TypeOrmModule, getDataSourceToken } from "@nestjs/typeorm";
 import { DataSource } from "typeorm";
 import { AppDataSource } from "../src/data-source";
 import { ALL_ENTITIES } from "../src/entities";
 import { NotificationRecord } from "../src/modules/notification/entities/notification-record.entity";
+import { createSafeTestingModule } from "../test-support/safe-testing-module";
 import { TaskSyncModule } from "../src/modules/task-sync/task-sync.module";
 import { TaskSyncObservationService } from "../src/modules/task-sync/task-sync-observation.service";
 import { TaskSyncReconciliationBatchService } from "../src/modules/task-sync/task-sync-reconciliation-batch.service";
@@ -206,7 +214,7 @@ describe("TaskSyncReconciliationBatchService (real PostgreSQL + typed local HTTP
     setFeishuEnv("app-test", "FEISHU_BITABLE_APP_TOKEN");
     setFeishuEnv("table-test", "FEISHU_BITABLE_TABLE_ID");
 
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await createSafeTestingModule({
       imports: [
         TypeOrmModule.forRoot({ type: "postgres", url, entities: ALL_ENTITIES }),
         TaskSyncModule,
@@ -531,7 +539,7 @@ describe("TaskSyncReconciliationCron schedule registration", () => {
     await setup.runMigrations({ transaction: "each" });
     await setup.destroy();
 
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await createSafeTestingModule({
       imports: [
         TypeOrmModule.forRoot({ type: "postgres", url, entities: ALL_ENTITIES }),
         ScheduleModule.forRoot(),
