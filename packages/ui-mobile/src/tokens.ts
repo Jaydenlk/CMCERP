@@ -6,12 +6,16 @@
 // apps/mobile-portal 使用，不得被 packages/ui-desktop 或 apps/admin-console 引用
 // （红线 R7：两端不得共用组件/断点）。
 //
-// 字体角色对照交接文档 §1：中文标题=Noto Serif SC，英文正文/数字=Urbanist，中文正文=Noto Sans SC，
-// 元信息/编号=Space Mono，英文字标=Caveat（仅 landing/品牌区使用，本包不含品牌字标场景）。
-// 本包不引入 next/font/google 网络字体依赖（worktree/CI 构建按 docs/07 环境纪律倾向离线，
-// 引入构建期网络字体获取会让 `pnpm build` 在无网环境不确定失败）——改用系统字体栈按
-// 衬线/无衬线角色降级，保留同一视觉性格（衬线标题的编辑感、几何无衬线正文的现代感），
-// 待项目引入自托管字体资产时再切换，不影响本 token 结构。
+// 字体角色对照交接文档 §1：中文标题=Noto Serif SC，英文正文/标签/数字=Urbanist，中文正文=Noto Sans SC，
+// 元信息/编号=Space Mono，英文字标=Caveat（仅 MediaHub 英文字标/大标题点缀，不进正文或数字）。
+// 五个字体均由 apps/mobile-portal/src/app/layout.tsx 用 `next/font/google` 加载并绑定为
+// CSS 变量（--font-caveat/--font-noto-serif-sc/--font-urbanist/--font-noto-sans-sc/
+// --font-space-mono，挂在 <html> 上），构建期下载 + 自托管，运行时零外部请求，非 CDN 直连。
+// 本文件的 fontFamily* 只消费这些变量，不直接引用字体名——变量在 mobile-portal 之外的宿主
+// （如未来的 Storybook/测试环境）未挂载时，各值末尾的具体字族名/系统兜底栈仍会接管，保证
+// 组件不因缺少 provider 而整段失去字体声明。中英混排统一"英文字体在前、中文字体兜底"顺序，
+// 避免中文字符落进英文字体的缺字表后又要二次回退（浏览器按字符逐一匹配栈内第一个有该字形
+// 的字体，顺序影响的是"该用谁的拉丁/数字字形"而非中文能否显示）。
 
 export const colors = {
   primary: "#D8452B",
@@ -58,17 +62,23 @@ export const radius = {
 } as const;
 
 export const typography = {
+  /** 中文正文/基础字体（交接文档：中文正文=Noto Sans SC）。英文字体在前只影响本栈内嵌拉丁
+   * 字/数字取哪副字形，中文字符本就不在 Urbanist 缺字表覆盖范围内，会自动回退到 Noto Sans SC。 */
   fontFamily:
-    '"Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
+    'var(--font-urbanist), var(--font-noto-sans-sc), "PingFang SC", "Microsoft YaHei", sans-serif',
   /** 中文标题/展示字体（交接文档：Noto Serif SC，庄重编辑感），用于页面 H1/卡片主标题。 */
   fontFamilyDisplay:
-    '"Noto Serif SC", "Songti SC", "SimSun", -apple-system, BlinkMacSystemFont, serif',
+    'var(--font-noto-serif-sc), "Songti SC", "SimSun", serif',
   /** 英文正文/标签/数字字体（交接文档：Urbanist，几何圆体），任务号/时间戳等元信息见 fontFamilyMono。 */
   fontFamilyNumeric:
-    '"Urbanist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    'var(--font-urbanist), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
   /** 元信息/编号字体（交接文档：Space Mono），任务号 TASK-xxxx、时间戳等。 */
   fontFamilyMono:
-    '"Space Mono", ui-monospace, SFMono-Regular, "Courier New", monospace',
+    'var(--font-space-mono), ui-monospace, SFMono-Regular, "Courier New", monospace',
+  /** 英文字标/logotype 字体（交接文档：Caveat，自然钢笔手写体）。**仅**用于 MediaHub 英文
+   * 字标/大标题点缀，配色应为品牌朱红 `colors.primary`；不用于正文或数字（交接文档 §1 明确
+   * 约束）。备选记录：用户也喜欢 Quicksand 作为字标备选，当前仍用 Caveat，不自行切换。 */
+  fontFamilyBrand: 'var(--font-caveat), cursive',
   size: {
     xs: 12,
     sm: 14,
