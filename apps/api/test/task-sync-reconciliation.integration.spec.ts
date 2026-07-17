@@ -5,11 +5,12 @@ import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 
 import "reflect-metadata";
-import { Test, type TestingModule } from "@nestjs/testing";
+import type { TestingModule } from "@nestjs/testing";
 import { TypeOrmModule } from "@nestjs/typeorm";
 import { getDataSourceToken } from "@nestjs/typeorm";
 import { DataSource, type EntitySubscriberInterface } from "typeorm";
 import { ALL_ENTITIES } from "../src/entities";
+import { createSafeTestingModule } from "../test-support/safe-testing-module";
 import { AppDataSource } from "../src/data-source";
 import { FeishuAuthClient } from "../src/modules/integrations/feishu/feishu-auth.client";
 import { FeishuBitableClient } from "../src/modules/integrations/feishu/feishu-bitable.client";
@@ -237,7 +238,7 @@ describe("TaskSync reconciliation producer (real PostgreSQL + typed local HTTP)"
     await setup.initialize();
     await setup.runMigrations({ transaction: "each" });
     await setup.destroy();
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await createSafeTestingModule({
       imports: [
         TypeOrmModule.forRoot({ type: "postgres", url: testUrl, entities: ALL_ENTITIES }),
         TaskSyncModule,

@@ -1,8 +1,9 @@
 import "reflect-metadata";
 import { INestApplication } from "@nestjs/common";
-import { Test, TestingModule } from "@nestjs/testing";
+import type { TestingModule } from "@nestjs/testing";
 import request from "supertest";
 import { AppModule } from "../app.module";
+import { createSafeTestingModule } from "../../test-support/safe-testing-module";
 
 describe("Health check (e2e placeholder)", () => {
   // G39：`Test.createTestingModule({ imports: [AppModule] }).compile()` 加上
@@ -17,7 +18,7 @@ describe("Health check (e2e placeholder)", () => {
   let app: INestApplication;
 
   beforeAll(async () => {
-    const moduleRef: TestingModule = await Test.createTestingModule({
+    const moduleRef: TestingModule = await createSafeTestingModule({
       imports: [AppModule],
     }).compile();
 

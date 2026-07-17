@@ -25,10 +25,11 @@ const FEISHU_LONG_CONNECTION_KEYS = new Set(["FEISHU_APP_ID", "FEISHU_APP_SECRET
 })();
 
 import "reflect-metadata";
-import { Test, TestingModule } from "@nestjs/testing";
+import type { TestingModule } from "@nestjs/testing";
 import { DataSource, In } from "typeorm";
 import { getDataSourceToken } from "@nestjs/typeorm";
 import { AppModule } from "../src/app.module";
+import { createSafeTestingModule } from "../test-support/safe-testing-module";
 import {
   TaskSyncTaskCommandPort,
   TaskSyncTaskCommandPortError,
@@ -69,7 +70,7 @@ describe("TaskSyncTaskCommandPort (real PostgreSQL transaction)", () => {
   const actionLogIds: string[] = [];
 
   beforeAll(async () => {
-    moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    moduleRef = await createSafeTestingModule({ imports: [AppModule] }).compile();
     await moduleRef.init();
     dataSource = moduleRef.get<DataSource>(getDataSourceToken());
     port = moduleRef.get(TaskSyncTaskCommandPort);

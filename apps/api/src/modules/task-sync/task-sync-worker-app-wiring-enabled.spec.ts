@@ -34,15 +34,35 @@
 //     真实 BullMQ 层，不是只在 JS 对象里看着像传过去了。
 import "reflect-metadata";
 import type { INestApplication, Type } from "@nestjs/common";
-import { Test, type TestingModule } from "@nestjs/testing";
+import type { TestingModule } from "@nestjs/testing";
+import { getQueueToken } from "@nestjs/bullmq";
 import Redis from "ioredis";
 import { DataSource } from "typeorm";
+import { createSafeTestingModule } from "../../../test-support/safe-testing-module";
+import { FEISHU_WRITE_QUEUE_NAME } from "../knowledge/queue/feishu-write-queue.constants";
+import { FeishuWriteProcessor } from "../knowledge/queue/feishu-write.processor";
 import {
   TASK_SYNC_RETRY_SECONDS_ENV,
   TASK_SYNC_WORKER_BULL_PREFIX,
 } from "../../config/task-sync-worker.constants";
 import type { TaskSyncOutboxQueue as TaskSyncOutboxQueueType } from "./task-sync-outbox.queue";
 import type { TaskSyncOutboxRecoveryService as TaskSyncOutboxRecoveryServiceType } from "./task-sync-outbox-recovery.service";
+
+// G64 收尾期间在同目录 `task-sync-worker-app-wiring-closed.spec.ts` 实测确认过
+// 的同一条 teardown 竞态（noop 掉 `FeishuEventSubscriber` 后 teardown 变快，
+// `KnowledgeModule` 里独立 `@Processor` `FeishuWriteProcessor` 的真实 BullMQ
+// Worker 来不及关闭连接、进程退出前抛 `Error: Unhandled error. ([Error:
+// Connection is closed.])` 崩溃，EXIT_CODE=1，非断言失败）：本文件单独跑时
+// 因 `afterAll` 里额外的 `queryOutboxRowCount()` 查询 + it 用例里的真实 Redis
+// `keys()` 扫描顺带占用了几十毫秒，恰好没触发（3/3 次复现未崩），但这是时序
+// 竞态而非结构性安全，在全量集成段不同调度负载下无法保证同样侥幸——同款防御
+// 性 override 一并加上，彻底消除这个真实 Worker（本文件断言从不依赖它）。
+function buildNoopQueueMock(): Record<string, unknown> {
+  return {
+    add: async () => ({ id: "noop-job-id" }),
+    getWaitingCount: async () => 0,
+  };
+}
 
 // 本地 docker-compose 默认凭据（`docker-compose.yml` `POSTGRES_USER`/
 // `POSTGRES_PASSWORD`/`POSTGRES_DB` 均默认 `mediahub`，非秘密），与
@@ -106,9 +126,14 @@ describe("TaskSyncWorkerModule composition gating in app.module.ts — TASK_SYNC
     TaskSyncOutboxQueueClass = queueModule.TaskSyncOutboxQueue;
     TaskSyncOutboxRecoveryServiceClass = recoveryModule.TaskSyncOutboxRecoveryService;
 
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await createSafeTestingModule({
       imports: [appModule.AppModule],
-    }).compile();
+    })
+      .overrideProvider(getQueueToken(FEISHU_WRITE_QUEUE_NAME))
+      .useValue(buildNoopQueueMock())
+      .overrideProvider(FeishuWriteProcessor)
+      .useValue({})
+      .compile();
     app = moduleRef.createNestApplication();
     // app.init() 会等 onApplicationBootstrap()（含 TaskSyncOutboxRecoveryService
     // 的首次 runOnce()）完全跑完才 resolve；不抛出 = 真实 DI 图（executor 工厂

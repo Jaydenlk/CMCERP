@@ -28,9 +28,18 @@ import { randomUUID } from "node:crypto";
 // 0. env 预加载（必须早于任何 `AppModule` 相关 import）
 //    - `process.loadEnvFile` 在本仓 ts-jest 运行时不写入 process.env（实测），
 //      故手工解析仓库根 `.env`。
-//    - **刻意跳过 FEISHU_APP_ID / FEISHU_APP_SECRET**：`FeishuEventSubscriber`
-//      的 onModuleInit 在这两个变量缺失时跳过 wsClient.start()（见该文件），
-//      从而不建立飞书长连接、无需 teardown、app.close() 干净退出。
+//    - G64 更新：下方"跳过 FEISHU_APP_ID / FEISHU_APP_SECRET"曾被认为足以让
+//      `FeishuEventSubscriber.onModuleInit()` 因变量缺失 return、从而不建飞
+//      书长连接——但按 G64 验证口径单文件用 `node --env-file=.env` 跑时，
+//      Node 会在本 IIFE 执行前就把 `.env` 全量写入 `process.env`，这两个变
+//      量早已存在，此处的"跳过"对 `process.env` 已无实际效果（伪防护，未
+//      真正阻止长连接建立；已用真实 WS SDK 日志证实过，见 G64 DELIVERY）。
+//      真正的防护现在由 `test-support/safe-testing-module.ts` 的
+//      `createSafeTestingModule()` 提供：无条件 `overrideProvider
+//      (FeishuEventSubscriber)` 成 noop 生命周期，与 env 是否含飞书密钥无
+//      关，boot 期根本不再实例化真实 WS 客户端。本处的跳过逻辑保留作为
+//      双重防御（不经 helper 直接 new Test.createTestingModule 时的兜底），
+//      但不再是本套件"不建立飞书长连接"的依据来源。
 // ---------------------------------------------------------------------------
 const FEISHU_LONGCONN_GATE_KEYS = new Set(["FEISHU_APP_ID", "FEISHU_APP_SECRET"]);
 (function loadEnvSkippingFeishuLongConn(): void {
@@ -58,7 +67,7 @@ const FEISHU_LONGCONN_GATE_KEYS = new Set(["FEISHU_APP_ID", "FEISHU_APP_SECRET"]
 
 import "reflect-metadata";
 import { INestApplication } from "@nestjs/common";
-import { Test, TestingModule } from "@nestjs/testing";
+import type { TestingModule } from "@nestjs/testing";
 import { JwtService } from "@nestjs/jwt";
 import { getQueueToken } from "@nestjs/bullmq";
 import { DataSource } from "typeorm";
@@ -67,6 +76,7 @@ import RedisMock from "ioredis-mock";
 import request from "supertest";
 
 import { AppModule } from "../src/app.module";
+import { createSafeTestingModule } from "../test-support/safe-testing-module";
 import { REDIS_CLIENT } from "../src/modules/auth/auth.constants";
 import { FEISHU_WRITE_QUEUE_NAME } from "../src/modules/knowledge/queue/feishu-write-queue.constants";
 import { FeishuWriteProcessor } from "../src/modules/knowledge/queue/feishu-write.processor";
@@ -387,7 +397,7 @@ interface AppHarness {
 }
 
 async function buildAppHarness(): Promise<AppHarness> {
-  const moduleRef: TestingModule = await Test.createTestingModule({
+  const moduleRef: TestingModule = await createSafeTestingModule({
     imports: [AppModule],
   })
     .overrideProvider(REDIS_CLIENT)

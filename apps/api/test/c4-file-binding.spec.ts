@@ -47,7 +47,7 @@ import "reflect-metadata";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { INestApplication } from "@nestjs/common";
-import { Test, TestingModule } from "@nestjs/testing";
+import type { TestingModule } from "@nestjs/testing";
 import { JwtService } from "@nestjs/jwt";
 import { getQueueToken } from "@nestjs/bullmq";
 import { DataSource } from "typeorm";
@@ -56,6 +56,7 @@ import RedisMock from "ioredis-mock";
 import request from "supertest";
 
 import { AppModule } from "../src/app.module";
+import { createSafeTestingModule } from "../test-support/safe-testing-module";
 import { REDIS_CLIENT } from "../src/modules/auth/auth.constants";
 import { FEISHU_WRITE_QUEUE_NAME } from "../src/modules/knowledge/queue/feishu-write-queue.constants";
 import { FeishuWriteProcessor } from "../src/modules/knowledge/queue/feishu-write.processor";
@@ -95,7 +96,7 @@ interface AppHarness {
 }
 
 async function buildAppHarness(): Promise<AppHarness> {
-  const moduleRef: TestingModule = await Test.createTestingModule({
+  const moduleRef: TestingModule = await createSafeTestingModule({
     imports: [AppModule],
   })
     .overrideProvider(REDIS_CLIENT)

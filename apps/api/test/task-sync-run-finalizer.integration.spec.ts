@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 
 import "reflect-metadata";
-import { Test, type TestingModule } from "@nestjs/testing";
+import type { TestingModule } from "@nestjs/testing";
 import { TypeOrmModule, getDataSourceToken } from "@nestjs/typeorm";
 import { DataSource } from "typeorm";
 import { AppDataSource } from "../src/data-source";
 import { ALL_ENTITIES } from "../src/entities";
+import { createSafeTestingModule } from "../test-support/safe-testing-module";
 import { TaskSyncRunFinalizerService } from "../src/modules/task-sync/task-sync-run-finalizer.service";
 import { TaskSyncSuccessSinkService } from "../src/modules/task-sync/task-sync-success.sink";
 import { TaskSyncModule } from "../src/modules/task-sync/task-sync.module";
@@ -73,7 +74,7 @@ describe("TaskSync accepted snapshot finalization (real PostgreSQL)", () => {
     await setup.initialize();
     await setup.runMigrations({ transaction: "each" });
     await setup.destroy();
-    moduleRef = await Test.createTestingModule({
+    moduleRef = await createSafeTestingModule({
       imports: [
         TypeOrmModule.forRoot({ type: "postgres", url, entities: ALL_ENTITIES }),
         TaskSyncModule,
