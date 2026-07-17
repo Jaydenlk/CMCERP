@@ -10,10 +10,10 @@
 // CTA 之后会分散设计稿"#join 是全页最后一个内容区块、结尾即决策点"的
 // 收尾节奏（frontend-logic-design 判据：CTA 之后不应再出现内容稀释紧迫感）。
 //
-// 无需 "use client"：本页不再直接调用任何 hook（原 `usePortfolioItems`
-// 调用已按"#works 特殊处置"移出首页，见 `WorksWall` 组件与下方 TODO
-// 注释），保持服务端组件默认值；`SiteNav`/`VideoPlayTrigger` 等交互子组件
-// 各自声明自己的 "use client" 边界。
+// 无需 "use client"：本页是 async Server Component，`#works` 预览区直接在
+// 服务端 `fetchPublicWorks()`（见下方 `fetchWorksPreview()`），不依赖任何
+// 客户端 hook；`SiteNav`/`VideoPlayTrigger` 等交互子组件各自声明自己的
+// "use client" 边界。
 
 import Link from "next/link";
 import DepartmentsSection from "../components/DepartmentsSection";
@@ -34,10 +34,33 @@ import {
   UPCOMING_EVENTS_INTRO,
   WORKS_INTRO,
 } from "../lib/site-content";
-import WorksWall from "../components/WorksWall";
+import { fetchPublicWorks, resolveWorkCoverUrl } from "../lib/public-works-api";
+import type { WorkPreviewOverride } from "../lib/works-preview-types";
+import WorksWall, { WORKS_WALL_SLOT_COUNT } from "../components/WorksWall";
 import styles from "./page.module.css";
 
-export default function HomePage(): React.ReactElement {
+// B-LANDING 接线：`#works` 首页预览区真实数据源，`GET /public/works`
+// （PUB-1 D2，`docs/17a`）。只取够填满 `GRID_SLOTS` 的条数
+// （`WORKS_WALL_SLOT_COUNT`）；拉取失败（后端不可达/超时）时诚实退回
+// `undefined`——`WorksWall` 在缺省 `items` 时渲染整墙结构占位，不假装有数据
+// （反屎山铁律：网络失败不等于"没有作品"，但页面不能因此崩溃或空白，退回
+// 诚实占位是唯一正确选择）。
+async function fetchWorksPreview(): Promise<WorkPreviewOverride[] | undefined> {
+  try {
+    const result = await fetchPublicWorks({ pageSize: WORKS_WALL_SLOT_COUNT });
+    return result.data.map((work) => ({
+      id: work.id,
+      title: work.name,
+      coverImageUrl: resolveWorkCoverUrl(work.coverImageUrl),
+    }));
+  } catch {
+    return undefined;
+  }
+}
+
+export default async function HomePage(): Promise<React.ReactElement> {
+  const worksPreview = await fetchWorksPreview();
+
   return (
     <>
       <SiteNav />
@@ -66,11 +89,7 @@ export default function HomePage(): React.ReactElement {
                 查看全部作品 →
               </Link>
             </div>
-            {/* TODO(works-cover 后端)：`/public/works` 补上封面 URL 字段后，
-                在此发起真实 fetch，把结果传给 `<WorksWall items={...} />`
-                替换当前的诚实占位态；在此之前不接入 mock/stock 图片
-                （见 `lib/works-preview-types.ts` 头注释）。 */}
-            <WorksWall />
+            <WorksWall items={worksPreview} />
             <p className={styles.worksNote}>作品封面陆续上线中，完整作品墙持续更新。</p>
           </div>
         </section>

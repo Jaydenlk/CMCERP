@@ -1,7 +1,8 @@
 "use client";
 
-// 作品墙完整页 —— 任务卡 T40 交付物，调用 `GET /knowledge/items?itemType=portfolio`
-// （mock BFF，`src/app/api/knowledge/items/route.ts`）。
+// 作品墙完整页 —— 任务卡 T40 交付物，B-LANDING 接线后经
+// `src/app/api/knowledge/items/route.ts`（服务端代理，物理路径未更名）取真实
+// `GET /public/works` 数据（PUB-1 D2 拍板"作品=Project"，`docs/17a`）。
 import Link from "next/link";
 import PortfolioWall from "../../components/PortfolioWall";
 import SiteFooter from "../../components/SiteFooter";

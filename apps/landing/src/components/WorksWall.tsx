@@ -1,4 +1,4 @@
-import type { WorkPreviewItem } from "../lib/works-preview-types";
+import type { WorkPreviewItem, WorkPreviewOverride } from "../lib/works-preview-types";
 import VideoPlayTrigger from "./VideoPlayTrigger";
 import styles from "./WorksWall.module.css";
 
@@ -11,9 +11,12 @@ import styles from "./WorksWall.module.css";
 // 反屎山铁律：编假图/假数据 = FAIL）。
 //
 // 每个网格位的版式（跨列/跨行/媒介类型）是纯 UI 结构元数据，与"这一格具体
-// 是哪件作品"无关——待 works-cover 后端交付 `/public/works` 封面 URL 后，
-// 调用方只需把真实 `WorkPreviewItem[]`（含 `coverImageUrl`）传入本组件，
-// 无需改动网格结构本身。
+// 是哪件作品"无关——B-LANDING 接线：调用方（`page.tsx`）把真实
+// `GET /public/works` 数据收窄成 `WorkPreviewOverride[]`（只含
+// `id`/`title`/`coverImageUrl`）按顺序传入，本组件负责把它与 `GRID_SLOTS`
+// 的 `span`/`kind` 结构模板合并渲染，调用方不需要、也不应该关心某一格的
+// 版式/媒介类型标签；真实数据条数不足 7 条时，其余格位自然回退到下方结构
+// 占位（诚实空态，非编造）。
 const GRID_SLOTS: Array<{ span: "big" | "wide" | "single"; item: WorkPreviewItem }> = [
   { span: "big", item: { id: "works-slot-1", kind: "photo", title: "作品位 · 代表作" } },
   { span: "wide", item: { id: "works-slot-2", kind: "video", title: "作品位 · 视频封面" } },
@@ -25,8 +28,9 @@ const GRID_SLOTS: Array<{ span: "big" | "wide" | "single"; item: WorkPreviewItem
 ];
 
 interface WorksWallProps {
-  /** TODO(works-cover 后端)：真实数据接入后按 `GRID_SLOTS` 顺序传入，覆盖占位。 */
-  items?: WorkPreviewItem[];
+  /** 按 `GRID_SLOTS` 顺序传入的真实作品数据，覆盖对应位置的结构占位；
+   * 未传入或数组更短时，缺失的格位保持诚实占位（见文件头注释）。 */
+  items?: WorkPreviewOverride[];
 }
 
 function WorksTile({
@@ -69,11 +73,23 @@ function WorksTile({
   );
 }
 
+/** `GRID_SLOTS` 格数 —— 供调用方（`page.tsx`）请求首页预览数据时对齐条数，
+ * 避免魔数重复。 */
+export const WORKS_WALL_SLOT_COUNT = GRID_SLOTS.length;
+
 export default function WorksWall({ items }: WorksWallProps): React.ReactElement {
-  const slots = GRID_SLOTS.map((slot, index) => ({
-    span: slot.span,
-    item: items?.[index] ?? slot.item,
-  }));
+  const slots = GRID_SLOTS.map((slot, index) => {
+    const override = items?.[index];
+    const item: WorkPreviewItem = override
+      ? {
+          id: override.id,
+          kind: slot.item.kind,
+          title: override.title,
+          coverImageUrl: override.coverImageUrl ?? undefined,
+        }
+      : slot.item;
+    return { span: slot.span, item };
+  });
 
   return (
     <div className={styles.grid}>
