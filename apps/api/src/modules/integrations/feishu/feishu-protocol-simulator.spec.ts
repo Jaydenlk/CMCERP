@@ -2031,12 +2031,11 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         parent_node_token: "folder-node",
         node_type: "origin",
         obj_type: "docx",
-        // G47：Wiki create 端点没有服务端幂等键，也不携带任何 ERP 业务字段
-        // 可回读——`title` 是唯一可由客户端写入、后续又能被 `listAllChildren`
-        // 读回的字段，故把稳定业务键（`KnowledgeItem.id`）编码进标题，
-        // 崩溃恢复时按业务键精确匹配，避免同名节点误绑定（见
-        // `feishu-write.processor.ts` `encodeFeishuNodeTitle()`）。
-        title: "Knowledge A #erp-kb-id:knowledge-a",
+        // G47 换设计：不再把业务键编码进 title（codex-56/sol 两轮审计对
+        // "按标题探测找回"方案判 FAIL，用户拍板改为崩溃后绝不自动重建、
+        // 标记 UNKNOWN 交人工调和，见 `feishu-write.processor.ts` 头部
+        // 注释）。title 就是纯展示用的原始标题，不承载任何匹配语义。
+        title: "Knowledge A",
       });
       sendJson(response, 200, {
         code: 0,

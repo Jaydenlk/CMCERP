@@ -6,7 +6,6 @@ import type { Repository } from "typeorm";
 import {
   FeishuClientProvider,
   type FeishuClientSource,
-  type FeishuClients,
 } from "../../integrations/feishu/feishu.module";
 import { KnowledgeItem } from "../entities/knowledge-item.entity";
 import {
@@ -26,69 +25,26 @@ export type KnowledgeBindingRepository = Pick<
 >;
 
 /**
- * G47 返修（sol 审出真漏洞 #2「同名节点误绑定」）：Wiki create 节点端点没有
- * 任何服务端幂等键，节点也不携带可回读的 ERP 业务字段（docs/20:26
- * VERIFIED「未声明幂等键」字面结论）——`KnowledgeItem.title` 本身没有唯一
- * 约束（entity 文件确认无 unique index），飞书侧同一父目录允许重名节点。
- * 原实现按裸标题匹配，两个不同 knowledge item 恰好同标题、又都处于崩溃
- * 恢复窗口时会互相绑错。
- *
- * 根治手段：把稳定业务键（`KnowledgeItem.id`，UUID 主键，全局唯一）以固定
- * 分隔符编码进 Wiki 节点的 `title` 字段——这是 Wiki create 端点唯一可由
- * 客户端写入、后续又可由 `listAllChildren` 读回的字段。恢复时精确匹配这个
- * 编码后的业务键子串，不是裸标题，从根上消灭同名误绑定（UUID 冲突概率
- * 视为零，不同于人类可读标题的真实冲突概率）。
+ * G47 换设计（codex-56/sol 两轮独立审计对"按标题探测找回、退避耗尽后自动
+ * 二次创建"的方案均判 FAIL，用户拍板放弃该方案，见
+ * `AUDIT-G47-SOL-RE.md` 残留孤儿窗口最终风险裁决）：抛出本错误代表
+ * `execute()` 在崩溃重放窗口内检测到"上次执行可能已经真实创建过 Wiki
+ * 节点、但结果未知"，且已把该 `KnowledgeItem` 标记为
+ * `feishuSyncUnknownAt`（人工调和队列）。调用方（BullMQ Worker）应把这次
+ * job 处理视为失败终止，不做自动重试——是否重建由人工在核实飞书侧真实
+ * 状态后决定（`RUNBOOK.md` §6 "G47 飞书 Wiki 创建结果未知"）。
  */
-const FEISHU_NODE_BUSINESS_KEY_TAG = "erp-kb-id";
-
-function encodeFeishuNodeTitle(displayTitle: string, knowledgeItemId: string): string {
-  return `${displayTitle} #${FEISHU_NODE_BUSINESS_KEY_TAG}:${knowledgeItemId}`;
-}
-
-/**
- * 判断给定 Wiki 节点是否就是「上次崩溃前那次调用真实创建」的节点——按编码后
- * 标题里的稳定业务键**精确子串匹配**（不是裸标题相等），从根上排除同名
- * 误绑定。`objectType==="docx"` 仍是必要前提（存在性核对只应命中 Docx
- * 节点，不应误配到其它对象类型）。
- *
- * 诚实披露（sol 审出真漏洞 #1，残留窗口）：本函数依赖 `node.title` 非空——
- * 但 docs/20:26/27 均未承诺 Wiki children 列表端点保证返回 `title`
- * （`feishu-wiki.client.ts` 的 `parseNodeRecord()` 把 `title` 处理为
- * `optionalString`，本仓库真实解析代码已如此实现，不是臆造假设）。若飞书
- * 侧该次响应确实没有回填 `title`，或 `listAllChildren` 在崩溃后短时间内
- * 还未把刚创建的节点纳入可见范围（docs/20 全篇没有对该端点作出任何读后写
- * 一致性承诺，只说"GET 可重试"），本函数会保守地判定"未找到"，调用方会
- * 退回创建新节点——这是本卡诚实评估后认定的**残留窗口**，见 `execute()`
- * 下方注释与 `DELIVERY-G47.md` 的完整披露，不是本函数能在客户端单方面
- * 消灭的缺陷。
- */
-function isMatchingRecoveredNode(
-  node: { readonly title?: string; readonly objectType: string },
-  displayTitle: string,
-  knowledgeItemId: string,
-): boolean {
-  if (node.objectType !== "docx" || node.title === undefined) return false;
-  return node.title === encodeFeishuNodeTitle(displayTitle, knowledgeItemId);
-}
-
-/**
- * G47 返修：`listAllChildren` 没有 VERIFIED 的读后写一致性依据（docs/20:27
- * 只承诺"GET 可重试"，不承诺"创建后立即可见"）。单次探测在真实飞书环境下
- * 有非零概率在节点其实已经创建成功的情况下仍然读不到——若因此立即判定
- * "未找到"并重新创建，等于放大了 sol 审出的孤儿窗口而非收窄它。
- *
- * 缓解（不是根治，诚实披露于 `DELIVERY-G47.md`）：崩溃恢复路径下对
- * `listAllChildren` 做有限次数、短退避的重试，只要任意一次探测命中稳定
- * 业务键匹配的节点就立刻复用；全部尝试都未命中才判定"飞书侧确实没收到过
- * 这次请求"、安全地新建。退避次数与间隔刻意保持很小（不是无限重试到
- * "确认"）——因为不存在任何官方 SLA 可以证明"再等一等就一定能读到"，
- * 无限重试只会把不确定性伪装成确定性；本机制只能收窄窗口，不能证明关闭。
- */
-const RECOVERY_LIST_ATTEMPTS = 3;
-const RECOVERY_LIST_BACKOFF_MS = 200;
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+export class FeishuSyncUnknownError extends Error {
+  constructor(readonly knowledgeItemId: string) {
+    super(
+      `Feishu Wiki 节点创建结果未知（knowledgeItemId=${knowledgeItemId}）：` +
+        "上次执行已落创建前标记但 feishuDocId 仍为空。Wiki create 端点无" +
+        "服务端幂等键，listAllChildren 也无读后写一致性 SLA（《文档20》第" +
+        "26/27行 VERIFIED），客户端无法安全判断节点是否已创建——不猜、不" +
+        "自动重建。已标记 feishuSyncUnknownAt，进入人工调和队列。",
+    );
+    this.name = "FeishuSyncUnknownError";
+  }
 }
 
 // 波P③容器资源预算：`concurrency: 2`——单机 2C 服务器（docs/14 §4 G27/波P
@@ -124,10 +80,37 @@ export class FeishuWriteProcessor extends WorkerHost {
     return this.execute(job.data);
   }
 
+  /**
+   * G47 幂等编排（docs/20:26 VERIFIED「未声明幂等键」→ 两阶段提交 + 崩溃后
+   * 绝不自动重建）：
+   *
+   *   1. `feishuDocId` 已非空 → 幂等短路，直接返回，不做任何外呼。
+   *   2. `feishuNodeCreationStartedAt` 非空但 `feishuDocId` 仍为空 → 处于
+   *      崩溃重放窗口：上一次执行已经落过"即将外呼"标记，但本次重跑时
+   *      `feishuDocId` 仍为空，外呼真实结果未知（可能已经真实成功但崩溃
+   *      在持久化之前，也可能从未真正发出）。**不调用任何飞书 API**（不再
+   *      像上一轮那样用 `listAllChildren` 探测式找回——该端点没有读后写
+   *      一致性 SLA，`title` 字段也可能不回填，探测未命中不能安全推出
+   *      "未创建"，sol 两轮审计已否定这条路），直接标记
+   *      `feishuSyncUnknownAt`、抛 `FeishuSyncUnknownError`，交人工调和。
+   *   3. 两者都为空 → 从未尝试过，安全新建：先落创建前标记（两阶段提交第
+   *      一阶段，durable、先于外部调用——若这一步之后、`createNode()` 之前
+   *      就崩溃，下一次重放会落进分支2而不是重复判断"未标记=从未发生"，
+   *      这是刻意的保守设计：标记落盘那一刻起，客户端就不再能证明"飞书
+   *      一定没收到过请求"），再真正外呼 `createNode()`。
+   */
   async execute(data: FeishuCreateDocJobData): Promise<FeishuCreateDocResult> {
     const item = await this.knowledgeItems.findOneBy({ id: data.knowledgeItemId });
     if (!item) throw new Error("Knowledge item no longer exists");
     if (item.feishuDocId) return { feishuDocId: item.feishuDocId };
+
+    if (item.feishuNodeCreationStartedAt) {
+      if (!item.feishuSyncUnknownAt) {
+        item.feishuSyncUnknownAt = new Date();
+        await this.knowledgeItems.save(item);
+      }
+      throw new FeishuSyncUnknownError(item.id);
+    }
 
     const { config, wiki, docx } = this.clientSource.getClients();
     const folder = await wiki.getNode({ token: config.taskFolderNodeToken });
@@ -135,51 +118,21 @@ export class FeishuWriteProcessor extends WorkerHost {
       throw new Error("Configured Feishu task folder is outside the configured Wiki space");
     }
 
-    // G47 幂等编排（docs/20:26 VERIFIED 官方缓解方案：Wiki create 节点端点
-    // 未声明幂等键 → 先查存在性、再串行创建）。`feishuNodeCreationStartedAt`
-    // 非空说明上一次执行已经落过"即将外呼"标记但本次重跑时 `feishuDocId`
-    // 仍为空——外呼真实结果未知（可能已成功但崩溃在持久化之前，也可能从未
-    // 真正发出）。此时先用 `listAllChildren`（docs/20:27 VERIFIED 只读端点）
-    // 核对父目录下是否已存在上次调用真实创建的节点，命中则直接绑定，
-    // 不二次调用 `createNode()`。
-    //
-    // 诚实披露（sol 审出真漏洞 #1，未完全消灭）：`listAllChildren` 没有任何
-    // VERIFIED 的读后写一致性 SLA，且节点 `title` 字段可能不回填
-    // （`isMatchingRecoveredNode()` 上方注释）。下面的 `findRecoveredNode()`
-    // 用有限次重试+短退避缓解（不是消灭）"节点已创建但暂时探测不到"的
-    // 竞态窗口；退避耗尽仍未命中会被保守地当作"未创建"处理，从而调用
-    // `createNode()` 新建——若那正是节点已存在只是探测失败的情形，新建
-    // 出的就是一个真实孤儿节点。这是 Feishu Wiki create 端点缺少官方幂等键
-    // 这一外部约束下的固有残留风险，本卡通过「稳定业务键匹配」（消灭同名
-    // 误绑定）与「有限重试」（收窄而非消灭时间窗口）做到诚实可达的最大缓解，
-    // 完整评估记录在 `DELIVERY-G47.md`。
-    let objectToken: string;
-    const recoveredNode = item.feishuNodeCreationStartedAt
-      ? await this.findRecoveredNode(wiki, config, data)
-      : undefined;
+    // 两阶段提交第一阶段：外呼之前先落本地标记（durable、先于外部调用）。
+    item.feishuNodeCreationStartedAt = new Date();
+    await this.knowledgeItems.save(item);
 
-    if (recoveredNode) {
-      objectToken = recoveredNode.objectToken;
-    } else {
-      // 两阶段提交第一阶段：外呼之前先落本地标记（durable、先于外部调用）。
-      // 若本次执行在外呼发出前就崩溃，下次重跑会命中上面的存在性核对分支，
-      // `listAllChildren` 查不到匹配节点（飞书侧确实未收到请求），安全地
-      // 落到这里重新创建，不产生任何风险。
-      item.feishuNodeCreationStartedAt = new Date();
-      await this.knowledgeItems.save(item);
-
-      const node = await wiki.createNode({
-        spaceId: config.wikiSpaceId,
-        parentNodeToken: config.taskFolderNodeToken,
-        nodeType: "origin",
-        objectType: "docx",
-        title: encodeFeishuNodeTitle(data.title, data.knowledgeItemId),
-      });
-      if (node.objectType !== "docx") {
-        throw new Error("Feishu Wiki node did not create a Docx object");
-      }
-      objectToken = node.objectToken;
+    const node = await wiki.createNode({
+      spaceId: config.wikiSpaceId,
+      parentNodeToken: config.taskFolderNodeToken,
+      nodeType: "origin",
+      objectType: "docx",
+      title: data.title,
+    });
+    if (node.objectType !== "docx") {
+      throw new Error("Feishu Wiki node did not create a Docx object");
     }
+    const objectToken = node.objectToken;
 
     if (data.blocks.length > 0) {
       const document = await docx.getDocument(objectToken);
@@ -194,29 +147,5 @@ export class FeishuWriteProcessor extends WorkerHost {
     item.feishuDocId = objectToken;
     await this.knowledgeItems.save(item);
     return { feishuDocId: objectToken };
-  }
-
-  /**
-   * 有限次重试 + 短退避地探测父目录下是否已存在稳定业务键匹配的节点。见
-   * `RECOVERY_LIST_ATTEMPTS`/`RECOVERY_LIST_BACKOFF_MS` 顶部注释：这是对
-   * `listAllChildren` 缺失读后写一致性 SLA 的诚实缓解，不是消灭。
-   */
-  private async findRecoveredNode(
-    wiki: FeishuClients["wiki"],
-    config: FeishuClients["config"],
-    data: FeishuCreateDocJobData,
-  ): Promise<{ readonly objectToken: string } | undefined> {
-    for (let attempt = 1; attempt <= RECOVERY_LIST_ATTEMPTS; attempt += 1) {
-      const children = await wiki.listAllChildren({
-        spaceId: config.wikiSpaceId,
-        parentNodeToken: config.taskFolderNodeToken,
-      });
-      const match = children.find((node) =>
-        isMatchingRecoveredNode(node, data.title, data.knowledgeItemId),
-      );
-      if (match) return match;
-      if (attempt < RECOVERY_LIST_ATTEMPTS) await delay(RECOVERY_LIST_BACKOFF_MS);
-    }
-    return undefined;
   }
 }

@@ -175,6 +175,70 @@ docker compose -f docker-compose.prod.yml exec -T postgres psql -U mediahub -d m
   LIMIT 50;
 "
 
+# --- G47 飞书 Wiki 创建结果未知（人工调和队列，knowledge_items.feishuSyncUnknownAt）。
+#     背景：飞书 Wiki create 节点端点无服务端幂等键，listAllChildren 也无
+#     读后写一致性 SLA（docs/20 第26/27行 VERIFIED）——worker 崩溃重放时若
+#     "feishuNodeCreationStartedAt 已落但 feishuDocId 仍空"，客户端无法安全
+#     判断飞书侧到底建没建，processor 不再猜、不再自动重建（两轮 sol 审计
+#     判定"按标题探测找回"方案 FAIL 后的换设计结论），直接落
+#     feishuSyncUnknownAt 并停止（apps/api/src/modules/knowledge/queue/
+#     feishu-write.processor.ts FeishuSyncUnknownError）。以下查询列出全部
+#     待人工确认的条目（本表随时可查，是本状态的唯一权威来源，不依赖 BullMQ
+#     job 是否还留着）：
+docker compose -f docker-compose.prod.yml exec -T postgres psql -U mediahub -d mediahub -c "
+  SELECT id, title, \"feishuNodeCreationStartedAt\", \"feishuSyncUnknownAt\", \"createdByMemberId\"
+  FROM knowledge_items
+  WHERE \"feishuSyncUnknownAt\" IS NOT NULL
+  ORDER BY \"feishuSyncUnknownAt\" ASC
+  LIMIT 50;
+"
+
+#     调和步骤（人工判断，不由代码自动化——这正是换设计要达成的目的：宁可
+#     多一步人工确认，也不允许客户端在不确定态下自己猜是否已经创建过）：
+#     1. 用上面查到的 title 与 feishuNodeCreationStartedAt 时间戳，去飞书
+#        Wiki 目标目录（FEISHU_WIKI_SPACE_ID / FEISHU_TASK_FOLDER_NODE_TOKEN，
+#        见 .env）人工核对该时间点前后是否存在对应节点。
+#     2a. 情形A——确认节点已创建：记下其 node token（obj_token），直接绑定，
+#         不触发任何新建：
+docker compose -f docker-compose.prod.yml exec -T postgres psql -U mediahub -d mediahub -c "
+  UPDATE knowledge_items
+  SET \"feishuDocId\" = '<人工核实到的 obj_token>', \"feishuSyncUnknownAt\" = NULL
+  WHERE id = '<knowledge_item id>';
+"
+#     2b. 情形B——确认飞书侧确实没有创建过：先清空两个标记，让这一行回到
+#         "从未尝试过"的初始态：
+docker compose -f docker-compose.prod.yml exec -T postgres psql -U mediahub -d mediahub -c "
+  UPDATE knowledge_items
+  SET \"feishuNodeCreationStartedAt\" = NULL, \"feishuSyncUnknownAt\" = NULL
+  WHERE id = '<knowledge_item id>';
+"
+#         再人工触发重建——该条目在 UNKNOWN 判定时对应的 BullMQ job
+#         （jobId=knowledge_item id）通常仍以 failed 状态留在队列里（未配置
+#         removeOnFail），用 BullMQ 官方 Job.retry() 让同一个 job 重新进入
+#         waiting、被 Worker 按正常首次创建流程处理一次（这时标记已清空，
+#         会真实调用一次 createNode，是人工确认"确实没建"后主动触发，不是
+#         自动重建）：
+docker compose -f docker-compose.prod.yml exec -T api node -e "
+  const { Queue } = require('bullmq');
+  (async () => {
+    const queue = new Queue('feishu-writes', { connection: { url: process.env.REDIS_URL } });
+    const job = await queue.getJob('<knowledge_item id>');
+    if (!job) {
+      console.error('未找到对应 job（可能已被清理）——需要联系开发手工处理，不在本流程覆盖范围');
+      process.exitCode = 1;
+    } else {
+      await job.retry();
+      console.log('已重新入队', job.id);
+    }
+    await queue.close();
+  })();
+"
+#     已知局限（如实披露，不假装覆盖 100% 场景）：若原 job 已被 BullMQ 清理
+#     （找不到），上面的重试脚本会报错退出，这种边界情况需要联系开发手工
+#     处理（超出本 Runbook 自动化范围）。本节不建后台管理页面（KISS，人工
+#     调和场景低频，SQL + 一次性脚本已足够，见 G47 换设计交付文档
+#     DELIVERY-G47.md）。
+
 # --- BullMQ 队列实时状态（Redis 层面）。
 # feishu-writes 队列已在 AppModule 常驻装配（apps/api/src/modules/knowledge/
 # knowledge.module.ts），生产环境键前缀固定为默认 "bull:"：
