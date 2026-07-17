@@ -29,6 +29,13 @@
 // 重叠，沿用同一"最长匹配前缀"高亮规则无需额外处理；`/recruitment/applications`
 // 与 `/recruitment/invite-codes` 共享 `/recruitment` 之下的两个子路径，
 // 两者互不为对方前缀，不产生二义匹配。追加在数组末尾，不打乱既有 10 项顺序。
+// D1-ORG/D1-PRIVACY 增量：追加"成员管理"（→`/org/members`，`ST|DH+`——任意
+// 已登录成员可见，`/org/role-assignments` 通过页面内链接进入，不单占顶层
+// 导航项，同"招新管理"先例）与"数据与隐私"（→`/privacy`，三个子页面权限档位
+// 不同，落点选全员可见的"隐私自查"——与 `/contribution` 同一模式：默认 tab
+// 内容直接落在父路径 `page.tsx`，子路径 `startsWith` 高亮覆盖全部三个
+// tab，同 T22 贡献度默认落点原则）。两个新前缀 `/org`、`/privacy` 与既有
+// 11 项互不重叠，追加在数组末尾，不打乱既有顺序。
 import { usePathname } from "next/navigation";
 import { Nav, type NavItem } from "@mediahub/ui-desktop";
 
@@ -49,6 +56,8 @@ const NAV_ITEMS: Omit<NavItem, "active">[] = [
   { label: "排班表", href: "/schedule" },
   { label: "通知规则", href: "/notification-rules" },
   { label: "招新管理", href: "/recruitment/applications" },
+  { label: "成员管理", href: "/org/members" },
+  { label: "数据与隐私", href: "/privacy" },
 ];
 
 function computeActiveHref(pathname: string): string | null {

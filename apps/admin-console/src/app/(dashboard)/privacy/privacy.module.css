@@ -1,0 +1,183 @@
+/* privacy/ 模块共享样式 —— 同 org.module.css 一份视觉语言，消费 globals.css
+   既有设计令牌，不引入新色值（docs/15 §3 样式纪律）。 */
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.subtitle {
+  font-size: 13px;
+  color: var(--color-muted-foreground);
+  margin: 0;
+}
+
+/* 子导航（三个子页面权限档位不同：审计日志 DH+|+SA、留存配置 +SA、隐私自查
+   SELF——同 ContributionTabs 先例：tab 始终展示，目标页自身渲染 403 拦截态，
+   不在导航层预判权限隐藏入口，见 contribution/ContributionTabs.tsx 头注释）。 */
+.tabs {
+  display: flex;
+  gap: var(--space-6);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.tab {
+  padding: var(--space-3) 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-muted-foreground);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.tabActive {
+  color: var(--color-foreground);
+  font-weight: 700;
+  border-bottom-color: var(--color-accent);
+}
+
+.card {
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  padding: var(--space-8);
+}
+
+.filters {
+  display: flex;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.filterField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+.filterField select,
+.filterField input {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  font-size: 13px;
+  min-width: 160px;
+  background: var(--color-card);
+  color: var(--color-foreground);
+}
+
+.staticValue {
+  margin: 0;
+  padding: 8px 0;
+  font-size: 13px;
+  color: var(--color-foreground);
+}
+
+.loading {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.errorBanner {
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  background: var(--color-destructive-bg);
+  color: var(--color-destructive);
+  font-size: 13px;
+}
+
+.messageBanner {
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+}
+
+.messageBanner[data-tone="success"] {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.messageBanner[data-tone="error"] {
+  background: var(--color-destructive-bg, #fef2f2);
+  color: var(--color-destructive, #dc2626);
+}
+
+.forbidden {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 64px 24px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.forbiddenTitle {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-foreground);
+  margin: 0;
+}
+
+.retentionGrid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.retentionCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.retentionCardHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.retentionCardTitle {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.retentionCardHint {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+  margin: 0;
+}
+
+.retentionForm {
+  display: flex;
+  gap: var(--space-4);
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.justificationCell {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+  max-width: 260px;
+}
