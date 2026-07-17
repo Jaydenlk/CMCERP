@@ -55,12 +55,12 @@ export function LineChart({
     return (
       <div
         style={{
-          border: "1px dashed var(--color-border, #E2E8F0)",
-          borderRadius: "var(--radius-lg, 10px)",
+          border: "1px dashed var(--color-border, #E5DACB)",
+          borderRadius: "var(--radius-lg, 14px)",
           padding: "48px 24px",
           textAlign: "center",
-          color: "var(--color-muted-foreground, #64748B)",
-          background: "var(--color-card, #FFFFFF)",
+          color: "var(--color-muted-foreground, #6B6053)",
+          background: "var(--color-card, #FFFDF8)",
         }}
       >
         {emptyMessage}
@@ -104,12 +104,13 @@ export function LineChart({
           y1={zeroY}
           x2={WIDTH - padding.right}
           y2={zeroY}
-          stroke="#E2E8F0"
+          stroke="var(--color-border, #E5DACB)"
           strokeWidth={1}
         />
-        <path d={pathD} fill="none" stroke="var(--color-accent, #0369A1)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+        {/* 趋势线用辅色深青（非品牌朱红——朱红专留给主 CTA/强调，旗舰页原型贡献曲线同用 #1F6F5C）。 */}
+        <path d={pathD} fill="none" stroke="var(--color-info, #1F6F5C)" strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
         {coords.map((c, i) => (
-          <circle key={i} cx={c.x} cy={c.y} r={4} fill="var(--color-accent, #0369A1)" tabIndex={0}>
+          <circle key={i} cx={c.x} cy={c.y} r={4} fill="var(--color-info, #1F6F5C)" tabIndex={0}>
             <title>
               {c.point.label}：{c.point.value}
               {unit}
@@ -123,13 +124,14 @@ export function LineChart({
           textAnchor="end"
           fontSize={12}
           fontWeight={700}
-          fill="var(--color-foreground, #020617)"
+          fontFamily="var(--font-numeric, inherit)"
+          fill="var(--color-foreground, #201C16)"
         >
           {lastCoord.point.value}
           {unit}
         </text>
         {/* X 轴首尾标签，避免密集刻度在窄容器下重叠 */}
-        <text x={padding.left} y={height - 8} fontSize={11} fill="var(--color-muted-foreground, #64748B)">
+        <text x={padding.left} y={height - 8} fontSize={11} fill="var(--color-muted-foreground, #6B6053)">
           {firstPoint.label}
         </text>
         <text
@@ -137,7 +139,7 @@ export function LineChart({
           y={height - 8}
           textAnchor="end"
           fontSize={11}
-          fill="var(--color-muted-foreground, #64748B)"
+          fill="var(--color-muted-foreground, #6B6053)"
         >
           {lastPoint.label}
         </text>

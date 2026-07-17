@@ -82,7 +82,7 @@
   font-size: 12px;
   padding: 3px 8px;
   border-radius: var(--radius-sm);
-  background: var(--color-muted, #e8ecf1);
+  background: var(--color-muted, #EDE6DA);
   color: var(--color-foreground);
 }
 
@@ -108,13 +108,13 @@
   width: 100%;
   height: 8px;
   border-radius: 999px;
-  background: var(--color-muted, #e8ecf1);
+  background: var(--color-muted, #EDE6DA);
   overflow: hidden;
 }
 
 .progressBarFill {
   height: 100%;
-  background: #15803d;
+  background: var(--color-success, #2C7A4B);
   border-radius: 999px;
 }
 

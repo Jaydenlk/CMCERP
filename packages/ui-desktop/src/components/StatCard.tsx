@@ -27,28 +27,38 @@ export interface StatCardProps {
 }
 
 const TONE_ACCENT: Record<StatCardTone, string> = {
-  neutral: "var(--color-border, #E2E8F0)",
-  info: "#0369A1",
-  success: "#15803D",
-  warning: "#B45309",
-  danger: "var(--color-destructive, #DC2626)",
+  neutral: "var(--color-border, #E5DACB)",
+  info: "var(--color-info, #1F6F5C)",
+  success: "var(--color-success, #2C7A4B)",
+  warning: "var(--color-warning, #A5680C)",
+  danger: "var(--color-destructive, #C0392B)",
 };
 
 const TONE_VALUE_COLOR: Record<StatCardTone, string> = {
-  neutral: "var(--color-foreground, #020617)",
-  info: "#0369A1",
-  success: "#15803D",
-  warning: "#B45309",
-  danger: "var(--color-destructive, #DC2626)",
+  neutral: "var(--color-foreground, #201C16)",
+  info: "var(--color-info, #1F6F5C)",
+  success: "var(--color-success, #2C7A4B)",
+  warning: "var(--color-warning, #A5680C)",
+  danger: "var(--color-destructive, #C0392B)",
 };
 
 export function StatCard({ label, value, tone = "neutral", hint, onClick }: StatCardProps): React.ReactElement {
   const content = (
     <>
-      <div style={{ fontSize: 12, color: "var(--color-muted-foreground, #64748B)" }}>{label}</div>
-      <div style={{ fontSize: 26, fontWeight: 700, marginTop: 4, color: TONE_VALUE_COLOR[tone] }}>{value}</div>
+      <div style={{ fontSize: 12, color: "var(--color-muted-foreground, #6B6053)" }}>{label}</div>
+      <div
+        style={{
+          fontSize: 28,
+          fontWeight: 800,
+          fontFamily: "var(--font-numeric, inherit)",
+          marginTop: 4,
+          color: TONE_VALUE_COLOR[tone],
+        }}
+      >
+        {value}
+      </div>
       {hint ? (
-        <div style={{ fontSize: 12, color: "var(--color-muted-foreground, #64748B)", marginTop: 4 }}>{hint}</div>
+        <div style={{ fontSize: 12, color: "var(--color-muted-foreground, #6B6053)", marginTop: 4 }}>{hint}</div>
       ) : null}
     </>
   );
@@ -56,10 +66,10 @@ export function StatCard({ label, value, tone = "neutral", hint, onClick }: Stat
   const sharedStyle: React.CSSProperties = {
     flex: 1,
     textAlign: "left",
-    background: "var(--color-card, #FFFFFF)",
-    border: "1px solid var(--color-border, #E2E8F0)",
+    background: "var(--color-card, #FFFDF8)",
+    border: "1px solid var(--color-border, #E5DACB)",
     borderLeft: `3px solid ${TONE_ACCENT[tone]}`,
-    borderRadius: "var(--radius-lg, 10px)",
+    borderRadius: "var(--radius-lg, 14px)",
     padding: "16px",
     minWidth: 160,
   };

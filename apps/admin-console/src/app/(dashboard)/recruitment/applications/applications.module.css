@@ -25,7 +25,7 @@
 .batchHint {
   padding: 10px 14px;
   border-radius: var(--radius-md);
-  background: var(--color-muted, #e8ecf1);
+  background: var(--color-muted, #EDE6DA);
   color: var(--color-muted-foreground);
   font-size: 12px;
   line-height: 1.6;
@@ -71,11 +71,11 @@
 }
 
 .actionLinkPrimary {
-  color: var(--color-accent, #0369a1);
+  color: var(--color-accent, #D8452B);
 }
 
 .actionLinkDanger {
-  color: var(--color-destructive, #dc2626);
+  color: var(--color-destructive, #C0392B);
 }
 
 .actionLinkPrimary:disabled,
@@ -101,11 +101,11 @@
 }
 
 .messageBanner[data-tone="success"] {
-  background: #dcfce7;
-  color: #15803d;
+  background: var(--color-success-bg, #E5F0E7);
+  color: var(--color-success, #2C7A4B);
 }
 
 .messageBanner[data-tone="error"] {
-  background: var(--color-destructive-bg, #fef2f2);
-  color: var(--color-destructive, #dc2626);
+  background: var(--color-destructive-bg, #F3DDD7);
+  color: var(--color-destructive, #C0392B);
 }

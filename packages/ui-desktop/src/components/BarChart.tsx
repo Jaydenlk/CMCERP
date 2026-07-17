@@ -37,10 +37,10 @@ export interface BarChartProps {
 }
 
 const TONE_COLOR: Record<NonNullable<BarChartItem["tone"]>, string> = {
-  neutral: "var(--color-muted-foreground, #64748B)",
-  info: "#0369A1",
-  warning: "#B45309",
-  danger: "var(--color-destructive, #DC2626)",
+  neutral: "var(--color-muted-foreground, #6B6053)",
+  info: "var(--color-info, #1F6F5C)",
+  warning: "var(--color-warning, #A5680C)",
+  danger: "var(--color-destructive, #C0392B)",
 };
 
 const WIDTH = 640;
@@ -83,7 +83,7 @@ export function BarChart({
                 textAnchor="end"
                 dominantBaseline="middle"
                 fontSize={12}
-                fill="var(--color-muted-foreground, #64748B)"
+                fill="var(--color-muted-foreground, #6B6053)"
               >
                 {item.label}
               </text>
@@ -92,7 +92,7 @@ export function BarChart({
                 y1={y + barHeight / 2 - 6}
                 x2={WIDTH - valueWidth}
                 y2={y + barHeight / 2 - 6}
-                stroke="#E2E8F0"
+                stroke="var(--color-border, #E5DACB)"
                 strokeWidth={1}
               />
               <rect
@@ -114,7 +114,7 @@ export function BarChart({
                 dominantBaseline="middle"
                 fontSize={12}
                 fontWeight={700}
-                fill="var(--color-foreground, #020617)"
+                fill="var(--color-foreground, #201C16)"
               >
                 {item.value}
                 {unit}

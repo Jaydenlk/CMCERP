@@ -47,20 +47,20 @@ export function Table<T>({
   return (
     <div
       style={{
-        border: "1px solid var(--color-border, #E2E8F0)",
-        borderRadius: "var(--radius-lg, 10px)",
+        border: "1px solid var(--color-border, #E5DACB)",
+        borderRadius: "var(--radius-lg, 14px)",
         // `overflow-x: auto`（非 hidden）——桌面端信息密度高的表格在窄视口
         // （如移动浏览器直接访问本页，任务卡 T14 要求"至少可查看"）下不得裁切
         // 内容，允许横向滚动查看完整列（ui-ux-pro-max Quick Reference
         // `horizontal-scroll`：内容需在自身容器内滚动，不得整体裁切）。
         overflowX: "auto",
         overflowY: "hidden",
-        background: "var(--color-card, #FFFFFF)",
+        background: "var(--color-card, #FFFDF8)",
       }}
     >
       <table style={{ width: "100%", minWidth: 560, borderCollapse: "collapse", fontSize: 13 }}>
         <thead>
-          <tr style={{ background: "var(--color-muted, #E8ECF1)" }}>
+          <tr style={{ background: "var(--color-muted, #EDE6DA)" }}>
             {selectable ? (
               <th style={{ width: 40, padding: "10px 12px", textAlign: "left" }}>
                 <input
@@ -79,7 +79,7 @@ export function Table<T>({
                   padding: "10px 12px",
                   textAlign: "left",
                   fontWeight: 600,
-                  color: "var(--color-muted-foreground, #64748B)",
+                  color: "var(--color-muted-foreground, #6B6053)",
                   whiteSpace: "nowrap",
                 }}
               >
@@ -93,7 +93,7 @@ export function Table<T>({
             <tr>
               <td
                 colSpan={columns.length + (selectable ? 1 : 0)}
-                style={{ padding: "40px 12px", textAlign: "center", color: "var(--color-muted-foreground, #64748B)" }}
+                style={{ padding: "40px 12px", textAlign: "center", color: "var(--color-muted-foreground, #6B6053)" }}
               >
                 {emptyMessage}
               </td>
@@ -107,7 +107,7 @@ export function Table<T>({
                   key={key}
                   onClick={() => onRowClick?.(row)}
                   style={{
-                    borderTop: "1px solid var(--color-border, #E2E8F0)",
+                    borderTop: "1px solid var(--color-border, #E5DACB)",
                     cursor: onRowClick ? "pointer" : "default",
                     minHeight: 44,
                   }}

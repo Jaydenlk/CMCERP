@@ -46,8 +46,8 @@
 .messageBanner {
   padding: 10px 16px;
   border-radius: var(--radius-md);
-  background: #dcfce7;
-  color: #15803d;
+  background: var(--color-success-bg, #E5F0E7);
+  color: var(--color-success, #2C7A4B);
   font-size: 13px;
 }
 
@@ -99,8 +99,8 @@
 }
 
 .ruleRowActive {
-  border-color: var(--color-accent, #0369a1);
-  background: #f0f9ff;
+  border-color: var(--color-accent, #D8452B);
+  background: var(--color-info-bg, #DCEBE6);
 }
 
 .ruleRowTitle {
@@ -253,8 +253,8 @@
 }
 
 .channelPickerChipActive {
-  border-color: var(--color-accent, #0369a1);
-  background: #f0f9ff;
+  border-color: var(--color-accent, #D8452B);
+  background: var(--color-info-bg, #DCEBE6);
   font-weight: 600;
 }
 
@@ -267,10 +267,10 @@
   gap: 8px;
   padding: 12px 14px;
   border-radius: var(--radius-md);
-  background: #fef3c7;
-  color: #92400e;
+  background: var(--color-warning-bg, #F4E6C9);
+  color: var(--color-warning-strong, #8A5A00);
   font-size: 13px;
-  border: 1px solid #fcd34d;
+  border: 1px solid var(--color-warning, #A5680C);
 }
 
 .formActions {

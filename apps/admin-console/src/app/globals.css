@@ -1,42 +1,103 @@
 /*
- * 设计令牌 — 来自 ui-ux-pro-max 技能产出的视觉方案（见任务交付报告"两技能诊断/设计记录摘要"）。
- * 配色取自技能检索结果 "B2B Service" 色板（enterprise navy/blue，契合 PRD §2.1.1
- * 桌面端"部长/管理层批量与全局"场景的高信息密度、克制风格）。
+ * 设计令牌 · Warm Editorial（1b 暖纸+朱红）— 波G 前端视觉全量收口。
+ * 单一 token 源：admin-console 全站（25 个页面）+ packages/ui-desktop 组件均通过
+ * 这份 `:root` CSS 自定义属性取色/取字/取圆角/取间距，不在页面级散落硬编码 hex
+ * （ui-desktop 组件里出现的 `var(--color-x, #fallback)` 的 `#fallback` 仅用于
+ * SSR 首帧兜底，实际取值恒由本文件决定，两处改动需同步核对）。
  *
- * 字体选型说明（关键决定，供交付报告引用）：技能检索建议 Noto Sans SC（经 Google
- * Fonts CDN 加载）；本项目改用系统字体栈（-apple-system/PingFang SC/Microsoft YaHei…），
- * 原因：①《架构》§7 未登记任何字体 CDN 域名，引入外部网络依赖超出本任务范围；
- * ②系统字体零网络请求、无 FOIT/FOUT，对以中文界面为主的企业内部后台更合适；
- * ③与 Playwright 离线验收环境更兼容。此为 KISS 原则下的工程取舍，非技能建议的
- * 直接落地，特此记录。
+ * 色值来源：`E:\Agent program\CMC_ERP\新项目前端功能页面\MediaHub 设计交接文档.md`
+ * §1/§2（视觉基准，权威、活文档），与 `packages/ui-mobile/src/tokens.ts` 的
+ * colors 逐一对应（R7 双端各自一份 token 源，但同源同值，改一端需核对另一端）。
+ * 此前版本（enterprise navy/blue B2B 色板）已作废，替换为本轮暖纸+朱红基座。
+ *
+ * 字体选型说明（沿用 ui-mobile 已确立决定，理由同源）：交接文档 §1 指定英文
+ * 字标 Caveat / 中文标题 Noto Serif SC / 英文正文数字 Urbanist / 元信息 Space
+ * Mono；本项目不引入 next/font/google（《架构》§7 未登记字体 CDN 域名，构建期
+ * 网络字体依赖在 worktree/CI 离线环境不确定失败），改用系统字体栈按
+ * 衬线/无衬线/等宽角色降级，保留同一视觉性格。
  */
 :root {
-  --color-primary: #0f172a;
-  --color-primary-hover: #1e293b;
+  color-scheme: light;
+
+  /* 品牌朱红 */
+  --color-primary: #d8452b;
+  --color-primary-hover: #be3c24;
+  --color-primary-dark: #a5341f;
   --color-on-primary: #ffffff;
-  --color-accent: #0369a1;
-  --color-accent-hover: #075985;
-  --color-background: #f8fafc;
-  --color-foreground: #020617;
-  --color-card: #ffffff;
-  --color-muted: #e8ecf1;
-  --color-muted-foreground: #64748b;
-  --color-border: #e2e8f0;
-  --color-destructive: #dc2626;
-  --color-destructive-bg: #fef2f2;
-  --color-warning: #d97706;
-  --color-warning-bg: #fffbeb;
-  --color-warning-strong: #92400e;
-  --color-ring: #0f172a;
+  /** 朱红浅底：选中态/高亮态（导航当前项、任务当前阶段圆点外圈），非按钮场景。 */
+  --color-primary-surface: #fbe9e4;
 
+  /* 强调色 = 品牌朱红（链接/次级 CTA），交接文档 §2 未单列 accent，
+     取原型 `a{color:#D8452B}` 与"去处理→"链接色一致。 */
+  --color-accent: #d8452b;
+  --color-accent-hover: #be3c24;
+
+  /* 辅色·深青（info 语义色、次要强调） */
+  --color-secondary: #1f6f5c;
+
+  /* 纸感中性色 */
+  --color-background: #f4eee4;
+  --color-foreground: #201c16;
+  --color-card: #fffdf8;
+  --color-muted: #ede6da;
+  --color-muted-foreground: #6b6053;
+  --color-border: #e5dacb;
+  /** 深墨反白文字（如聊天气泡"我"侧深色底），交接文档未单列，取自旗舰页原型
+      用户气泡 `background:#201C16;color:#FBF7EF` 的文字色。 */
+  --color-on-ink: #fbf7ef;
+
+  /* 5 档语义色（交接文档 §2「语义色」，必配文字，warning 权重弱于 danger） */
+  --color-success: #2c7a4b;
+  --color-success-bg: #e5f0e7;
+  --color-info: #1f6f5c;
+  --color-info-bg: #dcebe6;
+  --color-warning: #a5680c;
+  --color-warning-bg: #f4e6c9;
+  /** 警示态强调文字色（如确认卡片"需要你确认"标签），取自旗舰页原型冲突提示文字色。 */
+  --color-warning-strong: #8a5a00;
+  /** 警示态极浅底：整页轻量提示氛围，比 warning-bg 更淡。 */
+  --color-warning-surface-tint: #fffbf2;
+  --color-destructive: #c0392b;
+  --color-destructive-bg: #f3ddd7;
+  --color-neutral: #6b6053;
+  --color-neutral-bg: #ede6da;
+
+  --color-ring: #d8452b;
+
+  /*
+   * 字体 token —— 交接文档 §1 五角色，经 `layout.tsx` `next/font/google`
+   * 构建期自托管生成 `--font-caveat`/`--font-noto-serif-sc`/`--font-urbanist`/
+   * `--font-noto-sans-sc`/`--font-space-mono` 五个 CSS 变量（真字体文件随
+   * 构建产物打包，运行时零外部请求），本层只负责按"角色"组合 fallback 链，
+   * 不再退回系统字体栈（leader 已纠正：系统字体降级会让英文风格失真，用户
+   * 已看出区别，不接受此妥协）。
+   *
+   * 中英混排 fallback 顺序（避免中文字被英文专用字体的缺字表"跳字"到默认
+   * 系统字体、也避免数字/英文单词被中文字体的偏粗西文伴生字形带偏）：
+   * - 角色以中文长文本为主（正文/标题）→ 中文字体在前，英文伴生字形本就
+   *   随 Noto 家族一并覆盖，无需额外插入英文字体。
+   * - 角色以英文/数字为主（字标/数字/编号）→ 对应西文字体在前，Noto Sans SC
+   *   仅作"万一混入中文字符"的兜底，不影响西文本身的字重/字宽。
+   */
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
-    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    var(--font-noto-sans-sc), -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Microsoft YaHei", sans-serif;
+  /** 中文标题/展示字体（交接文档：Noto Serif SC，庄重编辑感），全站 h1/h2/h3 默认字体。 */
+  --font-display: var(--font-noto-serif-sc), "Songti SC", "SimSun", serif;
+  /** 英文正文/标签/数字字体（交接文档：Urbanist，几何圆体，"所有数据/数字走这套"）。 */
+  --font-numeric: var(--font-urbanist), var(--font-noto-sans-sc), -apple-system, sans-serif;
+  /** 元信息/编号字体（交接文档：Space Mono），任务号 TASK-xxxx、时间戳等。 */
+  --font-mono: var(--font-space-mono), var(--font-noto-sans-sc), ui-monospace, SFMono-Regular, "Courier New", monospace;
+  /** 英文字标/logotype 专用（交接文档：Caveat 自然钢笔手写体），仅供
+      `Nav.tsx` 品牌区"MediaHub"四个字使用，不用于正文或数字。 */
+  --font-logotype: var(--font-caveat), cursive;
 
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
   --radius-xl: 16px;
+  /** 状态徽标/标签胶囊圆角（旗舰页原型状态 chip 统一 999px）。 */
+  --radius-pill: 999px;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -47,6 +108,13 @@
   --space-8: 32px;
   --space-10: 40px;
   --space-12: 48px;
+
+  /* 阴影（暖墨色投影，替换此前基于 navy #0F172A 的冷色投影） */
+  --shadow-card: 0 1px 2px rgba(32, 28, 22, 0.06), 0 1px 0 rgba(32, 28, 22, 0.04);
+  --shadow-elevated: 0 20px 48px rgba(32, 28, 22, 0.22);
+  --shadow-button-primary: 0 8px 20px rgba(216, 69, 43, 0.28);
+  --shadow-fab: 0 10px 26px rgba(216, 69, 43, 0.4);
+  --shadow-focus-ring: 0 0 0 3px rgba(216, 69, 43, 0.35);
 }
 
 * {
@@ -68,9 +136,30 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* 全站标题默认展示字体（Noto Serif SC 庄重编辑感）——单一全局规则收敛 25 个
+   页面各自的 h1/h2/h3（页面级 CSS 只需管字号/字重，字体角色统一在此）。 */
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+}
+
+/* 元信息/编号（任务号、时间戳等）沿用 Space Mono 等宽角色，页面可选择性挂载
+   `.mono` 类名（如 `TASK-2077`），不强制所有 <code> 使用。 */
+.mono {
+  font-family: var(--font-mono);
+}
+
+/* 数字/英文正文角色（Urbanist 几何圆体降级栈），供强调数值挂载。 */
+.numeric {
+  font-family: var(--font-numeric);
+  font-variant-numeric: tabular-nums;
+}
+
 button,
 input,
-select {
+select,
+textarea {
   font-family: inherit;
 }
 
@@ -86,6 +175,17 @@ button:disabled {
   cursor: not-allowed;
 }
 
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #ddceb3;
+  border-radius: 6px;
+  border: 2px solid var(--color-background);
+}
+
 /* ChatWidget 打字机光标动效（T33，packages/ui-desktop 骨架构建管线仅 tsc，无 CSS
    loader，动效 keyframes 沿用 Nav/BigButton 已确立的"由宿主 app 提供"约定）。 */
 @keyframes mediahub-chat-caret {
@@ -96,6 +196,54 @@ button:disabled {
   50%,
   100% {
     opacity: 0;
+  }
+}
+
+/* ChatWidget bot "正在输入" 三点呼吸动效（与 ui-mobile BigButtonSpinner 同名
+   关键帧语义对齐，端各自 keyframes 定义，样式不跨端共用）。 */
+@keyframes mediahub-chat-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+/* Toast/弹层轻量入场动效，供页面级 module.css 挂载。 */
+@keyframes mediahub-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes mediahub-banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
   }
 }
 

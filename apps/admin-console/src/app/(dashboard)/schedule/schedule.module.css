@@ -25,7 +25,7 @@
 .viewTabs {
   display: flex;
   gap: 4px;
-  background: var(--color-muted, #e8ecf1);
+  background: var(--color-muted, #EDE6DA);
   padding: 4px;
   border-radius: var(--radius-md);
 }
@@ -42,7 +42,7 @@
 }
 
 .viewTabActive {
-  background: var(--color-card, #ffffff);
+  background: var(--color-card, #FFFDF8);
   color: var(--color-foreground);
   font-weight: 700;
 }
@@ -77,13 +77,13 @@
 .warningBanner {
   padding: 10px 16px;
   border-radius: var(--radius-md);
-  background: #fef3c7;
-  color: #b45309;
+  background: var(--color-warning-bg, #F4E6C9);
+  color: var(--color-warning, #A5680C);
   font-size: 13px;
 }
 
 .reviewFlag {
-  color: #b45309;
+  color: var(--color-warning, #A5680C);
   font-weight: 700;
 }
 
@@ -114,13 +114,13 @@
   font-size: 12px;
   padding: 6px 8px;
   border-radius: var(--radius-sm);
-  background: #e0f2fe;
-  color: #0369a1;
+  background: var(--color-info-bg, #DCEBE6);
+  color: var(--color-info, #1F6F5C);
 }
 
 .dutyEntryReview {
-  background: #fef3c7;
-  color: #b45309;
+  background: var(--color-warning-bg, #F4E6C9);
+  color: var(--color-warning, #A5680C);
 }
 
 .conflictList {
@@ -138,8 +138,8 @@
   gap: var(--space-2);
   padding: 8px 10px;
   border-radius: var(--radius-sm);
-  background: var(--color-destructive-bg, #fef2f2);
-  color: var(--color-destructive, #dc2626);
+  background: var(--color-destructive-bg, #F3DDD7);
+  color: var(--color-destructive, #C0392B);
   font-size: 13px;
 }
 
