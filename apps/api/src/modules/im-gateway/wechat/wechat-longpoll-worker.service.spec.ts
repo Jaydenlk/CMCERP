@@ -358,4 +358,133 @@ describe("WechatLongpollWorkerService（编排骨架，真实 PG 租约/游标�
       }
     });
   });
+
+  describe("第二轮返修：3 个 P1 并发正确性缺口（AUDIT-W1-SOL-RE.md，gpt-5.6-sol + sonnet 对抗复审 FAIL(narrow)）", () => {
+    it("[核心/mutation 靶点 P1-a] onModuleDestroy 释放租约超时保护：release() 永不返回时优雅关闭仍必须在超时后正常返回，不挂住进程（同 G65'shutdown 无超时 await'同类坑位）", async () => {
+      const bindingId = await createActiveBinding();
+      class HangingLeaseService implements Pick<WechatPollLeaseService, "claim" | "release"> {
+        async claim(): Promise<boolean> {
+          return true;
+        }
+        release(): Promise<void> {
+          // 永不 resolve/reject —— 模拟关闭瞬间 DB 网络分区，UPDATE 语句既
+          // 不成功也不失败，只是无限期挂起。
+          return new Promise(() => {});
+        }
+      }
+      const apiClient = new FakeApiClient();
+      const worker = new WechatLongpollWorkerService(
+        bindingRepo,
+        new HangingLeaseService() as unknown as WechatPollLeaseService,
+        apiClient as unknown as WechatApiClient,
+        new FakeDedupStore(),
+        new FakeAdapter() as unknown as WechatAdapter,
+      );
+      worker.releaseTimeoutMs = 50; // 测试专用：跳过生产 5s 真实等待
+
+      worker.startLoopFor(bindingId);
+      await wait(80); // 确认循环已真正跑起来（activeLoops 里有条目待 release）
+
+      const watchdogSentinel = Symbol("watchdog-timeout");
+      const watchdog = wait(1000).then(() => watchdogSentinel);
+      const result = await Promise.race([
+        worker.onModuleDestroy().then(() => "destroyed" as const),
+        watchdog,
+      ]);
+
+      // 掏空前（旧代码：裸 `await release().catch(...)`，无超时）：release()
+      // 永不 resolve，`.catch()` 拦不住永久 pending，`Promise.all` 永不完成，
+      // `onModuleDestroy()` 永不返回 —— `Promise.race` 只能等到 1000ms 的
+      // watchdog 胜出，下面这条断言会变红（result === watchdogSentinel）。
+      // 修复后：`releaseTimeoutMs`(50ms) 到点后 `releaseLeaseWithTimeout()`
+      // 主动放弃等待，`onModuleDestroy()` 正常返回，远早于 watchdog。
+      expect(result).toBe("destroyed");
+    });
+
+    it("[核心/mutation 靶点 P1-b] consecutiveFailures 只在整轮迭代真正成功后才清零：claim 持续成功、下游（decrypt/API）持续抛错时计数必须累积到 ERROR 阈值", async () => {
+      const bindingId = await createActiveBinding();
+      class ThrowingApiClient implements Pick<WechatApiClient, "getUpdates"> {
+        async getUpdates(): Promise<WechatGetUpdatesResult> {
+          // 模拟真实下游故障（解密失败/微信 API 报错等）——不是"claim 失败"，
+          // claim 本身在本用例里每轮都会真实成功（同 owner 可重入，见
+          // AUDIT-W1-SOL-RE.md Q3），只有 getUpdates() 之后的环节持续故障。
+          throw new Error("模拟下游持续故障（如 decrypt 失败/微信 API 报错）");
+        }
+      }
+      const apiClient = new ThrowingApiClient();
+      const leaseService = new WechatPollLeaseService(bindingRepo);
+      const worker = new WechatLongpollWorkerService(
+        bindingRepo,
+        leaseService,
+        apiClient as unknown as WechatApiClient,
+        new FakeDedupStore(),
+        new FakeAdapter() as unknown as WechatAdapter,
+      );
+      worker.claimRetryBaseMs = 20;
+      worker.claimRetryJitterMs = 5;
+
+      const errorSpy = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+      try {
+        worker.startLoopFor(bindingId);
+        await wait(300); // ~20~25ms 一次重试，至少 5 次下游失败才能跨过 LOUD_FAILURE_THRESHOLD
+        await worker.stopLoopFor(bindingId);
+
+        // 掏空前（旧代码：claim 成功后无条件清零）：每轮都是"claim 成功
+        // 清零→下游抛错 +1"，consecutiveFailures 永远在 0/1 之间摆动，
+        // 永远到不了阈值 5，这里 loudCalls 恒为 0（红）。
+        // 修复后：claim 成功不再直接清零，下游持续抛错的计数能正确累积，
+        // 触发 ERROR 告警。
+        const loudCalls = errorSpy.mock.calls.filter((args) => String(args[0]).includes("可能需要人工介入排查"));
+        expect(loudCalls.length).toBeGreaterThan(0);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it("[核心/mutation 靶点 P1-c] onModuleDestroy 与在途 reconcile() 竞态：shutdown 后不会用'过期'的 ACTIVE 列表复活新轮询循环", async () => {
+      const bindingId = await createActiveBinding();
+      const apiClient = new FakeApiClient();
+      const worker = buildWorker({ apiClient, dedup: new FakeDedupStore(), adapter: new FakeAdapter() });
+
+      // 人为卡住 reconcile() 内部的 find()，模拟"定时器恰好在 SIGTERM 到达
+      // 前一刻已经触发、find() 已发出但尚未返回"这一自然时序
+      // （AUDIT-W1-SOL-RE.md Q5/c 完整时序推演）。
+      let releaseFind: (() => void) | undefined;
+      const realFind = bindingRepo.find.bind(bindingRepo);
+      const findSpy = jest.spyOn(bindingRepo, "find").mockImplementationOnce(async (...args) => {
+        const rows = await realFind(...args);
+        await new Promise<void>((resolve) => {
+          releaseFind = resolve;
+        });
+        return rows;
+      });
+
+      try {
+        const reconcilePromise = worker.reconcile(); // 卡在 find() 里，尚未走到 for 循环
+        await wait(30); // 确认 find() 已经发出且卡住
+        await worker.onModuleDestroy(); // shutdown 先跑完：shuttingDown=true + activeLoops 清空（此时本就是空的）
+
+        releaseFind?.(); // 放行 find()，reconcile() 的 for 循环这才真正执行（如果没有 shuttingDown 守卫）
+        await reconcilePromise;
+        await wait(150); // 给"如果复活了"的循环留出发起 getUpdates 的时间
+
+        // 掏空前（旧代码：reconcile() 无 shuttingDown 检查）：find() 放行后
+        // 会看到 bindingId 仍是 ACTIVE 且 activeLoops 里没有它（已被
+        // onModuleDestroy 清空），于是 startLoopFor() 复活一条未被任何 abort
+        // 信号关联的新循环，apiClient.calls.length 会 > 0（红）。
+        // 修复后：reconcile() 在 find() 返回后检查到 shuttingDown=true，
+        // 直接放弃，不再复活循环。
+        expect(apiClient.calls.length).toBe(0);
+      } finally {
+        findSpy.mockRestore();
+        // 安全网：mutation 验证（临时移除 shuttingDown 守卫）时 reconcile()
+        // 会真的复活一条无人管的 runLoop() 零延迟热循环——不清理它会在
+        // afterEach cleanupTestData() 期间和它抢真实 DB 连接，甚至让整个
+        // jest 进程因事件循环不空而无法退出。无论断言是否通过都主动收尾，
+        // 不依赖 stopLoopFor() 本身是否完全免疫这条竞态（这正是 f 项登记
+        // 的遗留债务，见 DELIVERY 里的架构债处置）。
+        await worker.stopLoopFor(bindingId).catch(() => undefined);
+      }
+    });
+  });
 });

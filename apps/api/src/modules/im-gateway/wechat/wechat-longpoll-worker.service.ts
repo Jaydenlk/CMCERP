@@ -49,6 +49,33 @@
 //   4. 可观测性：连续失败达到 `LOUD_FAILURE_THRESHOLD` 次后日志从 WARN
 //      升级到 ERROR（"可能需要人工介入排查"），不再有"轮询早就挂了但只在
 //      WARN 日志里悄悄重试、没人会注意到"的静默状态。
+//
+// 🔴 **第二轮返修（AUDIT-W1-SOL-RE.md，gpt-5.6-sol + sonnet 对抗复审 FAIL
+// (narrow) 判定的 3 个新 P1，均已用 mutation 证据验证）**：上面这轮返修本身
+// 关闭了原 P0，但暴露/引入了 3 个并发正确性缺口：
+//   a. `onModuleDestroy()` 的 `leaseService.release()` 无超时保护——全仓
+//      无 `statement_timeout` 等 PG 语句级超时配置，DB 网络分区时这次
+//      UPDATE 的 Promise 永久 pending，`.catch()` 拦不住，会让优雅关闭永久
+//      挂住（同 G65"shutdown 无超时 await"同类坑位）。修：`releaseLease
+//      WithTimeout()` 给每次 release() 套 `Promise.race` 超时（默认 5s，
+//      `releaseTimeoutMs` 可写字段，测试可覆写），超时记 WARN 放行关闭，
+//      不阻塞进程退出——反正即便没释放成功，90s TTL 本身就是兜底。
+//   b. `consecutiveFailures` 此前在 claim 成功后无条件清零——"同 owner 可
+//      重入"意味着只要不是被别的 owner 长期占用租约，claim 几乎总能成功，
+//      于是"claim 成功→下游（解密/API/dedup）抛错"这类真实故障会让计数
+//      永远在 0/1 之间摆动，永远到不了 `LOUD_FAILURE_THRESHOLD`，ERROR
+//      告警对多数真实故障模式完全失效。修：只在整轮迭代真正走到
+//      `decision.kind === "ok"` 分支末尾（claim+解密+API 调用+消息处理+
+//      游标推进全部无异常）才清零；`transient_error` 分支补上计数递增。
+//   c. `onModuleDestroy()` 同步 `activeLoops.clear()` 与在途 `reconcile()`
+//      存在竞态——`reconcile()` 的 `find()` 可能恰好卡在 SIGTERM 到达前一刻
+//      尚未返回，`clearInterval` 只能挡住*未来*的定时器触发，挡不住这次
+//      *已经在途*的调用；`find()` 返回后拿着"过期"的 ACTIVE 列表对每一条都
+//      判定"本进程无活跃循环"（因为 map 已被清空）从而复活未被任何 abort
+//      信号关联的新循环。修：新增 `shuttingDown` 标志，`onModuleDestroy()`
+//      最先置位，`reconcile()` 在 `find()` 前后都检查，为真则直接放弃不再
+//      `startLoopFor()`。
+// 详见 `wt\w1\DELIVERY-W1-P1FIX.md`（mutation 红/绿证据、P2 nit 处置）。
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { Inject } from "@nestjs/common";
@@ -74,15 +101,22 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
       resolve();
       return;
     }
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    // 🔴 P2 nit 顺手修（AUDIT-W1-SOL-RE.md ⑤d）：正常到点完成的路径此前不
+    // 移除 abort listener——同一条 runLoop() 的 `signal` 在整个循环生命周期
+    // 内是同一个对象，长期失败/长期冷却的单条绑定每次 sleep() 都会新增一个
+    // 监听器且从不回收（`AbortSignal` 走 WHATWG `EventTarget`，不会触发
+    // `MaxListenersExceededWarning`，更隐蔽）。两条完成路径（正常到点 /
+    // 被 abort）都显式清理，保证监听器数量不随失败次数增长。
+    let timer: ReturnType<typeof setTimeout>;
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -93,6 +127,12 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
   private readonly instanceId = `${process.pid}-${randomUUID()}`;
   private readonly activeLoops = new Map<string, AbortController>();
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
+
+  /** 🔴 返修 P1-c（AUDIT-W1-SOL-RE.md Q5/⑤c）：`onModuleDestroy()` 最先置
+   * 位为 `true`；`reconcile()` 在 `find()` 前后都检查这个标志，为真就直接
+   * 放弃、不再 `startLoopFor()`——防止在途 reconcile() 在关闭过程中拿着
+   * "过期"的 ACTIVE 列表复活未被任何 abort 信号关联的新循环。 */
+  private shuttingDown = false;
 
   /** claim() 失败/循环内未捕获异常后的重试等待基准（毫秒）——不是走 DI 的
    * 构造参数，是普通可写实例字段：生产环境用默认值，测试可以构造后直接
@@ -108,6 +148,12 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
    * reconciliation"的落地，兜底 claim 重试机制覆盖不到的边缘情况。同上，
    * 测试可直接覆写。 */
   reconcileIntervalMs = 20_000;
+
+  /** 🔴 返修 P1-a（AUDIT-W1-SOL-RE.md Q6/⑤a）：`onModuleDestroy()` 优雅关闭
+   * 时给每次 `leaseService.release()` 套的超时上限（毫秒）——DB 网络分区/
+   * 无响应时放弃等待，记 WARN 后让关闭流程继续，不阻塞进程退出（90s TTL
+   * 本身就是兜底）。同上，不走 DI，测试可直接覆写跳过真实等待。 */
+  releaseTimeoutMs = 5_000;
 
   /** 连续失败达到这个次数后，日志从 WARN 升级为 ERROR（"可能需要人工介入
    * 排查"）——sol"可观测性"要求的落地：偶发失败静默重试即可，持续失败必须
@@ -150,6 +196,11 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
   }
 
   async onModuleDestroy(): Promise<void> {
+    // 🔴 返修 P1-c（AUDIT-W1-SOL-RE.md Q5/⑤c）：必须最先置位——在途的
+    // reconcile() 可能正卡在 `await this.bindingRepo.find(...)`，稍后才会
+    // 检查这个标志；先置位保证它一旦检查就能看到"正在关闭"，不会用查到的
+    // （此时已经"过期"的）ACTIVE 列表去 startLoopFor() 复活新循环。
+    this.shuttingDown = true;
     if (this.reconcileTimer) {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
@@ -166,15 +217,47 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
     // 第2条，已用真实 PG 测试复现，见 spec 文件）。`release()` 只清空自己
     // 持有的租约（`WHERE pollerLeaseOwner = 自己`），不会误清别的 owner
     // 刚抢到的新租约。
-    await Promise.all(
-      bindingIds.map((bindingId) =>
-        this.leaseService.release(bindingId, this.instanceId).catch((error) => {
-          this.logger.error(
-            `[wechat-longpoll] 优雅关闭释放绑定 ${bindingId} 轮询租约失败: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }),
-      ),
-    );
+    // 🔴 返修 P1-a：每次 release() 都套超时（见 `releaseLeaseWithTimeout()`
+    // 注释），DB 故障时不会永久挂住这个 `Promise.all`。
+    await Promise.all(bindingIds.map((bindingId) => this.releaseLeaseWithTimeout(bindingId)));
+  }
+
+  /** 🔴 返修 P1-a（AUDIT-W1-SOL-RE.md Q6/⑤a，同 G65"shutdown 无超时 await"
+   * 同类坑位）：`release()`（`wechat-poll-lease.service.ts`）只是一次裸的
+   * TypeORM `.execute()`——全仓 grep `statement_timeout`/`query_timeout`/
+   * `idle_in_transaction_session_timeout` 零命中，`pg-pool.ts` 唯一相关的
+   * `connectionTimeoutMillis` 只约束"从连接池取空闲连接"这一步，对"连接已
+   * 建立、正在等待一条已发出 SQL 的响应"这种网络分区场景完全不生效。DB
+   * 故障时这次 UPDATE 的 Promise 既不 resolve 也不 reject，`.catch()` 拦不
+   * 住永久 pending，会让 `onModuleDestroy()`/Nest shutdown hook 永久挂住。
+   * 给每次调用套 `Promise.race` 超时：超过 `releaseTimeoutMs`（默认 5s）
+   * 就放弃等待，记 WARN 后让关闭流程正常返回——即便这次没释放成功，Q1 已
+   * 修复的自愈重试机制本身能在 90s TTL 过期后自动接管，不会退化到"永久
+   * 静默"，只是退化到返修前"最多等 90 秒"的行为，可接受。 */
+  private async releaseLeaseWithTimeout(bindingId: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = Symbol("release-timeout");
+    const timeoutPromise = new Promise<typeof timedOut>((resolve) => {
+      timer = setTimeout(() => resolve(timedOut), this.releaseTimeoutMs);
+      timer.unref();
+    });
+    try {
+      const outcome = await Promise.race([
+        this.leaseService.release(bindingId, this.instanceId).then(() => "released" as const),
+        timeoutPromise,
+      ]);
+      if (outcome === timedOut) {
+        this.logger.warn(
+          `[wechat-longpoll] 优雅关闭释放绑定 ${bindingId} 轮询租约超时(${this.releaseTimeoutMs}ms)，放弃等待继续关闭流程，依赖 90s TTL 自然过期兜底（不会退化到永久静默）`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `[wechat-longpoll] 优雅关闭释放绑定 ${bindingId} 轮询租约失败: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private startReconciliationTimer(): void {
@@ -195,7 +278,18 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
    * ACTIVE 绑定无脑调用一次即可，不需要额外去重逻辑（KISS）。公开方法，
    * 供测试直接调用验证，不必等真实定时器触发。 */
   async reconcile(): Promise<void> {
+    if (this.shuttingDown) {
+      return;
+    }
     const bindings = await this.bindingRepo.find({ where: { status: "ACTIVE" } });
+    if (this.shuttingDown) {
+      // 🔴 返修 P1-c（AUDIT-W1-SOL-RE.md Q5/⑤c）：关键窗口——
+      // `onModuleDestroy()` 可能就是在这次 `find()` 等待期间才把
+      // `shuttingDown` 置位并同步清空 `activeLoops`，此时手上这份查询结果
+      // 已经"过期"（即便里面每一条在 DB 里依然真实 ACTIVE），绝不能再据此
+      // `startLoopFor()` 复活未被任何 abort 信号关联的新循环。
+      return;
+    }
     for (const binding of bindings) {
       if (!this.activeLoops.has(binding.id)) {
         this.logger.warn(
@@ -261,7 +355,15 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
           // 释放）后下一次重试会自动成功，无需人工介入重新扫码。
           continue;
         }
-        consecutiveFailures = 0; // 抢占成功，说明 DB/租约系统正常，重置失败计数
+        // 🔴 返修 P1-b（AUDIT-W1-SOL-RE.md Q7-2/⑤b）：此前这里紧跟着一行
+        // `consecutiveFailures = 0`——但"同 owner 可重入"（Q3）意味着只要
+        // 不是被别的 owner 长期占用，claim 几乎总能成功，claim 成功本身
+        // 不能证明"这一轮真的健康"。真正的下游故障（配置错误/解密失败/
+        // API 报错，见下方 catch）会变成"claim 成功清零→下游抛错+1"每轮
+        // 摆动在 0/1 之间，永远到不了 `LOUD_FAILURE_THRESHOLD`，ERROR
+        // 告警对多数真实故障模式完全失效。改为只在整轮迭代真正走到下方
+        // `decision.kind === "ok"` 分支末尾（claim+解密+API 调用+消息处理
+        // +游标推进全部无异常）才清零，claim 成功本身不再直接清零。
 
         if (binding.pollingPausedUntil && binding.pollingPausedUntil.getTime() > Date.now()) {
           await sleep(binding.pollingPausedUntil.getTime() - Date.now(), signal);
@@ -285,6 +387,10 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
           continue;
         }
         if (decision.kind === "transient_error") {
+          // 🔴 返修 P1-b（AUDIT-W1-SOL-RE.md Q7-3）：此前这个分支完全不计
+          // 失败次数——微信 API 持续返回非 -14 错误时会永远静默重试，同样
+          // 到不了 ERROR 告警。
+          consecutiveFailures += 1;
           await sleep(WECHAT_TRANSIENT_ERROR_BACKOFF_MS, signal);
           continue;
         }
@@ -296,6 +402,11 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
         if (result.nextCursor !== undefined && result.nextCursor !== binding.getUpdatesCursor) {
           await this.bindingRepo.update(bindingId, { getUpdatesCursor: result.nextCursor });
         }
+        // 🔴 返修 P1-b：只有走到这里——claim 成功+解密成功+API 调用成功+
+        // 消息处理与游标推进都没抛异常——才算"整轮迭代真正成功完成"，此时
+        // 清零才有意义（真正证明这一轮从头到尾都健康，而不仅仅是抢到了
+        // 租约）。
+        consecutiveFailures = 0;
         // 官方保活姿势=零延迟立即发下一次（不 sleep），见文件头注释。
       } catch (error) {
         // 🔴 sol P0 修复核心之一（续）："claim 失败"之外的任意未捕获异常
