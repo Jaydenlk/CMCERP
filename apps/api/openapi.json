@@ -4015,6 +4015,28 @@
         ]
       }
     },
+    "/api/v1/public/landing/hero": {
+      "get": {
+        "operationId": "public_landing_hero",
+        "parameters": [],
+        "responses": {
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "",
+        "tags": [
+          "public"
+        ]
+      }
+    },
     "/api/v1/public/announcements": {
       "get": {
         "operationId": "public_announcements",
@@ -6500,6 +6522,10 @@
           },
           "primaryCtaHref": {
             "type": "string"
+          },
+          "heroImageUrl": {
+            "type": "string",
+            "nullable": true
           }
         },
         "required": [
@@ -6507,7 +6533,8 @@
           "title",
           "subtitle",
           "primaryCtaLabel",
-          "primaryCtaHref"
+          "primaryCtaHref",
+          "heroImageUrl"
         ]
       },
       "PublicLandingRecruitmentDto": {

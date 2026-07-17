@@ -32,6 +32,9 @@ const LANDING: LandingPublicProjection = {
     subtitle: "记录校园",
     primaryCtaLabel: "了解更多",
     primaryCtaHref: "/about",
+    // G62：默认无 hero 图（`null`）——保持既有 01/06/19/25 号用例的固定数据
+    // 形状不变，hero 图专属场景用独立的 `reader.heroFileId`/`filesService` 驱动。
+    heroImageUrl: null,
   },
   recruitment: {
     enabled: true,
@@ -121,6 +124,11 @@ class PublicTestReader implements PublicProjectionReader {
   // "作品不存在/未公开/无封面"三种情况在真实 SQL reader 里统一归并的行为，
   // 见 `./public.constants.ts` `getWorkCoverFileId()` 接口注释）。
   coverFileIdByWorkId = new Map<string, string>();
+  // G62：`GET /public/landing/hero` 可见性判定——独立于 `landing`，测试按需
+  // 赋值驱动（`null` 模拟"未发布/已发布但无图"两种情况在真实 SQL reader 里
+  // 统一归并的行为，见 `./public.constants.ts` `getLandingHeroFileId()`
+  // 接口注释）。
+  landingHeroFileId: string | null = null;
   fail = false;
   reads = 0;
 
@@ -164,6 +172,12 @@ class PublicTestReader implements PublicProjectionReader {
     this.reads += 1;
     if (this.fail) throw new Error("sql should not leak");
     return this.coverFileIdByWorkId.get(workId) ?? null;
+  }
+
+  async getLandingHeroFileId(): Promise<string | null> {
+    this.reads += 1;
+    if (this.fail) throw new Error("sql should not leak");
+    return this.landingHeroFileId;
   }
 }
 
@@ -482,6 +496,39 @@ describe("PUB-1 public projection", () => {
       .get(`/api/v1/public/works/${PUBLIC_WORK.id}/cover`)
       .expect(404);
     expect(res.body.error.code).toBe("NOT_FOUND");
+  });
+
+  // G62：landing hero 背景图字节投放。
+  it("30 serves the landing hero image bytes with the stored mime type and cache header", async () => {
+    reader.landingHeroFileId = "hero-file-1";
+    filesService.filesById.set("hero-file-1", {
+      mimeType: "image/png",
+      content: Buffer.from("fake-hero-png-bytes"),
+    });
+
+    const res = await request(app.getHttpServer()).get("/api/v1/public/landing/hero").expect(200);
+    expect(res.headers["content-type"]).toMatch(/^image\/png/);
+    expect(res.headers["cache-control"]).toBe("public, max-age=60, must-revalidate");
+    expect(Buffer.from(res.body).toString()).toBe("fake-hero-png-bytes");
+  });
+
+  it("31 returns 404 without touching FilesService when the reader has no landing hero file (never published / published-but-no-image)", async () => {
+    reader.landingHeroFileId = null;
+    const res = await request(app.getHttpServer()).get("/api/v1/public/landing/hero").expect(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
+    expect(filesService.reads).toBe(0);
+  });
+
+  it("32 returns 404 when the reader resolves a hero file id but FilesService cannot find the underlying file (deleted-from-disk edge case)", async () => {
+    reader.landingHeroFileId = "vanished-hero-file-id";
+    const res = await request(app.getHttpServer()).get("/api/v1/public/landing/hero").expect(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("33 exposes heroImageUrl on the landing DTO pointing at the hero route when a hero file id resolves", async () => {
+    reader.landing = { ...LANDING, hero: { ...LANDING.hero, heroImageUrl: "/api/v1/public/landing/hero" } };
+    const res = await request(app.getHttpServer()).get("/api/v1/public/landing").expect(200);
+    expect(res.body.data.hero.heroImageUrl).toBe("/api/v1/public/landing/hero");
   });
 
   it("declares independent published/publicVisible controls with false defaults", () => {

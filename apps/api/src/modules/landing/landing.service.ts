@@ -133,6 +133,18 @@ export class LandingService {
       this.landingRevisionRepo.create(this.toRevisionRow(content.id, nextRevisionNumber, callerId, dto)),
     );
 
+    // G62 次问题修复：hero 图一旦引用进 revision，标记
+    // `entityType="landing_hero"`，使 `FilesService#canDownload()` 放行任意
+    // IC 角色（不仅上传者本人）预览——修复 admin 编辑页换账号（如指导老师）
+    // 看 hero 缩略图真 403 的问题。`entityId` 记录本 revision.id（仅作关联
+    // 记录，`canDownload()` 的 `landing_hero` 分支本身不查 entityId，同
+    // `badge` 先例事实上未必被查询，但保持"entityType/entityId 成对填写"
+    // 的表既有约定）。旧 revision 已引用过的 hero 图不需要反绑定——revision
+    // 不可变，历史图片仍应可被 IC 角色回看。
+    if (dto.hero.heroAssetId) {
+      await this.filesService.bindToEntity(dto.hero.heroAssetId, "landing_hero", revision.id);
+    }
+
     content.draftRevisionId = revision.id;
     const saved = await this.landingContentRepo.save(content);
 

@@ -253,7 +253,7 @@ async function buildPublicHarness(): Promise<ContractHarness<PublicProjectionRea
   const reader: PublicProjectionReader = {
     async getLanding() {
       return {
-        hero: { eyebrow: "精选", title: "媒体中心", subtitle: "记录校园", primaryCtaLabel: "了解更多", primaryCtaHref: "/about" },
+        hero: { eyebrow: "精选", title: "媒体中心", subtitle: "记录校园", primaryCtaLabel: "了解更多", primaryCtaHref: "/about", heroImageUrl: null },
         recruitment: { enabled: false, title: "", body: "", ctaLabel: "", ctaHref: "/", startsAt: null, endsAt: null },
         announcementSection: { enabled: true, heading: "公告", maxItems: 3 },
         featuredWorksSection: { enabled: true, heading: "作品", maxItems: 6 },
@@ -279,6 +279,11 @@ async function buildPublicHarness(): Promise<ContractHarness<PublicProjectionRea
     // G57：本契约测试不覆盖作品封面场景，恒返回 `null`（无封面），同
     // `listWorks()` 恒返回空列表一致的"最小占位实现"处理手法。
     async getWorkCoverFileId() {
+      return null;
+    },
+    // G62：本契约测试不覆盖 landing hero 图场景，恒返回 `null`（无图），同
+    // 上方 `getWorkCoverFileId()` 一致的"最小占位实现"处理手法。
+    async getLandingHeroFileId() {
       return null;
     },
   };

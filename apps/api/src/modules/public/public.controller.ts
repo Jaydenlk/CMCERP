@@ -77,6 +77,24 @@ export class PublicController {
     this.respond(req, res, { data });
   }
 
+  // G62：landing hero 背景图字节投放。匿名、限流，可见性判定见
+  // `public.service.ts` `getLandingHero()`/`public-query.reader.ts`
+  // `getLandingHeroFileId()`（与 `landing()` 同一 published-only 判据，不新
+  // 造规则）。不走 `respond()`（那是给 JSON 信封+ETag 用的，图片字节走独立
+  // 响应路径，同 `workCover()` 一致处理）。
+  @Get("landing/hero")
+  @VisibilityScope("PUBLIC")
+  @ApiOperation({ operationId: "public_landing_hero" })
+  @ApiNotFoundResponse({ type: AppErrorResponseDto })
+  async landingHero(@Req() req: PublicRequest, @Res() res: PublicResponse): Promise<void> {
+    await this.enforceRateLimit(req, res);
+    const hero = await this.publicService.getLandingHero();
+    res.setHeader("Content-Type", hero.mimeType);
+    res.setHeader("Cache-Control", PUBLIC_CACHE_CONTROL);
+    res.status(HttpStatus.OK);
+    res.send(hero.content);
+  }
+
   @Get("announcements")
   @VisibilityScope("PUBLIC")
   @ApiOperation({ operationId: "public_announcements" })

@@ -6,6 +6,8 @@ export class PublicLandingHeroDto {
   @ApiProperty() subtitle!: string;
   @ApiProperty() primaryCtaLabel!: string;
   @ApiProperty() primaryCtaHref!: string;
+  /** G62：hero 背景图匿名可读 URL（指向 `GET /public/landing/hero`）；无图时为 `null`（前端按空态处理）。 */
+  @ApiProperty({ type: String, nullable: true }) heroImageUrl!: string | null;
 }
 
 export class PublicLandingRecruitmentDto {

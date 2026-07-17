@@ -139,8 +139,11 @@ export class FilesService {
   }
 
   /**
-   * G57：供匿名公开投放读取文件字节（当前唯一调用方：
-   * `../public/public.service.ts` 的作品封面公开投放）。
+   * G57：供匿名公开投放读取文件字节（调用方恒为
+   * `../public/public.service.ts`——G57 落地时是 `getWorkCover()` 单一调用
+   * 点；G62 新增 `getLandingHero()` 第二个调用点，同一文件、同一模式：先用
+   * `PublicProjectionReader` 的 published-only 查询判定可见性，再调用本方法
+   * 取字节，不重复发明授权逻辑）。
    *
    * 红线核对：本方法**自身不做任何权限判断**——不是 `canDownload()` 的匿名
    * 版本，也不检查 `entityType`/`entityId`。调用方必须已经在自己的查询层
@@ -148,7 +151,9 @@ export class FilesService {
    * 请求看到"，本方法只负责按 `fileId` 取元数据+字节——与
    * `assertFileExists()`（只校验存在性，不做权限判断）同一职责边界，不是
    * 新发明的授权模型。误用（在未做可见性判定的路径上调用本方法）等同绕过
-   * R9，代码评审须重点核查调用点数量恒为 1。
+   * R9，代码评审须重点核查：调用点必须全部落在 `../public/public.service.ts`
+   * 内，且每个调用点前必须有对应 reader 方法的 published-only 查询兜底
+   * （当前 2 个：`getWorkCoverFileId()`/`getLandingHeroFileId()`）。
    */
   async readForTrustedPublicServing(fileId: string): Promise<DownloadResult | null> {
     const file = await this.uploadedFileRepo.findOneBy({ id: fileId });
@@ -200,6 +205,11 @@ export class FilesService {
     );
   }
 
+  /** G62：与 `../landing/landing.controller.ts` 整个模块 `@VisibilityScope("IC")` 同一判据（`"IC"` 精确 token 匹配 instructor/chair）。 */
+  private isChairOrInstructor(roleCodes: RoleCode[]): boolean {
+    return roleCodes.includes("IC");
+  }
+
   /**
    * R9 细粒度下载权限：上传者本人恒可下载；否则按 `entityType` 复用对应
    * 业务模块既有的粗粒度角色判据（不新发明可见性规则，见各分支注释）。
@@ -241,6 +251,16 @@ export class FilesService {
         // 权限一致（`SELF|DH+|ST`，任意已登录成员皆可见——徽章是公开展示
         // 的荣誉信息，非隐私数据）。
         return true;
+      }
+      case "landing_hero": {
+        // G62：landing 图没有单一"归属人"概念（主席/指导老师共同维护同一
+        // 单例 landing 内容），与其余四类"归属人本人+粗粒度角色"模型不同，
+        // 判据直接等价于"有权编辑 landing"——同
+        // `../landing/landing.controller.ts` 整个模块
+        // `@VisibilityScope("IC")` 一致（包含还未 publish 的草稿图，供
+        // admin 编辑页预览用；不放宽成任意已登录成员，`badge` 的"公开展示
+        // 无隐私"前提在这里不成立——hero 图在 publish 前是未公开草稿）。
+        return this.isChairOrInstructor(caller.roleCodes);
       }
       default:
         return false;

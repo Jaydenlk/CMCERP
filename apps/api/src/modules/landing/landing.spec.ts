@@ -27,6 +27,7 @@ import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { FakeLandingDb, makeFakeRepo } from "./test-support/fake-landing-db";
 import { FilesService } from "../files/files.service";
+import type { UploadedFileEntityType } from "../files/entities/uploaded-file.entity";
 
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { JwtStrategy } from "../auth/strategies/jwt.strategy";
@@ -35,20 +36,43 @@ import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../auth/auth.constants";
 
 const TEST_JWT_SECRET = "landing-spec-test-secret-not-for-production-71a";
 
+interface BindToEntityCall {
+  fileId: string;
+  entityType: UploadedFileEntityType;
+  entityId: string;
+}
+
 interface TestHarness {
   app: INestApplication;
   db: FakeLandingDb;
   jwtService: JwtService;
   existingFileIds: Set<string>;
+  bindToEntityCalls: BindToEntityCall[];
 }
 
-/** 供测试注入的最小 `FilesService` 替身——只实现 `LandingService` 实际调用的 `assertFileExists()`（同真实实现语义：不存在则抛错）。 */
-function makeFakeFilesService(existingFileIds: Set<string>): Pick<FilesService, "assertFileExists"> {
+/**
+ * 供测试注入的最小 `FilesService` 替身——实现 `LandingService` 实际调用的
+ * `assertFileExists()`（同真实实现语义：不存在则抛错）与 `bindToEntity()`
+ * （G62 新增调用：本替身只记录调用参数供断言，不做真实持久化——真实
+ * `FilesService.bindToEntity()` 行为已由 `../files/files.spec.ts` 自己的
+ * 锚定测试覆盖，本文件只需证明 `LandingService` 确实发起了这次调用）。
+ */
+function makeFakeFilesService(
+  existingFileIds: Set<string>,
+  bindToEntityCalls: BindToEntityCall[],
+): Pick<FilesService, "assertFileExists" | "bindToEntity"> {
   return {
     async assertFileExists(fileId: string): Promise<void> {
       if (!existingFileIds.has(fileId)) {
         throw new Error("NOT_FOUND");
       }
+    },
+    async bindToEntity(
+      fileId: string,
+      entityType: UploadedFileEntityType,
+      entityId: string,
+    ): Promise<void> {
+      bindToEntityCalls.push({ fileId, entityType, entityId });
     },
   };
 }
@@ -57,6 +81,7 @@ async function buildTestHarness(): Promise<TestHarness> {
   const db = new FakeLandingDb();
   const redis = new RedisMock();
   const existingFileIds = new Set<string>();
+  const bindToEntityCalls: BindToEntityCall[] = [];
 
   const moduleRef = await Test.createTestingModule({
     imports: [
@@ -75,14 +100,14 @@ async function buildTestHarness(): Promise<TestHarness> {
       { provide: getRepositoryToken(RoleAssignment), useValue: makeFakeRepo(db.roleAssignments) },
       { provide: getRepositoryToken(LandingContent), useValue: makeFakeRepo(db.landingContents) },
       { provide: getRepositoryToken(LandingRevision), useValue: makeFakeRepo(db.landingRevisions) },
-      { provide: FilesService, useValue: makeFakeFilesService(existingFileIds) },
+      { provide: FilesService, useValue: makeFakeFilesService(existingFileIds, bindToEntityCalls) },
     ],
   }).compile();
 
   const app = moduleRef.createNestApplication();
   await app.init();
   const jwtService = moduleRef.get(JwtService);
-  return { app, db, jwtService, existingFileIds };
+  return { app, db, jwtService, existingFileIds, bindToEntityCalls };
 }
 
 async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
@@ -370,6 +395,35 @@ describe("landing 模块（docs/17 §2 LAND-1，全部 3 端点）", () => {
         .send(body)
         .expect(200);
       expect(res.body.revision.heroAssetId).toBe(existingFileId);
+    });
+
+    it("[G62次问题] PATCH 携带 heroAssetId → 调用 FilesService.bindToEntity(fileId, 'landing_hero', revision.id)，使 IC 角色预览不再 403", async () => {
+      const token = await tokenFor(chair);
+      const existingFileId = randomUUID();
+      harness.existingFileIds.add(existingFileId);
+      const body = validBlockBody({
+        hero: { ...validBlockBody().hero, heroAssetId: existingFileId },
+      });
+      const res = await request(harness.app.getHttpServer() as never)
+        .patch("/landing")
+        .set("Authorization", `Bearer ${token}`)
+        .send(body)
+        .expect(200);
+
+      expect(harness.bindToEntityCalls).toEqual([
+        { fileId: existingFileId, entityType: "landing_hero", entityId: res.body.revision.id },
+      ]);
+    });
+
+    it("[G62次问题] PATCH 不携带 heroAssetId（null）→ 不调用 bindToEntity", async () => {
+      const token = await tokenFor(chair);
+      await request(harness.app.getHttpServer() as never)
+        .patch("/landing")
+        .set("Authorization", `Bearer ${token}`)
+        .send(validBlockBody())
+        .expect(200);
+
+      expect(harness.bindToEntityCalls).toEqual([]);
     });
 
     it("[AnnouncementSection.maxItems边界] 1..6 通过；0 与 7 均 400", async () => {

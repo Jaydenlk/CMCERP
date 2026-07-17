@@ -29,6 +29,11 @@ import { UploadedFile } from "../src/modules/files/entities/uploaded-file.entity
 import { BorrowRecord } from "../src/modules/equipment/entities/borrow-record.entity";
 import { TimetableSubmission } from "../src/modules/org/timetable/entities/timetable-submission.entity";
 import { validPngBuffer } from "../src/modules/files/test-support/sample-files";
+// G62：landing hero 图公开投放的真实 SQL WHERE 回归套件——同 G57 作品封面
+// 一致的设计动机（见上方 G40/G57 注释），种子直接写死
+// `SINGLETON_LANDING_CONTENT_ID`（landing 单例固定主键，与服务层
+// `getOrCreateContent()` 用的同一常量），不重新发明该值。
+import { SINGLETON_LANDING_CONTENT_ID } from "../src/modules/landing/entities/landing-content.entity";
 
 // G40（docs/14 台账）— 修复 AUDIT-PUB1.md 问题 #1：public.spec.ts 的 hidden-data
 // 断言（原 07/08/14 号用例）只驱动内存 mock `PublicTestReader`，其过滤逻辑写死在
@@ -174,7 +179,7 @@ describe("Public projection reader (real PostgreSQL)", () => {
     await app.close();
     await dataSource.query(
       `TRUNCATE "announcement_publications", "announcement_revisions", "announcements",
-        "projects", "uploaded_files", "members" CASCADE`,
+        "projects", "landing_contents", "landing_revisions", "uploaded_files", "members" CASCADE`,
     );
   });
 
@@ -284,6 +289,56 @@ describe("Public projection reader (real PostgreSQL)", () => {
       [id, id, content.length, uploaderMemberId],
     );
     return id;
+  }
+
+  // G62：真实 landing revision/content 种子——`landing_revisions` 无 DB 默认
+  // 值的必填列（同实体文件字段一一对应）均给固定占位文案，测试关心的只有
+  // `heroAssetId`/`revisionNumber`/`heroTitle`（后者用于断言 published 内容
+  // 确实来自被 publish 的那一行，而不是意外读到了 draft）。
+  async function seedLandingRevision(options: {
+    createdByMemberId: string;
+    revisionNumber: number;
+    heroAssetId?: string | null;
+    heroTitle?: string;
+  }): Promise<string> {
+    const id = randomUUID();
+    await dataSource.query(
+      `INSERT INTO "landing_revisions" (
+        "id", "landingContentId", "revisionNumber",
+        "heroEyebrow", "heroTitle", "heroSubtitle", "heroPrimaryCtaLabel", "heroPrimaryCtaHref", "heroAssetId",
+        "recruitmentEnabled", "recruitmentTitle", "recruitmentBody", "recruitmentCtaLabel", "recruitmentCtaHref",
+        "announcementSectionEnabled", "announcementSectionHeading", "announcementSectionMaxItems",
+        "featuredWorksSectionEnabled", "featuredWorksSectionHeading", "featuredWorksSectionMaxItems",
+        "footerContactText", "footerLinks", "createdByMemberId"
+      ) VALUES (
+        $1, $2, $3,
+        'Eyebrow', $4, 'Hero Subtitle', 'CTA', '/about', $5,
+        false, '', '', '', '/',
+        false, '', 1,
+        false, '', 1,
+        '', '[]'::jsonb, $6
+      )`,
+      [
+        id,
+        SINGLETON_LANDING_CONTENT_ID,
+        options.revisionNumber,
+        options.heroTitle ?? "Hero Title",
+        options.heroAssetId ?? null,
+        options.createdByMemberId,
+      ],
+    );
+    return id;
+  }
+
+  async function seedLandingContent(options: {
+    draftRevisionId: string;
+    publishedRevisionId: string | null;
+  }): Promise<void> {
+    await dataSource.query(
+      `INSERT INTO "landing_contents" ("id", "draftRevisionId", "publishedRevisionId")
+       VALUES ($1, $2, $3)`,
+      [SINGLETON_LANDING_CONTENT_ID, options.draftRevisionId, options.publishedRevisionId],
+    );
   }
 
   it("01 excludes a PUBLISHED-but-publicVisible=false announcement from the real SQL list", async () => {
@@ -601,5 +656,96 @@ describe("Public projection reader (real PostgreSQL)", () => {
       .get(`/api/v1/public/works/${randomUUID()}/cover`)
       .expect(404);
     expect(res.body.error.code).toBe("NOT_FOUND");
+  });
+
+  // =========================================================================
+  // G62：landing hero 背景图（landing 宣传页主视觉）。
+  //
+  // mutation 自证说明（交付文档 DELIVERY-LANDING-HERO.md 逐句登记，此处仅点
+  // 出）：若有人删掉 `public-query.reader.ts` `getLandingHeroFileId()` SQL 的
+  // `c."publishedRevisionId" IS NOT NULL`（改成直接读
+  // `c."draftRevisionId"`，或去掉该 WHERE 条件退化成"随便捞一行"），本文件
+  // 第 35/36 条（草稿 hero 图必须 404，不得真返回图片字节）必红：会从 404
+  // 变成 200 并真的把还未发布的草稿 hero 图字节吐给匿名访客。
+  // =========================================================================
+
+  it("34 returns heroImageUrl pointing at the real hero route, and that route serves the exact uploaded bytes, when the published revision has a hero image", async () => {
+    const memberId = await seedMember();
+    const heroFileId = await seedUploadedFile(memberId);
+    const publishedRevisionId = await seedLandingRevision({
+      createdByMemberId: memberId,
+      revisionNumber: 1,
+      heroAssetId: heroFileId,
+      heroTitle: "Published Hero",
+    });
+    await seedLandingContent({ draftRevisionId: publishedRevisionId, publishedRevisionId });
+
+    const landingRes = await request(app.getHttpServer()).get("/api/v1/public/landing").expect(200);
+    expect(landingRes.body.data.hero.heroImageUrl).toBe("/api/v1/public/landing/hero");
+
+    const heroRes = await request(app.getHttpServer()).get("/api/v1/public/landing/hero").expect(200);
+    expect(heroRes.headers["content-type"]).toMatch(/^image\/png/);
+    expect(Buffer.from(heroRes.body).equals(validPngBuffer())).toBe(true);
+  });
+
+  it("35 [SECURITY] 404s both /public/landing and /public/landing/hero when landing has never been published, even though the (only) draft revision has a real uploaded hero image", async () => {
+    const memberId = await seedMember();
+    const heroFileId = await seedUploadedFile(memberId);
+    const draftRevisionId = await seedLandingRevision({
+      createdByMemberId: memberId,
+      revisionNumber: 1,
+      heroAssetId: heroFileId,
+      heroTitle: "HIDDEN Unpublished Draft Hero",
+    });
+    await seedLandingContent({ draftRevisionId, publishedRevisionId: null });
+
+    const landingRes = await request(app.getHttpServer()).get("/api/v1/public/landing").expect(404);
+    expect(landingRes.body.error.code).toBe("NOT_FOUND");
+    expect(JSON.stringify(landingRes.body)).not.toContain("HIDDEN");
+
+    const heroRes = await request(app.getHttpServer()).get("/api/v1/public/landing/hero").expect(404);
+    expect(heroRes.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("36 [SECURITY] never leaks the draft's unpublished hero image bytes: published revision has no image, a newer unpublished draft revision has a real uploaded image (real SQL WHERE, real disk read)", async () => {
+    const memberId = await seedMember();
+    const heroFileId = await seedUploadedFile(memberId);
+    const publishedRevisionId = await seedLandingRevision({
+      createdByMemberId: memberId,
+      revisionNumber: 1,
+      heroAssetId: null,
+      heroTitle: "Published Hero Without Image",
+    });
+    const draftRevisionId = await seedLandingRevision({
+      createdByMemberId: memberId,
+      revisionNumber: 2,
+      heroAssetId: heroFileId,
+      heroTitle: "HIDDEN Draft Hero With Unpublished Image",
+    });
+    await seedLandingContent({ draftRevisionId, publishedRevisionId });
+
+    const landingRes = await request(app.getHttpServer()).get("/api/v1/public/landing").expect(200);
+    expect(landingRes.body.data.hero.heroImageUrl).toBeNull();
+    expect(landingRes.body.data.hero.title).toBe("Published Hero Without Image");
+    expect(JSON.stringify(landingRes.body)).not.toContain("HIDDEN");
+
+    const heroRes = await request(app.getHttpServer()).get("/api/v1/public/landing/hero").expect(404);
+    expect(heroRes.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("37 returns heroImageUrl null and 404s the hero route when the published revision has no hero image and there is no draft image either", async () => {
+    const memberId = await seedMember();
+    const publishedRevisionId = await seedLandingRevision({
+      createdByMemberId: memberId,
+      revisionNumber: 1,
+      heroAssetId: null,
+    });
+    await seedLandingContent({ draftRevisionId: publishedRevisionId, publishedRevisionId });
+
+    const landingRes = await request(app.getHttpServer()).get("/api/v1/public/landing").expect(200);
+    expect(landingRes.body.data.hero.heroImageUrl).toBeNull();
+
+    const heroRes = await request(app.getHttpServer()).get("/api/v1/public/landing/hero").expect(404);
+    expect(heroRes.body.error.code).toBe("NOT_FOUND");
   });
 });

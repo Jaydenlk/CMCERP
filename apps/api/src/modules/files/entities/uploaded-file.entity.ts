@@ -17,11 +17,22 @@
 //     已登记，不在本卡自行打通，STOP 条件已核对不构成"需大改实体"，因为
 //     根本没有改实体，只是不提供写入口）。
 //   - `badge`              → `Badge.iconAttachment`（徽章图标）
+//   - `landing_hero`       → `LandingRevision.heroAssetId`（G62 landing 宣传
+//     页 hero 背景图）。可见性判据与其余四类不同：不是"归属人本人恒可见"
+//     模型（landing 图没有单一归属人），而是"IC 角色（chair/instructor）
+//     恒可见"——同 `../../landing/landing.controller.ts` 整个模块
+//     `@VisibilityScope("IC")` 一致判据（有权编辑 landing 的账号才能预览
+//     hero 缩略图，含还未 publish 的草稿图，供 admin 编辑页预览用；公众端
+//     匿名查看已发布 hero 图走独立的
+//     `../../public/public.controller.ts` `GET public/landing/hero`，不经过
+//     本表鉴权）。绑定时机见 `../../landing/landing.service.ts`
+//     `updateContent()` 调用 `bindToEntity()`。
 export type UploadedFileEntityType =
   | "borrow_record"
   | "timetable_submission"
   | "recruitment_application"
-  | "badge";
+  | "badge"
+  | "landing_hero";
 
 import {
   Column,
@@ -70,7 +81,7 @@ export class UploadedFile {
   /** 关联业务实体类型，可空——上传时未必已知归属（先传后引用，见《任务卡》C-4）。 */
   @Column({
     type: "enum",
-    enum: ["borrow_record", "timetable_submission", "recruitment_application", "badge"],
+    enum: ["borrow_record", "timetable_submission", "recruitment_application", "badge", "landing_hero"],
     enumName: "uploaded_file_entity_type_enum",
     nullable: true,
   })

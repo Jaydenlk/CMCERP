@@ -1651,6 +1651,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/landing/hero": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["public_landing_hero"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/announcements": {
         parameters: {
             query?: never;
@@ -2328,6 +2344,7 @@ export interface components {
             subtitle: string;
             primaryCtaLabel: string;
             primaryCtaHref: string;
+            heroImageUrl: string | null;
         };
         PublicLandingRecruitmentDto: {
             enabled: boolean;
@@ -5204,6 +5221,25 @@ export interface operations {
                     "application/json": components["schemas"]["PublicLandingResponseDto"];
                 };
             };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppErrorResponseDto"];
+                };
+            };
+        };
+    };
+    public_landing_hero: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -464,5 +464,49 @@ describe("FilesController（《任务卡》C-4 本地磁盘上传）", () => {
 
       expect(res.status).toBe(403);
     });
+
+    // G62 次问题：landing hero 图片 admin 预览 403 修复——见
+    // `files.service.ts` `canDownload()` `landing_hero` 分支、
+    // `../landing/landing.service.ts` `updateContent()` 的 `bindToEntity()`
+    // 调用。判据同 `../landing/landing.controller.ts` 整个模块
+    // `@VisibilityScope("IC")`（chair/instructor 恒可见，非上传者亦可）。
+    it("[正常，G62次问题修复] landing_hero 类型文件：非上传者的指导老师（IC）预览 → 200", async () => {
+      harness = await buildTestHarness();
+      const chair = makeMember({ baseRole: "chair" });
+      const instructor = makeMember({ baseRole: "instructor" });
+      harness.db.members.push(chair, instructor);
+      const { fileId } = await uploadAs(harness, chair.id);
+      const fileRow = harness.db.uploadedFiles.find((f) => f.id === fileId)!;
+      fileRow.entityType = "landing_hero";
+      fileRow.entityId = randomUUID();
+
+      const token = await issueToken(harness.jwtService, instructor.id);
+      const res = await request(harness.app.getHttpServer())
+        .get(`/files/${fileId}`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+    });
+
+    it("[异常] landing_hero 类型文件：非 IC 角色（部长/干事）预览 → 403 FORBIDDEN_VISIBILITY，不放宽成任意成员可下载", async () => {
+      harness = await buildTestHarness();
+      const chair = makeMember({ baseRole: "chair" });
+      const departmentHead = makeMember({ baseRole: "department_head" });
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(chair, departmentHead, staff);
+      const { fileId } = await uploadAs(harness, chair.id);
+      const fileRow = harness.db.uploadedFiles.find((f) => f.id === fileId)!;
+      fileRow.entityType = "landing_hero";
+      fileRow.entityId = randomUUID();
+
+      for (const bystander of [departmentHead, staff]) {
+        const token = await issueToken(harness.jwtService, bystander.id);
+        const res = await request(harness.app.getHttpServer())
+          .get(`/files/${fileId}`)
+          .set("Authorization", `Bearer ${token}`);
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe("FORBIDDEN_VISIBILITY");
+      }
+    });
   });
 });

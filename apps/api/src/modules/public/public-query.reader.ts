@@ -27,7 +27,7 @@ export class TypeOrmPublicProjectionReader implements PublicProjectionReader {
 
   async getLanding(): Promise<LandingPublicProjection | null> {
     const rows = await this.dataSource.query(
-      `SELECT r."heroEyebrow" AS "heroEyebrow", r."heroTitle" AS "heroTitle", r."heroSubtitle" AS "heroSubtitle", r."heroPrimaryCtaLabel" AS "heroPrimaryCtaLabel", r."heroPrimaryCtaHref" AS "heroPrimaryCtaHref", r."recruitmentEnabled" AS "recruitmentEnabled", r."recruitmentTitle" AS "recruitmentTitle", r."recruitmentBody" AS "recruitmentBody", r."recruitmentCtaLabel" AS "recruitmentCtaLabel", r."recruitmentCtaHref" AS "recruitmentCtaHref", r."recruitmentStartsAt" AS "recruitmentStartsAt", r."recruitmentEndsAt" AS "recruitmentEndsAt", r."announcementSectionEnabled" AS "announcementSectionEnabled", r."announcementSectionHeading" AS "announcementSectionHeading", r."announcementSectionMaxItems" AS "announcementSectionMaxItems", r."featuredWorksSectionEnabled" AS "featuredWorksSectionEnabled", r."featuredWorksSectionHeading" AS "featuredWorksSectionHeading", r."featuredWorksSectionMaxItems" AS "featuredWorksSectionMaxItems", r."footerContactText" AS "footerContactText", r."footerLinks" AS "footerLinks" FROM "landing_contents" c INNER JOIN "landing_revisions" r ON r."id" = c."publishedRevisionId" WHERE c."id" = $1 AND c."publishedRevisionId" IS NOT NULL`,
+      `SELECT r."heroEyebrow" AS "heroEyebrow", r."heroTitle" AS "heroTitle", r."heroSubtitle" AS "heroSubtitle", r."heroPrimaryCtaLabel" AS "heroPrimaryCtaLabel", r."heroPrimaryCtaHref" AS "heroPrimaryCtaHref", r."heroAssetId" AS "heroAssetId", r."recruitmentEnabled" AS "recruitmentEnabled", r."recruitmentTitle" AS "recruitmentTitle", r."recruitmentBody" AS "recruitmentBody", r."recruitmentCtaLabel" AS "recruitmentCtaLabel", r."recruitmentCtaHref" AS "recruitmentCtaHref", r."recruitmentStartsAt" AS "recruitmentStartsAt", r."recruitmentEndsAt" AS "recruitmentEndsAt", r."announcementSectionEnabled" AS "announcementSectionEnabled", r."announcementSectionHeading" AS "announcementSectionHeading", r."announcementSectionMaxItems" AS "announcementSectionMaxItems", r."featuredWorksSectionEnabled" AS "featuredWorksSectionEnabled", r."featuredWorksSectionHeading" AS "featuredWorksSectionHeading", r."featuredWorksSectionMaxItems" AS "featuredWorksSectionMaxItems", r."footerContactText" AS "footerContactText", r."footerLinks" AS "footerLinks" FROM "landing_contents" c INNER JOIN "landing_revisions" r ON r."id" = c."publishedRevisionId" WHERE c."id" = $1 AND c."publishedRevisionId" IS NOT NULL`,
       ["00000000-0000-4000-8000-000000000001"],
     );
     const row = rows[0] as RawRow | undefined;
@@ -39,6 +39,10 @@ export class TypeOrmPublicProjectionReader implements PublicProjectionReader {
         subtitle: requiredString(row.heroSubtitle),
         primaryCtaLabel: requiredString(row.heroPrimaryCtaLabel),
         primaryCtaHref: requiredString(row.heroPrimaryCtaHref),
+        // G62：`row.heroAssetId` 来自本方法自身的 published-only JOIN（上面
+        // WHERE 已限定 `publishedRevisionId IS NOT NULL`），故此处直接判空
+        // 拼 URL 天然只会指向"已发布"的 hero 图，不会泄露草稿。
+        heroImageUrl: row.heroAssetId ? "/api/v1/public/landing/hero" : null,
       },
       recruitment: {
         enabled: Boolean(row.recruitmentEnabled),
@@ -116,6 +120,20 @@ export class TypeOrmPublicProjectionReader implements PublicProjectionReader {
     )) as RawRow[];
     const coverAssetId = rows[0]?.coverAssetId;
     return coverAssetId ? requiredString(coverAssetId) : null;
+  }
+
+  // G62：`GET /public/landing/hero` 的唯一可见性判定入口——与 `getLanding()`
+  // 同一 published-only JOIN（`landing_contents.publishedRevisionId IS NOT
+  // NULL`），只多取一列 `heroAssetId`。未发布过、或已发布但该 revision 未设
+  // hero 图，均返回 `null`（调用方 `public.service.ts` 统一转 404，见
+  // `./public.constants.ts` `getLandingHeroFileId()` 接口注释）。
+  async getLandingHeroFileId(): Promise<string | null> {
+    const rows = (await this.dataSource.query(
+      `SELECT r."heroAssetId" AS "heroAssetId" FROM "landing_contents" c INNER JOIN "landing_revisions" r ON r."id" = c."publishedRevisionId" WHERE c."id" = $1 AND c."publishedRevisionId" IS NOT NULL`,
+      ["00000000-0000-4000-8000-000000000001"],
+    )) as RawRow[];
+    const heroAssetId = rows[0]?.heroAssetId;
+    return heroAssetId ? requiredString(heroAssetId) : null;
   }
 
   private mapAnnouncement(row: RawRow): AnnouncementPublicProjection {

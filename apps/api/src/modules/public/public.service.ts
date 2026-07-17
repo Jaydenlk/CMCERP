@@ -12,7 +12,8 @@ function internalError(): HttpException {
   return appHttpError(500, "INTERNAL_ERROR", "系统开小差了，请稍后再试");
 }
 
-export interface WorkCoverFile {
+/** G57 引入、G62 复用——公开投放的原始文件字节，不走 `json()`/ETag 信封。 */
+export interface PublicBinaryAsset {
   mimeType: string;
   content: Buffer;
 }
@@ -23,8 +24,9 @@ export class PublicService {
     @Inject(PUBLIC_PROJECTION_READER)
     private readonly reader: PublicProjectionReader,
     // G57：字节读取复用 `FilesService.readForTrustedPublicServing()`——本服务
-    // 已在 `getWorkCover()` 里用 `reader.getWorkCoverFileId()` 完成可见性判定
-    // （查询层过滤，R9），`FilesService` 侧不重复判断权限。
+    // 已在 `getWorkCover()`/`getLandingHero()`（G62 新增）里分别用
+    // `reader.getWorkCoverFileId()`/`reader.getLandingHeroFileId()` 完成可见性
+    // 判定（查询层过滤，R9），`FilesService` 侧不重复判断权限。
     private readonly filesService: FilesService,
   ) {}
 
@@ -73,10 +75,27 @@ export class PublicService {
   // `getAnnouncement()` 一致处理，不进查询层）；找不到可见封面（作品不存在/
   // 未公开/无封面）统一 404，不区分——`reader.getWorkCoverFileId()` 已把这
   // 三种情况合并成同一个 `null` 返回值（见该接口注释），本方法不重新拆分。
-  async getWorkCover(id: string): Promise<WorkCoverFile> {
+  async getWorkCover(id: string): Promise<PublicBinaryAsset> {
     if (!UUID_PATTERN.test(id)) throw notFound();
     try {
       const fileId = await this.reader.getWorkCoverFileId(id);
+      if (!fileId) throw notFound();
+      const file = await this.filesService.readForTrustedPublicServing(fileId);
+      if (!file) throw notFound();
+      return { mimeType: file.file.mimeType, content: file.content };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      throw internalError();
+    }
+  }
+
+  // G62：`GET /public/landing/hero`。可见性判定完全委托
+  // `reader.getLandingHeroFileId()`（published-only JOIN，见该方法注释）——
+  // 未发布过、已发布但无图，均统一 404，不区分（同 `getWorkCover()` 一致
+  // 处理手法，防止侧信道探测 landing 发布状态）。
+  async getLandingHero(): Promise<PublicBinaryAsset> {
+    try {
+      const fileId = await this.reader.getLandingHeroFileId();
       if (!fileId) throw notFound();
       const file = await this.filesService.readForTrustedPublicServing(fileId);
       if (!file) throw notFound();

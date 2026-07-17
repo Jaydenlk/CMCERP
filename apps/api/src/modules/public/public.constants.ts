@@ -8,6 +8,14 @@ export interface LandingPublicProjection {
     subtitle: string;
     primaryCtaLabel: string;
     primaryCtaHref: string;
+    /**
+     * G62：hero 背景图（landing 宣传页主视觉）匿名可读 URL；无图或图片未随
+     * 当前 published revision 一并发布时为 `null`（前端按空态处理，不得
+     * 渲染破图）。指向本模块新增的 `GET /public/landing/hero`，不是
+     * `GET /files/:id`（后者恒需 JWT，匿名 landing 访客拿不到 token，同
+     * `WorkPublicProjection.coverImageUrl` 一致处理手法，见下）。
+     */
+    heroImageUrl: string | null;
   };
   recruitment: {
     enabled: boolean;
@@ -64,6 +72,20 @@ export interface PublicProjectionReader {
    * 404，不区分，防止侧信道探测哪个条件不满足）。
    */
   getWorkCoverFileId(workId: string): Promise<string | null>;
+  /**
+   * G62：`GET /public/landing/hero` 的可见性判定——与 `getLanding()` 同一
+   * 条件（`landing_contents.publishedRevisionId IS NOT NULL`，即"取当前
+   * 已发布 revision"，不新造规则）取该 revision 的 `heroAssetId`；未发布
+   * 过、或已发布但该 revision 未设置 hero 图，均返回 `null`（调用方统一
+   * 404，不区分——防止侧信道探测"landing 未发布"还是"已发布但无图"）。
+   *
+   * **安全关键**：landing 是单例草稿/发布两态（`LandingContent.
+   * draftRevisionId` vs `publishedRevisionId`），主席可能已经在 `PATCH
+   * /landing` 里给 draft revision 挂了 heroAssetId 但还没 `POST
+   * /landing/publish`——本方法必须只读 `publishedRevisionId` 指向的行，
+   * 绝不读 `draftRevisionId`，否则会把未发布的草稿图片匿名泄露出去。
+   */
+  getLandingHeroFileId(): Promise<string | null>;
 }
 
 export const PUBLIC_CACHE_CONTROL = "public, max-age=60, must-revalidate";
