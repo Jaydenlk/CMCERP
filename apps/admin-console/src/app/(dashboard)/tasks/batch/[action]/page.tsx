@@ -1,12 +1,16 @@
 "use client";
 
 // 批量派发页 —— 《任务卡》T14 交付物，《架构》§4.3 深链批量判据落地。
+// 波B 批次8（B-TASK-BFF #19/#20）接线：`/api/tasks/batch-token`、
+// `/api/tasks/batch-dispatch` 均已切真实端点（G48），页面本身零改动
+// （BFF 层响应形状保持一致），仅本文件头部注释与 `handleSubmit()` 内
+// 响应体解包（真实响应无 `data` 外层包裹）随之更新。
 //
 // 硬约束（任务卡"禁止触碰清单"）：本页必须接收并校验 Bot 生成的一次性深链
 // `token`（query 参数），无效/失效 token 一律拦截并展示"链接已失效"（边界
-// 场景②固定文案，任务卡 line 728/1543）。校验请求打给真实 mock 端点
-// `/api/tasks/batch-token`，不在前端本地硬编码"看起来正确"的 token 白名单——
-// token 的有效性判定权在后端（mock 层忠实复刻）。
+// 场景②固定文案，任务卡 line 728/1543）。校验请求打给真实
+// `GET /tasks/batch-token`，不在前端本地硬编码"看起来正确"的 token 白名单——
+// token 的有效性判定权在后端。
 import { Suspense, useEffect, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { Button, Table, type TableColumn } from "@mediahub/ui-desktop";
@@ -84,7 +88,7 @@ function BatchActionPageInner(): React.ReactElement {
       return;
     }
     const body = await res.json();
-    setResult(body.data);
+    setResult(body);
     setState("done");
   }
 
