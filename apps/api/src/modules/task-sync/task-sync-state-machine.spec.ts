@@ -277,7 +277,7 @@ describe("TaskSync durable domain", () => {
       ]);
     });
 
-    it("joins an outbox run through both runId and bindingId", () => {
+    it("joins an outbox run through its full reconciliation identity", () => {
       const joins = getMetadataArgsStorage().joinColumns.filter(
         (candidate) => candidate.target === SyncOutbox && candidate.propertyName === "run",
       );
@@ -289,6 +289,7 @@ describe("TaskSync durable domain", () => {
       ).toEqual([
         { name: "runId", referencedColumnName: "id" },
         { name: "bindingId", referencedColumnName: "bindingId" },
+        { name: "generation", referencedColumnName: "candidateGeneration" },
       ]);
     });
 

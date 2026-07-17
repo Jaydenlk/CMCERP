@@ -9,6 +9,7 @@ import {
 } from "typeorm";
 import { TaskSyncBinding } from "./task-sync-binding.entity";
 import { SyncBatch } from "./sync-batch.entity";
+import { SyncSnapshot } from "./sync-snapshot.entity";
 
 export type SyncRunScope = "full" | "document" | "bitable";
 export const SYNC_RUN_SCOPES: readonly SyncRunScope[] = ["full", "document", "bitable"];
@@ -48,7 +49,16 @@ export const SYNC_RUN_STATUSES: readonly SyncRunStatus[] = [
   "chk_sync_run_finished_time",
   `("status" IN ('pending', 'processing') AND "finishedAt" IS NULL) OR ("status" IN ('succeeded', 'failed', 'conflicted') AND "finishedAt" IS NOT NULL)`,
 )
+@Check(
+  "chk_sync_run_reconciliation_generations",
+  '"baseGeneration" >= 0 AND "candidateGeneration" > 0 AND "candidateGeneration" > "baseGeneration"',
+)
 @Index("uq_sync_runs_id_binding", ["id", "bindingId"], { unique: true })
+@Index(
+  "uq_sync_runs_reconciliation_identity",
+  ["id", "bindingId", "candidateGeneration"],
+  { unique: true },
+)
 @Index("idx_sync_runs_binding_started", ["bindingId", "startedAt"])
 @Index("idx_sync_runs_status", ["status"])
 export class SyncRun {
@@ -64,6 +74,27 @@ export class SyncRun {
     foreignKeyConstraintName: "FK_sync_runs_bindingId",
   })
   binding!: TaskSyncBinding;
+
+  @Column({ type: "int" })
+  readonly baseGeneration!: number;
+
+  @Column({ type: "uuid" })
+  readonly candidateSnapshotId!: string;
+
+  @Column({ type: "int" })
+  readonly candidateGeneration!: number;
+
+  @ManyToOne(() => SyncSnapshot, { onDelete: "RESTRICT" })
+  @JoinColumn([
+    {
+      name: "candidateSnapshotId",
+      referencedColumnName: "id",
+      foreignKeyConstraintName: "FK_sync_runs_candidate_snapshot_identity",
+    },
+    { name: "bindingId", referencedColumnName: "bindingId" },
+    { name: "candidateGeneration", referencedColumnName: "generation" },
+  ])
+  candidateSnapshot!: SyncSnapshot;
 
   @Column({ type: "uuid", nullable: true }) batchId!: string | null;
   @ManyToOne(() => SyncBatch, { onDelete: "RESTRICT", nullable: true })

@@ -110,9 +110,10 @@ export class SyncOutbox {
     {
       name: "runId",
       referencedColumnName: "id",
-      foreignKeyConstraintName: "FK_sync_outbox_run_binding",
+      foreignKeyConstraintName: "FK_sync_outbox_run_identity",
     },
     { name: "bindingId", referencedColumnName: "bindingId" },
+    { name: "generation", referencedColumnName: "candidateGeneration" },
   ])
   run!: SyncRun;
 

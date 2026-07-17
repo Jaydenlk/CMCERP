@@ -16,6 +16,10 @@ import {
   TASK_SYNC_TERMINAL_FAILURE_SINK,
   type TaskSyncTerminalFailureSink,
 } from "./task-sync-terminal-failure.sink";
+import {
+  TASK_SYNC_SUCCESS_SINK,
+  type TaskSyncSuccessSink,
+} from "./task-sync-success.sink";
 
 const TASK_SYNC_OUTBOX_RECOVERY_MAX_BATCHES = 10;
 
@@ -35,6 +39,8 @@ export class TaskSyncOutboxRecoveryService
     private readonly config: TaskSyncWorkerConfig,
     @Inject(TASK_SYNC_TERMINAL_FAILURE_SINK)
     private readonly terminalFailures: TaskSyncTerminalFailureSink,
+    @Inject(TASK_SYNC_SUCCESS_SINK)
+    private readonly successes: TaskSyncSuccessSink,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -103,6 +109,9 @@ export class TaskSyncOutboxRecoveryService
       if (batch.length < this.config.recoveryBatchSize) break;
     }
     await this.terminalFailures.reconcileMissedTerminalFailures(
+      this.config.recoveryBatchSize,
+    );
+    await this.successes.reconcileMissedSuccessfulRuns(
       this.config.recoveryBatchSize,
     );
     if (recoveredCount > 0 || wakeups.length > 0) {
