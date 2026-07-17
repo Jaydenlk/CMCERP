@@ -4216,6 +4216,89 @@
           "public"
         ]
       }
+    },
+    "/api/v1/wechat-binding/qrcode": {
+      "post": {
+        "operationId": "WechatBindingController_startBindSession",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "WechatBinding"
+        ]
+      }
+    },
+    "/api/v1/wechat-binding/qrcode/{sessionId}/status": {
+      "get": {
+        "operationId": "WechatBindingController_pollBindStatus",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "verifyCode",
+            "required": false,
+            "in": "query",
+            "description": "need_verify_code 状态下重试携带的配对数字",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "WechatBinding"
+        ]
+      }
+    },
+    "/api/v1/wechat-binding/me": {
+      "get": {
+        "operationId": "WechatBindingController_getMine",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "WechatBinding"
+        ]
+      }
+    },
+    "/api/v1/wechat-binding/{id}": {
+      "delete": {
+        "operationId": "WechatBindingController_revoke",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "WechatBinding"
+        ]
+      }
     }
   },
   "info": {

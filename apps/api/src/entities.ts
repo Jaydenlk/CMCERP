@@ -76,6 +76,7 @@ import { SyncSnapshot } from "./modules/task-sync/entities/sync-snapshot.entity"
 import { SyncBatch } from "./modules/task-sync/entities/sync-batch.entity";
 import { SyncIncident } from "./modules/task-sync/entities/sync-incident.entity";
 import { SyncConflictResolution } from "./modules/task-sync/entities/sync-conflict-resolution.entity";
+import { MemberWechatBinding } from "./modules/im-gateway/wechat/entities/member-wechat-binding.entity";
 
 export const ALL_ENTITIES = [
   Member,
@@ -161,4 +162,6 @@ export const ALL_ENTITIES = [
   SyncBatch,
   SyncIncident,
   SyncConflictResolution,
+  // W1 新增（微信个人号 ClawBot 网关，docs/26 §W1"扫码即绑定"）：
+  MemberWechatBinding,
 ] as const;
