@@ -1,0 +1,300 @@
+/* landing/ 模块样式 —— G56。消费 globals.css 既有设计令牌，不引入新色值
+   （docs/15 §3 样式纪律），组合自 privacy.module.css / notification-rules.module.css /
+   tasks/[id]/detail.module.css 三处既有先例的 class 语言，不另起视觉体系。 */
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.subtitle {
+  font-size: 13px;
+  color: var(--color-muted-foreground);
+  margin: 0;
+}
+
+.statusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.statusMeta {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+.dirtyHint {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-warning-strong, #8a5a00);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  padding: var(--space-8);
+}
+
+.sectionTitle {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.sectionHint {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+  margin: 4px 0 0;
+}
+
+.sectionHeaderRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+}
+
+@media (max-width: 720px) {
+  .grid2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.helperText {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+  margin: 0;
+}
+
+.fieldError {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-destructive);
+  margin: 0;
+}
+
+.input,
+.textarea {
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  font-size: 13px;
+  background: var(--color-card);
+  color: var(--color-foreground);
+  min-height: 40px;
+}
+
+.textarea {
+  resize: vertical;
+  min-height: 64px;
+  font-family: inherit;
+}
+
+.fileInput {
+  font-size: 12px;
+}
+
+.checkboxLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 32px;
+  white-space: nowrap;
+}
+
+.heroPreviewBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-muted);
+  max-width: 420px;
+}
+
+.heroPreviewImg {
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  border-radius: var(--radius-md);
+  display: block;
+}
+
+.heroPreviewFallback {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+  margin: 0;
+}
+
+.heroPreviewActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.heroAssetId {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.footerLinkList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.footerLinkRow {
+  display: grid;
+  grid-template-columns: 1fr 2fr auto;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+@media (max-width: 720px) {
+  .footerLinkRow {
+    grid-template-columns: 1fr;
+  }
+}
+
+.formActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.loading {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.errorBanner {
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  background: var(--color-destructive-bg);
+  color: var(--color-destructive);
+  font-size: 13px;
+}
+
+.messageBanner {
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+}
+
+.messageBanner[data-tone="success"] {
+  background: var(--color-success-bg, #e5f0e7);
+  color: var(--color-success, #2c7a4b);
+}
+
+.messageBanner[data-tone="error"] {
+  background: var(--color-destructive-bg, #f3ddd7);
+  color: var(--color-destructive, #c0392b);
+}
+
+.forbidden {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 64px 24px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.forbiddenTitle {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-foreground);
+  margin: 0;
+}
+
+/* 发布确认——同 tasks/[id]/detail.module.css .modal* 既有先例，token 完全一致。 */
+.modalOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(20, 17, 13, 0.5);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modalCard {
+  width: min(460px, 94vw);
+  background: var(--color-card);
+  border-radius: var(--radius-xl);
+  overflow: hidden;
+  box-shadow: var(--shadow-elevated);
+}
+
+.modalHeader {
+  padding: 20px 22px 6px;
+}
+
+.modalTitle {
+  font-size: 18px;
+  font-weight: 900;
+  font-family: var(--font-display);
+  color: var(--color-foreground);
+}
+
+.modalSubtitle {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--color-muted-foreground);
+  margin: 6px 0 0;
+}
+
+.modalFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 22px 20px;
+}
