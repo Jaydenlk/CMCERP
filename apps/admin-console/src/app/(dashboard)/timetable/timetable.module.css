@@ -1,0 +1,266 @@
+/* 课表管理 —— D1-TIMETABLE 交付物。与 org.module.css/schedule.module.css 同一视觉
+   语言：CSS 变量全部消费 `apps/admin-console/src/app/globals.css` 已声明的设计令牌
+   （`--color-*`/`--radius-*`/`--space-*`），不引入新色值/新组件库（docs/15 §3 样式纪律）。 */
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.title {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.subtitle {
+  color: var(--color-muted-foreground);
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-card);
+}
+
+.sectionTitle {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.sectionHint {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+  margin: -8px 0 0;
+  line-height: 1.6;
+}
+
+.filters {
+  display: flex;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.filterField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+.filterField select,
+.filterField input {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  font-size: 13px;
+  min-width: 150px;
+  background: var(--color-card);
+  color: var(--color-foreground);
+}
+
+.filterField input[type="number"] {
+  min-width: 90px;
+}
+
+/* 代填时段行编辑器 */
+.slotRows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.slotRow {
+  display: grid;
+  grid-template-columns: 100px 90px 90px 140px 1fr 32px;
+  gap: var(--space-3);
+  align-items: end;
+}
+
+.slotRow label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+}
+
+.slotRow select,
+.slotRow input {
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  font-size: 13px;
+  background: var(--color-card);
+  color: var(--color-foreground);
+  width: 100%;
+}
+
+.removeRowButton {
+  height: 32px;
+  width: 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-card);
+  color: var(--color-destructive, #c0392b);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.removeRowButton:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.addRowButton {
+  align-self: flex-start;
+  background: none;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-accent, #d8452b);
+  cursor: pointer;
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.primaryButton {
+  padding: 9px 20px;
+  border-radius: var(--radius-md);
+  border: none;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.primaryButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.messageBanner {
+  padding: 10px 16px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.messageBanner[data-tone="success"] {
+  background: var(--color-success-bg, #e5f0e7);
+  color: var(--color-success, #2c7a4b);
+}
+
+.messageBanner[data-tone="error"] {
+  background: var(--color-destructive-bg, #f3ddd7);
+  color: var(--color-destructive, #c0392b);
+}
+
+.messageBanner[data-tone="warning"] {
+  background: var(--color-warning-bg, #f4e6c9);
+  color: var(--color-warning-strong, #8a5a00);
+}
+
+.errorText {
+  color: var(--color-destructive, #c0392b);
+  font-size: 12px;
+  margin: 0;
+}
+
+.loading {
+  padding: 32px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+  font-size: 13px;
+}
+
+/* 周视图：7 列网格，每列一天（同 schedule.module.css .weekGrid 视觉语言）。 */
+.weekGrid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: var(--space-3);
+}
+
+.dayColumn {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  min-height: 96px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  background: var(--color-background);
+}
+
+.dayLabel {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-muted-foreground);
+}
+
+.slotChip {
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-info-bg, #dcebe6);
+  color: var(--color-info, #1f6f5c);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.slotChipUnconfirmed {
+  background: var(--color-warning-bg, #f4e6c9);
+  color: var(--color-warning-strong, #8a5a00);
+}
+
+.slotChipHour {
+  font-family: var(--font-numeric);
+  font-weight: 700;
+}
+
+.slotChipMeta {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.emptyDay {
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+  opacity: 0.7;
+}
+
+.forbidden {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
