@@ -1,29 +1,37 @@
 .header {
-  padding: var(--space-12) var(--space-5) var(--space-8);
-  background: linear-gradient(180deg, #fff7ed 0%, var(--color-background) 100%);
+  padding: 64px 6vw 56px;
+  background: linear-gradient(180deg, #f9f2e6 0%, var(--color-background) 100%);
 }
 
 .headerInner {
-  max-width: var(--container-max);
+  max-width: var(--container-narrow);
   margin: 0 auto;
+  text-align: center;
+}
+
+.eyebrow {
+  font: 600 12px var(--font-mono);
+  letter-spacing: 0.2em;
+  color: var(--color-primary);
+  text-transform: uppercase;
 }
 
 .title {
-  font-size: 32px;
-  font-weight: 800;
+  font: 900 clamp(32px, 5vw, 52px) / 1.15 var(--font-display);
   color: var(--color-foreground);
-  margin-bottom: var(--space-3);
+  margin: 12px 0 0;
 }
 
 .description {
-  font-size: 16px;
-  color: var(--color-muted-foreground);
-  max-width: 640px;
-  line-height: 1.7;
+  font: 400 16px / 1.7 var(--font-sans);
+  color: var(--color-muted);
+  max-width: 560px;
+  margin: 14px auto 0;
 }
 
 .reasonsSection {
-  padding: var(--space-8) var(--space-5);
+  background: var(--color-why-bg);
+  padding: 8px 6vw 80px;
 }
 
 .reasonsInner {
@@ -31,40 +39,8 @@
   margin: 0 auto;
 }
 
-.reasonsList {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.reasonItem {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-4) var(--space-5);
-  background: var(--color-card);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-.reasonTitle {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--color-foreground);
-}
-
-.reasonDescription {
-  font-size: 14px;
-  color: var(--color-muted-foreground);
-  line-height: 1.6;
-}
-
 .ctaSection {
-  padding: var(--space-16) var(--space-5);
-  background: var(--color-muted);
+  padding: var(--space-20) 6vw;
   text-align: center;
 }
 
@@ -74,8 +50,7 @@
 }
 
 .ctaHeading {
-  font-size: 26px;
-  font-weight: 800;
+  font: 900 clamp(26px, 3.6vw, 40px) / 1.15 var(--font-display);
   color: var(--color-foreground);
-  margin-bottom: var(--space-6);
+  margin-bottom: var(--space-8);
 }

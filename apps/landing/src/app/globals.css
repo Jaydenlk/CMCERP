@@ -1,38 +1,91 @@
 /*
- * 设计令牌 —— ui-ux-pro-max 技能诊断产出（见任务交付报告"两技能诊断记录"）。
- * 配色选取暖色调（珊瑚橙主色 + 深炭灰底），区别于 admin-console 的企业级
- * navy/blue 配色（那套面向"部长/管理层批量与全局操作"的高信息密度后台场景，
- * landing 面向陌生访客的第一印象是"有活力的创作型学生组织"，需要更强的视觉
- * 感染力，同一套配色不适合两种截然不同的场景，故不复用 admin-console 令牌）。
- * 字体沿用系统字体栈（同 T09/T14 既有决定：《架构》§7 未登记字体 CDN 域名，
- * 系统字体零外部请求、无 FOIT/FOUT，且中文界面下系统字体渲染质量已足够）。
+ * 设计令牌 —— landing 视觉收口（波G），单一权威来源 = 设计稿
+ * `新项目前端功能页面/landing 招新.dc.html`（旗舰原型，本卡主基准）+
+ * `移动端-landing招新.dc.html`（移动端基准）+《MediaHub 设计交接文档》§1/§2
+ * （视觉基座 1b Warm Editorial：暖纸+朱红）。色值逐一比对取自这两份原型，
+ * 与 packages/ui-mobile/src/tokens.ts 的 Warm Editorial 色值保持一致
+ * （同一视觉语言的两处独立声明——landing 不消费 ui-mobile 包，避免与
+ * apps/mobile-portal 产生跨端依赖；也不改动 packages/ui-desktop，那是
+ * waveG-admin 线在改的另一套 token 源，两不相扰）。
+ *
+ * 字体角色对照交接文档 §1：中文标题=Noto Serif SC，英文正文/数字=Urbanist，
+ * 中文正文=Noto Sans SC，元信息/编号=Space Mono，英文字标(logotype)=Caveat。
+ * 本文件不引入 next/font/google 网络字体依赖（同 packages/ui-mobile 既有决定，
+ * 见该文件头注释：worktree/CI 构建倾向离线，构建期网络字体请求在无网环境会
+ * 让 `pnpm build` 不确定失败）——改用系统字体栈按 衬线/无衬线/等宽/手写体
+ * 角色降级，保留同一视觉性格，待项目引入自托管字体资产时再切换。
  */
 :root {
-  --color-primary: #ea580c;
-  --color-primary-hover: #c2410c;
+  /* 品牌 · 朱红 */
+  --color-primary: #d8452b;
+  --color-primary-hover: #c73f24;
+  --color-primary-dark: #a5341f;
   --color-on-primary: #ffffff;
-  --color-accent: #0891b2;
-  --color-accent-hover: #0e7490;
-  --color-background: #fffaf5;
-  --color-foreground: #1c1917;
-  --color-card: #ffffff;
-  --color-muted: #f5efe8;
-  --color-muted-foreground: #78716c;
-  --color-border: #e7e0d8;
-  --color-destructive: #dc2626;
-  --color-destructive-bg: #fef2f2;
-  --color-ring: #ea580c;
-  --color-dark-surface: #1c1917;
-  --color-dark-foreground: #fafaf9;
 
+  /* 强调色 */
+  --color-accent-gold: #c9a24b;
+  --color-accent-ember: #e8814f;
+  --color-accent-teal: #1f6f5c;
+
+  /* 语义色（跨方向系统约束：永远配文字；warning 视觉权重弱于 danger） */
+  --color-success: #2c7a4b;
+  --color-success-bg: #e5f0e7;
+  --color-info: #1f6f5c;
+  --color-info-bg: #dcebe6;
+  --color-warning: #a5680c;
+  --color-warning-bg: #f4e6c9;
+  --color-danger: #c0392b;
+  --color-danger-bg: #f3ddd7;
+
+  /* 纸面 / 墨色 */
+  --color-background: #f4eee4;
+  --color-surface: #fffdf8;
+  --color-foreground: #201c16;
+  --color-muted: #6b6053;
+  --color-muted-soft: #7a6e5b;
+  --color-border: #e5dacb;
+  --color-border-dashed: #d8c4a0;
+  --color-placeholder: #e5dacb;
+
+  /* why 区块暖底 */
+  --color-why-bg: #efe7d8;
+
+  /* 深色区块（宣言 / 页脚 / 弹层） */
+  --color-dark-surface: #1a1712;
+  --color-dark-surface-raised: #2a2319;
+  --color-dark-border: #3a3128;
+  --color-dark-foreground: #f4ead8;
+  --color-dark-muted: #c9bca6;
+  --color-dark-muted-2: #8a7f6b;
+
+  /*
+   * 字体角色 —— 真字体，`next/font/google` 自托管（`app/fonts.ts`），
+   * 运行时零外部请求。角色映射逐条取自《MediaHub 设计交接文档》§字体系统，
+   * 不做系统字体替代（leader 纠正记录：曾误用系统字体栈降级，被用户看出
+   * 英文字体不对，已改回真字体，见 `app/fonts.ts` 头注释）。
+   *
+   * 中英混排 fallback 顺序：`--font-sans`（中文正文角色）把 Urbanist
+   * （英文正文/标签/数字字体）排在 Noto Sans SC 之前——CSS font-family
+   * 是逐字符匹配，西文字符命中 Urbanist，Urbanist 未覆盖的 CJK 字符自动
+   * 回退到 Noto Sans SC，两种文字各自用其设计字体渲染，不需要手动拆
+   * span。`--font-display`（中文标题角色）headings 在设计稿里是纯中文
+   * 短语，不叠加 Urbanist，直接用 Noto Serif SC（含自带西文配对字形）。
+   */
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
-    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    var(--next-font-urbanist), var(--next-font-noto-sans-sc), "PingFang SC",
+    "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-display:
+    var(--next-font-noto-serif-sc), "Songti SC", "SimSun", Georgia, serif;
+  --font-numeric: var(--next-font-urbanist), "Segoe UI", sans-serif;
+  --font-mono: var(--next-font-space-mono), ui-monospace, "Courier New", monospace;
+  /* 英文字标(logotype) —— 仅用于 MediaHub 字标，不用于正文/数字。 */
+  --font-script: var(--next-font-caveat), cursive;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
   --radius-lg: 16px;
-  --radius-xl: 24px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -45,12 +98,23 @@
   --space-12: 48px;
   --space-16: 64px;
   --space-20: 80px;
+  --space-24: 96px;
 
-  --container-max: 1120px;
+  --container-max: 1180px;
+  --container-narrow: 900px;
+
+  --ease-editorial: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --shadow-card: 0 1px 2px rgba(32, 28, 22, 0.06), 0 1px 0 rgba(32, 28, 22, 0.04);
+  --shadow-button: 0 8px 20px rgba(216, 69, 43, 0.28);
+  --shadow-modal: 0 30px 80px rgba(0, 0, 0, 0.4);
 }
 
 * {
   box-sizing: border-box;
+}
+
+* {
+  min-width: 0;
 }
 
 html,
@@ -66,10 +130,7 @@ body {
   font-size: 16px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
-}
-
-* {
-  min-width: 0;
+  overflow-x: hidden;
 }
 
 img {
@@ -84,7 +145,7 @@ select {
 }
 
 a {
-  color: var(--color-accent);
+  color: var(--color-primary);
 }
 
 button {
@@ -92,7 +153,7 @@ button {
 }
 
 :focus-visible {
-  outline: 3px solid var(--color-ring);
+  outline: 3px solid var(--color-primary);
   outline-offset: 2px;
 }
 
@@ -101,4 +162,48 @@ h2,
 h3,
 p {
   margin: 0;
+}
+
+/* 全局纸张颗粒纹理 —— 与设计稿 `grain` 图层等效的静态实现（原型用 sc-if 开关，
+   生产态直接常驻，同一质感，无需 JS 状态）：低透明度 feTurbulence 噪点叠加，
+   强调"暖编辑"纸感，不承载任何内容语义。 */
+.grainOverlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+  opacity: 0.05;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='140'%20height='140'%3E%3Cfilter%20id='n'%3E%3CfeTurbulence%20type='fractalNoise'%20baseFrequency='0.8'%20numOctaves='2'%20stitchTiles='stitch'/%3E%3C/filter%3E%3Crect%20width='100%25'%20height='100%25'%20filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+@keyframes heroUp {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes scrollCue {
+  0%,
+  100% {
+    transform: translate(-50%, 0);
+    opacity: 0.6;
+  }
+  50% {
+    transform: translate(-50%, 7px);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

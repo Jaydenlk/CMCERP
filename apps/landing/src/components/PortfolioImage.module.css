@@ -2,22 +2,20 @@
   width: 100%;
   aspect-ratio: 4 / 3;
   object-fit: cover;
-  border-radius: var(--radius-md);
-  background: var(--color-muted);
+  background: var(--color-placeholder);
 }
 
 .fallback {
   width: 100%;
   aspect-ratio: 4 / 3;
-  border-radius: var(--radius-md);
-  background: var(--color-muted);
-  border: 1px dashed var(--color-border);
+  background: var(--color-placeholder);
+  border-bottom: 1px dashed var(--color-border-dashed);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  color: var(--color-muted-foreground);
+  color: var(--color-muted);
 }
 
 .fallbackIcon {

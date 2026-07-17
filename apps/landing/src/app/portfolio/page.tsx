@@ -18,7 +18,8 @@ export default function PortfolioPage(): React.ReactElement {
       <main>
         <section className={styles.header}>
           <div className={styles.headerInner}>
-            <h1 className={styles.title}>作品墙</h1>
+            <p className={styles.eyebrow}>作品墙 · 全部作品</p>
+            <h1 className={styles.title}>我们拍过的浙理</h1>
             <p className={styles.description}>
               摄影部与视频部历年产出的活动记录、宣传片与创意作品，均来自真实校园活动的第一手拍摄与剪辑。
             </p>

@@ -1,6 +1,6 @@
 .header {
-  padding: var(--space-12) var(--space-5) var(--space-8);
-  background: linear-gradient(180deg, #fff7ed 0%, var(--color-background) 100%);
+  padding: 64px 6vw 48px;
+  background: linear-gradient(180deg, #f9f2e6 0%, var(--color-background) 100%);
 }
 
 .headerInner {
@@ -8,22 +8,28 @@
   margin: 0 auto;
 }
 
+.eyebrow {
+  font: 600 12px var(--font-mono);
+  letter-spacing: 0.2em;
+  color: var(--color-primary);
+  text-transform: uppercase;
+}
+
 .title {
-  font-size: 32px;
-  font-weight: 800;
+  font: 900 clamp(32px, 5vw, 52px) / 1.15 var(--font-display);
   color: var(--color-foreground);
-  margin-bottom: var(--space-3);
+  margin: 12px 0 0;
 }
 
 .description {
-  font-size: 16px;
-  color: var(--color-muted-foreground);
+  font: 400 16px / 1.7 var(--font-sans);
+  color: var(--color-muted);
   max-width: 640px;
-  line-height: 1.7;
+  margin-top: 14px;
 }
 
 .gridSection {
-  padding: var(--space-8) var(--space-5) var(--space-16);
+  padding: var(--space-8) 6vw var(--space-16);
 }
 
 .gridInner {
@@ -32,13 +38,13 @@
 }
 
 .stateText {
-  color: var(--color-muted-foreground);
+  color: var(--color-muted);
   font-size: 15px;
 }
 
 .ctaSection {
-  padding: var(--space-12) var(--space-5);
-  background: var(--color-muted);
+  padding: var(--space-12) 6vw;
+  background: var(--color-why-bg);
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -47,8 +53,7 @@
 }
 
 .ctaText {
-  font-size: 17px;
-  font-weight: 600;
+  font: 700 17px var(--font-display);
   color: var(--color-foreground);
 }
 

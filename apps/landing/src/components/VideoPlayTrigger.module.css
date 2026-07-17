@@ -1,0 +1,97 @@
+.trigger {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  border-radius: 50%;
+  border: none;
+  background: rgba(216, 69, 43, 0.92);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.trigger:hover,
+.trigger:focus-visible {
+  background: var(--color-primary);
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(20, 17, 13, 0.84);
+  backdrop-filter: blur(5px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5vw;
+}
+
+.modal {
+  width: min(720px, 92vw);
+  background: var(--color-dark-surface);
+  border: 1px solid var(--color-dark-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #0e0c09;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--color-dark-muted);
+  padding: 24px;
+  text-align: center;
+}
+
+.stagePlay {
+  width: 70px;
+  height: 70px;
+  border-radius: 50%;
+  background: rgba(216, 69, 43, 0.92);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+
+.stageTitle {
+  font: 600 14px var(--font-sans);
+  color: var(--color-dark-foreground);
+}
+
+.stageBody {
+  font: 400 12px / 1.6 var(--font-sans);
+  color: var(--color-dark-muted-2);
+  max-width: 440px;
+}
+
+.modalFooter {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 16px;
+}
+
+.closeButton {
+  padding: 8px 18px;
+  border-radius: 9px;
+  background: var(--color-dark-surface-raised);
+  border: 1px solid var(--color-dark-border);
+  color: var(--color-dark-foreground);
+  font: 700 13px var(--font-sans);
+}
+
+.closeButton:hover,
+.closeButton:focus-visible {
+  border-color: var(--color-primary);
+}
