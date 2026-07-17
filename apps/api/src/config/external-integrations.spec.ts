@@ -159,7 +159,7 @@ describe("resolveExternalIntegrationsConfig", () => {
 
   it.each([
     ["LLM_PROVIDER", "openai"],
-    ["GLM_MODEL", "glm-5.2"],
+    ["GLM_MODEL", "glm-4"],
     ["GLM_ENDPOINT_MODE", "legacy"],
     ["TASK_SYNC_TIMEZONE", "UTC"],
     ["TASK_SYNC_CRON", "0 2 * * *"],
@@ -171,6 +171,16 @@ describe("resolveExternalIntegrationsConfig", () => {
     ).toThrow(name);
   });
 
+  it.each(["glm-5.1", "glm-5.2"])(
+    "accepts GLM_MODEL=%s (Coding Plan 服务端把 glm-5.1 请求自动升级到 glm-5.2 回包；两个值都允许显式配置)",
+    (model) => {
+      const config = resolveExternalIntegrationsConfig(
+        envWith({ GLM_MODEL: model }),
+      );
+      expect(config.glm.model).toBe(model);
+    },
+  );
+
   it.each(["not-a-url", "ftp://example.com/api", "//example.com/api"])(
     "rejects invalid or non-HTTP GLM_BASE_URL %s",
     (value) => {
@@ -180,79 +190,60 @@ describe("resolveExternalIntegrationsConfig", () => {
     },
   );
 
-  it("rejects the STOPPED anthropic Coding endpoint in production", () => {
-    expect(() =>
-      resolveExternalIntegrationsConfig(
+  // GLM 端点不再按 NODE_ENV 区分"标准端点"与"Coding Plan 端点"并分别放行——
+  // 两者都是官方支持的合法调用方式，配置层只做基本合法性校验（见
+  // external-integrations.ts resolveGlmIntegrationConfig 顶部注释）。
+  // 以下用例在多个 NODE_ENV 下断言"不抛错"，正是为了在有人重新引入
+  // 环境判断的硬闸门时使这些用例变红（mutation 防回归）。
+  it.each([undefined, "development", "production", "test"])(
+    "allows the Coding Plan Anthropic Messages endpoint in any NODE_ENV=%s",
+    (nodeEnv) => {
+      const config = resolveExternalIntegrationsConfig(
         envWith({
-          NODE_ENV: "production",
+          NODE_ENV: nodeEnv,
           GLM_ENDPOINT_MODE: "anthropic",
           GLM_BASE_URL: "https://open.bigmodel.cn/api/anthropic/",
         }),
-      ),
-    ).toThrow("GLM_ENDPOINT_MODE");
-  });
+      );
+      expect(config.glm.endpointMode).toBe("anthropic");
+      expect(config.glm.baseUrl.toString()).toBe(
+        "https://open.bigmodel.cn/api/anthropic/",
+      );
+    },
+  );
 
-  it("rejects the STOPPED Coding OpenAI endpoint in production", () => {
-    expect(() =>
-      resolveExternalIntegrationsConfig(
+  it.each([undefined, "development", "production", "test"])(
+    "allows the Coding Plan OpenAI-compatible endpoint in any NODE_ENV=%s",
+    (nodeEnv) => {
+      const config = resolveExternalIntegrationsConfig(
         envWith({
-          NODE_ENV: "production",
+          NODE_ENV: nodeEnv,
           GLM_ENDPOINT_MODE: "openai",
           GLM_BASE_URL: "https://open.bigmodel.cn/api/coding/paas/v4/",
         }),
-      ),
-    ).toThrow("GLM_BASE_URL");
-  });
+      );
+      expect(config.glm.endpointMode).toBe("openai");
+      expect(config.glm.baseUrl.toString()).toBe(
+        "https://open.bigmodel.cn/api/coding/paas/v4/",
+      );
+    },
+  );
 
-  it.each([undefined, "development"])(
-    "rejects anthropic outside test when NODE_ENV=%s",
+  it.each([undefined, "development", "production", "test"])(
+    "allows any well-formed GLM_BASE_URL in any NODE_ENV=%s (no fixed endpoint allowlist)",
     (nodeEnv) => {
-      expect(() =>
-        resolveExternalIntegrationsConfig(
-          envWith({
-            NODE_ENV: nodeEnv,
-            GLM_ENDPOINT_MODE: "anthropic",
-            GLM_BASE_URL: "https://open.bigmodel.cn/api/anthropic/",
-          }),
-        ),
-      ).toThrow("GLM_ENDPOINT_MODE");
+      const config = resolveExternalIntegrationsConfig(
+        envWith({
+          NODE_ENV: nodeEnv,
+          GLM_ENDPOINT_MODE: "openai",
+          GLM_BASE_URL: "https://example.test/api/v4/",
+        }),
+      );
+      expect(config.glm.baseUrl.toString()).toBe(
+        "https://example.test/api/v4/",
+      );
     },
   );
-
-  it.each([
-    [undefined, "https://example.test/api/v4/"],
-    ["development", "https://open.bigmodel.cn/api/coding/paas/v4/"],
-    ["production", "https://open.bigmodel.cn/api/anthropic/"],
-  ])(
-    "rejects non-standard GLM_BASE_URL outside test (NODE_ENV=%s, URL=%s)",
-    (nodeEnv, baseUrl) => {
-      expect(() =>
-        resolveExternalIntegrationsConfig(
-          envWith({
-            NODE_ENV: nodeEnv,
-            GLM_ENDPOINT_MODE: "openai",
-            GLM_BASE_URL: baseUrl,
-          }),
-        ),
-      ).toThrow("GLM_BASE_URL");
-    },
-  );
-
-  it.each([
-    ["openai", "https://example.test/api/v4/"],
-    ["anthropic", "https://example.test/api/anthropic/"],
-  ])("allows %s simulator endpoints only in test", (endpointMode, baseUrl) => {
-    const config = resolveExternalIntegrationsConfig(
-      envWith({
-        NODE_ENV: "test",
-        GLM_ENDPOINT_MODE: endpointMode,
-        GLM_BASE_URL: baseUrl,
-      }),
-    );
-
-    expect(config.glm.endpointMode).toBe(endpointMode);
-    expect(config.glm.baseUrl.toString()).toBe(baseUrl);
-  });
 
   it("trims non-secret identifiers without changing the strict values", () => {
     const config = resolveExternalIntegrationsConfig(

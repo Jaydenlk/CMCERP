@@ -7,7 +7,7 @@ import {
 
 export interface ExternalGlmConfig {
   readonly provider: "glm";
-  readonly model: "glm-5.1";
+  readonly model: "glm-5.1" | "glm-5.2";
   readonly endpointMode: "openai" | "anthropic";
   readonly apiKey: string;
   readonly baseUrl: URL;
@@ -98,9 +98,6 @@ export interface NotificationEmailDeliveryConfig {
   readonly fromEmail: string;
 }
 
-const VERIFIED_GLM_BASE_URL = new URL(
-  "https://open.bigmodel.cn/api/paas/v4/",
-).toString();
 const VERIFIED_FEISHU_BASE_URL = "https://open.feishu.cn/open-apis/";
 const VERIFIED_RESEND_BASE_URL = "https://api.resend.com/";
 
@@ -246,6 +243,15 @@ function resendBaseUrl(env: NodeJS.ProcessEnv): string {
   return href;
 }
 
+/**
+ * GLM 端点/协议只做基本合法性校验（URL 格式、协议枚举、模型枚举、必填非空），
+ * 不再区分"标准按量端点"与"Coding Plan 端点"并按环境分别放行——两者都是官方
+ * 支持的合法调用方式，账户/套餐可用性由运行期请求结果（HTTP 状态码、业务
+ * `code`）反映，不属于配置层职责。`GLM_ENDPOINT_MODE` 与 `GLM_BASE_URL`
+ * 必须成对匹配同一协议族（`openai` 对应 `chat/completions` 请求/响应形状，
+ * `anthropic` 对应 Messages 形状，见 `glm.provider.ts`），配错会在首次真实
+ * 请求时因响应形状不符而报错，属于运行期问题，不在构造期拦截。
+ */
 export function resolveGlmIntegrationConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): ExternalGlmConfig {
@@ -253,22 +259,14 @@ export function resolveGlmIntegrationConfig(
     "openai",
     "anthropic",
   ] as const);
-  const isTest = env.NODE_ENV === "test";
-  if (!isTest && endpointMode !== "openai") {
-    throw new Error(
-      "外部集成配置 GLM_ENDPOINT_MODE 在非测试环境只允许 openai",
-    );
-  }
   const baseUrl = httpUrl(env, "GLM_BASE_URL");
-  if (!isTest && baseUrl.toString() !== VERIFIED_GLM_BASE_URL) {
-    throw new Error(
-      "外部集成配置 GLM_BASE_URL 在非测试环境只允许已验证的标准 API 端点",
-    );
-  }
   const baseUrlHref = baseUrl.toString();
   return Object.freeze({
     provider: exact(env, "LLM_PROVIDER", ["glm"] as const),
-    model: exact(env, "GLM_MODEL", ["glm-5.1"] as const),
+    // 官方套餐主推模型已升级到 glm-5.2，历史请求体传 glm-5.1 会被服务端自动
+    // 升级并在响应 `model` 字段回显 glm-5.2；两个值都允许显式配置，避免
+    // 配置写 5.1、实际服务 5.2 的认知偏差（见 docs/03 §3.3、docs/20）。
+    model: exact(env, "GLM_MODEL", ["glm-5.1", "glm-5.2"] as const),
     endpointMode,
     apiKey: required(env, "GLM_API_KEY"),
     get baseUrl(): URL {
