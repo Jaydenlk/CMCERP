@@ -59,6 +59,10 @@ export default function HomePage(): React.ReactElement {
       <BigButton variant="secondary" onClick={() => router.push("/equipment")}>
         设备借还
       </BigButton>
+      {/* D1-TIMETABLE：docs\12 §7.2"mobile-portal 增加'我的课表'页面"入口。 */}
+      <BigButton variant="secondary" onClick={() => router.push("/timetable")}>
+        我的课表
+      </BigButton>
       {/* T33：系统级 ChatBot"总入口"（PRD §4.8），首页固定入口，干事高频场景可随时唤起。 */}
       <BigButton variant="secondary" onClick={() => router.push("/assistant")}>
         MediaHub 助手
