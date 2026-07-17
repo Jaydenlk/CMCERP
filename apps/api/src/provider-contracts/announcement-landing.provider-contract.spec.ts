@@ -276,6 +276,11 @@ async function buildPublicHarness(): Promise<ContractHarness<PublicProjectionRea
     async listWorks() {
       return { data: [], total: 0 };
     },
+    // G57：本契约测试不覆盖作品封面场景，恒返回 `null`（无封面），同
+    // `listWorks()` 恒返回空列表一致的"最小占位实现"处理手法。
+    async getWorkCoverFileId() {
+      return null;
+    },
   };
   const redis = new RedisMock();
   await redis.flushall();
@@ -287,6 +292,15 @@ async function buildPublicHarness(): Promise<ContractHarness<PublicProjectionRea
       PublicRateLimiter,
       { provide: PUBLIC_PROJECTION_READER, useValue: reader },
       { provide: PUBLIC_REDIS_CLIENT, useValue: redis },
+      // G57：`PublicService` 现注入 `FilesService`（作品封面字节读取），本契约
+      // 测试不覆盖该场景，给最小占位实现（同上方 `buildLandingHarness()`
+      // 对 `FilesService` 的处理手法一致，见该函数 `assertFileExists` 占位）。
+      {
+        provide: FilesService,
+        useValue: {
+          readForTrustedPublicServing: async () => null,
+        },
+      },
     ],
   }).compile();
   const app = moduleRef.createNestApplication();

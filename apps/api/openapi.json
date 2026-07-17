@@ -4163,6 +4163,37 @@
           "public"
         ]
       }
+    },
+    "/api/v1/public/works/{id}/cover": {
+      "get": {
+        "operationId": "public_work_cover",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppErrorResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "",
+        "tags": [
+          "public"
+        ]
+      }
     }
   },
   "info": {
@@ -5005,6 +5036,11 @@
           "published": {
             "type": "boolean",
             "default": false
+          },
+          "coverAssetId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
           }
         },
         "required": [
@@ -5042,6 +5078,11 @@
           },
           "published": {
             "type": "boolean"
+          },
+          "coverAssetId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
           }
         }
       },
@@ -6697,6 +6738,10 @@
           "endAt": {
             "type": "string",
             "format": "date"
+          },
+          "coverImageUrl": {
+            "type": "string",
+            "nullable": true
           }
         },
         "required": [
@@ -6705,7 +6750,8 @@
           "goal",
           "department",
           "startAt",
-          "endAt"
+          "endAt",
+          "coverImageUrl"
         ]
       },
       "WorkPublicListResponseDto": {

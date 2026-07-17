@@ -139,6 +139,25 @@ export class FilesService {
   }
 
   /**
+   * G57：供匿名公开投放读取文件字节（当前唯一调用方：
+   * `../public/public.service.ts` 的作品封面公开投放）。
+   *
+   * 红线核对：本方法**自身不做任何权限判断**——不是 `canDownload()` 的匿名
+   * 版本，也不检查 `entityType`/`entityId`。调用方必须已经在自己的查询层
+   * （R9"过滤在查询层"，《数据模型》§16）确认"这个 fileId 现在允许被匿名
+   * 请求看到"，本方法只负责按 `fileId` 取元数据+字节——与
+   * `assertFileExists()`（只校验存在性，不做权限判断）同一职责边界，不是
+   * 新发明的授权模型。误用（在未做可见性判定的路径上调用本方法）等同绕过
+   * R9，代码评审须重点核查调用点数量恒为 1。
+   */
+  async readForTrustedPublicServing(fileId: string): Promise<DownloadResult | null> {
+    const file = await this.uploadedFileRepo.findOneBy({ id: fileId });
+    if (!file) return null;
+    const content = await this.readFromDisk(file.objectKey);
+    return { file, content };
+  }
+
+  /**
    * 供业务模块在"上传时已知归属"或"稍后引用"场景下回填 `entityType`/
    * `entityId`（可选能力，供后续接线卡调用；本卡自身四接线均走"最小改动"
    * 路径，见交付报告，未必需要调用本方法）。

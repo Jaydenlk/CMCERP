@@ -4,7 +4,7 @@
 // 本端点不得绕过状态机直改 `status`（与 `task.service.ts`
 // `UPDATABLE_TASK_FIELDS` 白名单同一设计精神）。`ValidationPipe({ whitelist:
 // true })` 会静默剔除请求体中任何本 DTO 未声明的字段（含误传的 `status`）。
-import { IsDateString, IsIn, IsOptional, IsString } from "class-validator";
+import { IsDateString, IsIn, IsOptional, IsString, IsUUID } from "class-validator";
 import type { ProjectDepartment } from "../entities/project.entity";
 import { ApiPropertyOptional } from "@nestjs/swagger";
 
@@ -43,4 +43,10 @@ export class UpdateProjectDto {
   @ApiPropertyOptional({ type: Boolean })
   @IsOptional()
   published?: boolean;
+
+  /** G57：作品封面，`uploaded_files.id` 引用；传 `null` 清空封面。存在性由服务层 `FilesService.assertFileExists()` 校验（同 `landing/dto/hero-block.dto.ts` `heroAssetId` 一致处理）。 */
+  @ApiPropertyOptional({ type: String, format: "uuid", nullable: true })
+  @IsOptional()
+  @IsUUID()
+  coverAssetId?: string | null;
 }

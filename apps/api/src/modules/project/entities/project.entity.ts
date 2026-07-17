@@ -84,6 +84,19 @@ export class Project {
   publicVisible!: boolean;
 
   /**
+   * G57：作品封面（landing 作品墙"作品封面/片子截帧"）。C-4 `uploaded_files.id`
+   * 引用，可空；存在性由服务层调用 `FilesService.assertFileExists()` 校验，
+   * 不建 DB FK——与 `../../landing/entities/landing-revision.entity.ts`
+   * `heroAssetId` 同一先例（单张公开展示图片引用，非 `borrow_record`/`badge`
+   * 那种多图 `text[]` 附件惯例，因为封面语义上恒为单张）。是否对外可见（匿名
+   * 公开投影）恒由 `published`/`publicVisible` 双条件把关，与 D2 既有规则
+   * 完全一致，不新增独立可见性开关（见 `../../public/public-query.reader.ts`
+   * `listWorks()`/`getWorkCoverFileId()`）。
+   */
+  @Column({ type: "uuid", nullable: true })
+  coverAssetId!: string | null;
+
+  /**
    * 结项报告存入知识库（PRD §4.4"结项报告可由 Bot 生成并存入知识库"）。
    * 《数据模型》§6.1 第 362 行：`wrapupReportKnowledgeItemId | LINK →
    * KnowledgeItem | 结项后选填`。T24 落地 `KnowledgeItem` 后补充本

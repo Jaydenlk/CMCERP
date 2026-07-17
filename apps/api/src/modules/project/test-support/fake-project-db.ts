@@ -10,6 +10,14 @@ import { RoleAssignment } from "../../org/entities/role-assignment.entity";
 import { Task } from "../../task/entities/task.entity";
 import { Project } from "../entities/project.entity";
 import { ProjectMember } from "../entities/project-member.entity";
+// G57：`ProjectService` 现注入真实 `FilesService`（`coverAssetId` fileId
+// 存在性校验），`FilesService` 自身完整依赖面还需要 `BorrowRecord`/
+// `TimetableSubmission` 仓储（供其下载权限判断分支使用，本 harness 覆盖的
+// project 业务路径不触达该分支，空表即可满足 DI——同
+// `../../equipment/test-support/fake-equipment-db.ts` 一致处理手法）。
+import { UploadedFile } from "../../files/entities/uploaded-file.entity";
+import { BorrowRecord } from "../../equipment/entities/borrow-record.entity";
+import { TimetableSubmission } from "../../org/timetable/entities/timetable-submission.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -30,6 +38,47 @@ export class FakeProjectDb {
   projects: Project[] = [];
   projectMembers: ProjectMember[] = [];
   tasks: Task[] = [];
+  // G57：`FilesService` 完整依赖面所需的表——`uploadedFiles` 是
+  // `coverAssetId` 存在性校验真实读取的表；后两个是空表（见文件头注释）。
+  uploadedFiles: UploadedFile[] = [];
+  borrowRecords: BorrowRecord[] = [];
+  timetableSubmissions: TimetableSubmission[] = [];
+}
+
+export interface FakeRepo<T> {
+  find(opts?: { where?: Partial<T> }): Promise<T[]>;
+  findOneBy(where: Partial<T>): Promise<T | null>;
+  create(data: Partial<T>): T;
+  save(entity: T): Promise<T>;
+}
+
+/** 通用 Fake Repository 工厂——`store` 必须是持久保存在 `FakeProjectDb` 实例上的数组引用（同 `../../equipment/test-support/fake-equipment-db.ts` `makeFakeRepo()` 一致设计）。 */
+export function makeFakeRepo<T extends { id: string }>(store: T[]): FakeRepo<T> {
+  return {
+    async find(opts = {}) {
+      return store.filter((row) => matchesPartial(row, opts.where ?? ({} as Partial<T>)));
+    },
+    async findOneBy(where) {
+      return store.find((row) => matchesPartial(row, where)) ?? null;
+    },
+    create(data) {
+      return {
+        id: randomUUID(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...data,
+      } as unknown as T;
+    },
+    async save(entity) {
+      const idx = store.findIndex((row) => row.id === entity.id);
+      if (idx >= 0) {
+        store[idx] = entity;
+      } else {
+        store.push(entity);
+      }
+      return entity;
+    },
+  };
 }
 
 export class FakeMemberRepo {

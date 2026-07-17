@@ -7,6 +7,8 @@ import type { INestApplication } from "@nestjs/common";
 
 import { Announcement } from "../announcement/entities/announcement.entity";
 import { Project } from "../project/entities/project.entity";
+import { FilesService } from "../files/files.service";
+import type { UploadedFile } from "../files/entities/uploaded-file.entity";
 import {
   PUBLIC_PROJECTION_READER,
   PUBLIC_REDIS_CLIENT,
@@ -61,6 +63,9 @@ const PUBLIC_WORK: WorkPublicProjection = {
   department: "photo",
   startAt: "2026-07-10",
   endAt: "2026-07-12",
+  // G57：默认无封面（`null`）——保持既有 04/08/09/10 号用例的固定数据形状不变，
+  // 封面专属场景用独立的 `reader.coverFileIdByWorkId`/`filesService` 驱动。
+  coverImageUrl: null,
 };
 
 class PublicTestReader implements PublicProjectionReader {
@@ -111,6 +116,11 @@ class PublicTestReader implements PublicProjectionReader {
       data: { ...PUBLIC_WORK, id: "99999999-9999-4999-8999-999999999999" },
     },
   ];
+  // G57：`GET /public/works/:id/cover` 可见性判定——独立于 `workRows`，测试
+  // 按需 `.set(workId, fileId)` 驱动（未登记的 workId 恒返回 `null`，模拟
+  // "作品不存在/未公开/无封面"三种情况在真实 SQL reader 里统一归并的行为，
+  // 见 `./public.constants.ts` `getWorkCoverFileId()` 接口注释）。
+  coverFileIdByWorkId = new Map<string, string>();
   fail = false;
   reads = 0;
 
@@ -149,13 +159,44 @@ class PublicTestReader implements PublicProjectionReader {
       .sort((a, b) => b.startAt.localeCompare(a.startAt) || b.id.localeCompare(a.id));
     return { data: rows.slice((page - 1) * pageSize, page * pageSize), total: rows.length };
   }
+
+  async getWorkCoverFileId(workId: string): Promise<string | null> {
+    this.reads += 1;
+    if (this.fail) throw new Error("sql should not leak");
+    return this.coverFileIdByWorkId.get(workId) ?? null;
+  }
+}
+
+/**
+ * G57：`PublicService` 现注入真实 `FilesService` 用来读封面字节，本文件测的
+ * 是 `PublicController`/`PublicService` 的 HTTP 层行为（用完全脚本化的
+ * `PublicTestReader` 而非真实 SQL，见文件头一贯设计），故这里同样不接真实
+ * 磁盘/`FilesService`，改用一个只实现 `readForTrustedPublicServing()` 的
+ * 最小替身——真实磁盘读取 + 真实可见性 SQL 的联合验证在
+ * `../../test/public-projection.integration.spec.ts`（同 G40 先例，该文件头
+ * 注释已说明为何 mock 层测试对"SQL WHERE 条件本身对不对"是盲区）。
+ */
+class FakePublicFilesService {
+  filesById = new Map<string, { mimeType: string; content: Buffer }>();
+  reads = 0;
+
+  async readForTrustedPublicServing(
+    fileId: string,
+  ): Promise<{ file: UploadedFile; content: Buffer } | null> {
+    this.reads += 1;
+    const found = this.filesById.get(fileId);
+    if (!found) return null;
+    return { file: { mimeType: found.mimeType } as UploadedFile, content: found.content };
+  }
 }
 
 async function buildHarness(): Promise<{
   app: INestApplication;
   reader: PublicTestReader;
+  filesService: FakePublicFilesService;
 }> {
   const reader = new PublicTestReader();
+  const filesService = new FakePublicFilesService();
   const redis = new RedisMock();
   await redis.flushall();
   const moduleRef = await Test.createTestingModule({
@@ -165,6 +206,7 @@ async function buildHarness(): Promise<{
       PublicRateLimiter,
       { provide: PUBLIC_PROJECTION_READER, useValue: reader },
       { provide: PUBLIC_REDIS_CLIENT, useValue: redis },
+      { provide: FilesService, useValue: filesService },
     ],
   }).compile();
   const app = moduleRef.createNestApplication();
@@ -172,15 +214,16 @@ async function buildHarness(): Promise<{
   app.set("trust proxy", true);
   app.enableCors({ origin: ["https://public.example"], credentials: true });
   await app.init();
-  return { app, reader };
+  return { app, reader, filesService };
 }
 
 describe("PUB-1 public projection", () => {
   let app: INestApplication;
   let reader: PublicTestReader;
+  let filesService: FakePublicFilesService;
 
   beforeEach(async () => {
-    ({ app, reader } = await buildHarness());
+    ({ app, reader, filesService } = await buildHarness());
   });
 
   afterEach(async () => {
@@ -218,7 +261,7 @@ describe("PUB-1 public projection", () => {
     const res = await request(app.getHttpServer()).get("/api/v1/public/works").expect(200);
     expect(res.body.data).toEqual([PUBLIC_WORK]);
     expect(Object.keys(res.body.data[0]).sort()).toEqual(
-      ["id", "name", "goal", "department", "startAt", "endAt"].sort(),
+      ["id", "name", "goal", "department", "startAt", "endAt", "coverImageUrl"].sort(),
     );
   });
 
@@ -399,6 +442,46 @@ describe("PUB-1 public projection", () => {
     const res = await request(app.getHttpServer()).get("/api/v1/public/landing").expect(200);
     expect(JSON.stringify(res.body)).not.toContain("heroAsset");
     await request(app.getHttpServer()).get("/api/v1/public/landing?heroAssetUrl=https://evil.example/x").expect(400);
+  });
+
+  // G57：作品封面（landing 作品墙"作品封面/片子截帧"）字节投放。
+  it("26 serves the work cover image bytes with the stored mime type and cache header", async () => {
+    reader.coverFileIdByWorkId.set(PUBLIC_WORK.id, "cover-file-1");
+    filesService.filesById.set("cover-file-1", {
+      mimeType: "image/png",
+      content: Buffer.from("fake-png-bytes"),
+    });
+
+    const res = await request(app.getHttpServer())
+      .get(`/api/v1/public/works/${PUBLIC_WORK.id}/cover`)
+      .expect(200);
+    expect(res.headers["content-type"]).toMatch(/^image\/png/);
+    expect(res.headers["cache-control"]).toBe("public, max-age=60, must-revalidate");
+    expect(Buffer.from(res.body).toString()).toBe("fake-png-bytes");
+  });
+
+  it("27 returns 404 without touching FilesService when the reader has no cover for the work", async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/api/v1/public/works/${PUBLIC_WORK.id}/cover`)
+      .expect(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
+    expect(filesService.reads).toBe(0);
+  });
+
+  it("28 returns 404 for a non-UUID work id without querying the reader", async () => {
+    const res = await request(app.getHttpServer())
+      .get("/api/v1/public/works/not-an-id/cover")
+      .expect(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
+    expect(reader.reads).toBe(0);
+  });
+
+  it("29 returns 404 when the reader resolves a cover file id but FilesService cannot find the underlying file (deleted-from-disk edge case)", async () => {
+    reader.coverFileIdByWorkId.set(PUBLIC_WORK.id, "vanished-file-id");
+    const res = await request(app.getHttpServer())
+      .get(`/api/v1/public/works/${PUBLIC_WORK.id}/cover`)
+      .expect(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
   });
 
   it("declares independent published/publicVisible controls with false defaults", () => {

@@ -2,7 +2,7 @@
 // 服务端管理字段（`id`/`status`/`wrapupReportKnowledgeItemId`）不出现在本
 // DTO——`status` 由服务层写死初值 `'active'`（《数据模型》§6.1 约束列），
 // `wrapupReportKnowledgeItemId` 只在结项时由 `POST /projects/:id/close` 写入。
-import { IsDateString, IsIn, IsOptional, IsString } from "class-validator";
+import { IsDateString, IsIn, IsOptional, IsString, IsUUID } from "class-validator";
 import type { ProjectDepartment } from "../entities/project.entity";
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 
@@ -37,4 +37,10 @@ export class CreateProjectDto {
   @ApiPropertyOptional({ type: Boolean, default: false })
   @IsOptional()
   published?: boolean;
+
+  /** G57：作品封面，`uploaded_files.id` 引用，创建时选填（多数项目创建时尚未有素材，见 `../dto/update-project.dto.ts` 同字段注释）。 */
+  @ApiPropertyOptional({ type: String, format: "uuid", nullable: true })
+  @IsOptional()
+  @IsUUID()
+  coverAssetId?: string | null;
 }

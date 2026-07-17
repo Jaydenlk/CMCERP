@@ -14,6 +14,7 @@ import { TypeOrmModule } from "@nestjs/typeorm";
 import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { Task } from "../task/entities/task.entity";
+import { FilesModule } from "../files/files.module";
 import { Project } from "./entities/project.entity";
 import { ProjectMember } from "./entities/project-member.entity";
 import { ProjectController } from "./project.controller";
@@ -23,6 +24,10 @@ import { ProjectService } from "./project.service";
   imports: [
     DiscoveryModule,
     TypeOrmModule.forFeature([Member, RoleAssignment, Task, Project, ProjectMember]),
+    // G57："coverAssetId" 引用的 fileId 存在性校验复用
+    // `FilesService.assertFileExists()`，不自建重复校验逻辑（同
+    // `../landing/landing.module.ts` 接入方式一致）。
+    FilesModule,
   ],
   controllers: [ProjectController],
   providers: [ProjectService],

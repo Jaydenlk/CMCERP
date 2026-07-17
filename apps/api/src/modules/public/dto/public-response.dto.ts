@@ -54,6 +54,8 @@ export class WorkPublicItemDto {
   @ApiProperty({ enum: ["photo", "video", "joint"] }) department!: "photo" | "video" | "joint";
   @ApiProperty({ format: "date" }) startAt!: string;
   @ApiProperty({ format: "date" }) endAt!: string;
+  /** G57：作品封面（片子截帧）匿名可读 URL；无封面时为 `null`（前端按空态处理）。 */
+  @ApiProperty({ type: String, nullable: true }) coverImageUrl!: string | null;
 }
 
 export class PublicListMetaDto {
