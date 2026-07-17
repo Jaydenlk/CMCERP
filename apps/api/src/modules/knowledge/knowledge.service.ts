@@ -349,6 +349,19 @@ export class KnowledgeService {
    * ——`isCreator || isDHPlus` 才放行，否则 `forbiddenRoleKnowledge()`。
    * 权限校验必须先于下方"已是 draft"幂等早返回，否则低权限成员可对已是
    * draft 的文档绕过校验（虽无实际破坏效果，但语义上仍是越权判定漏判）。
+   *
+   * G67-TIGHTEN 收紧（sol 对抗复审 CONFIRMED 残留治理漏洞）——上面的
+   * `isCreator || isDHPlus` 仍然过宽：一份"已经过 DH+/IC 审核通过并发布的
+   * 重要文档"（`isImportant:true && publishStatus:'published' &&
+   * reviewedByMemberId!==null`）已经是组织资产，其删除权理应对齐审核层级
+   * （DH+），而非停留在"创建人"这一初始层级——`reviewedByMemberId` 仅在
+   * `publishItem()`（238行）/`reviewItem()`（276行，`decision:'approved'`）
+   * 真实审核通过时才会被赋值（`knowledge.spec.ts` 497/519/571 行既有测试
+   * 印证），故此处用它作为"确实被审核层级正式接纳过"的持久化证据，不是
+   * 臆造条件。收紧后：`isReviewedImportant` 成立时创建人这条放行分支失效，
+   * 只剩 `isDHPlus` 能删；重要文档尚在 `draft`/`pending_review`
+   * （`reviewedByMemberId===null`，还未成为组织资产）时创建人仍可删，不受
+   * 影响。DH+ 本身不受任何限制，永远可删（同 `updateItem()` 判据一致）。
    */
   async softDeleteItem(callerId: string, id: string): Promise<KnowledgeItem> {
     const caller = await this.getCallerContext(callerId);
@@ -357,7 +370,12 @@ export class KnowledgeService {
 
     const isCreator = item.createdByMemberId === caller.member.id;
     const isDHPlus = caller.roleCodes.includes("DH") || caller.roleCodes.includes("IC");
-    if (!isCreator && !isDHPlus) {
+    const isReviewedImportant =
+      item.publishStatus === "published" &&
+      item.isImportant === true &&
+      item.reviewedByMemberId !== null;
+    const allowed = isDHPlus || (isCreator && !isReviewedImportant);
+    if (!allowed) {
       throw forbiddenRoleKnowledge();
     }
 

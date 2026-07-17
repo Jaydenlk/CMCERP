@@ -27,6 +27,11 @@
 //     的已发布文档必须被允许（证明权限校验未误伤合法路径）
 // [11] delete_knowledge_item 执行：G67正向对照——DH+删除他人创建的已发布
 //     文档必须被允许（isDHPlus 判据生效）
+// [12] delete_knowledge_item 执行：G67-TIGHTEN收紧回归（sol对抗复审
+//     CONFIRMED残留治理漏洞）——创建人(非DH+)删除自己已审核已发布的重要
+//     文档必须被拒绝（已审重要文档=组织资产，删除权应对齐审核层级DH+）
+// [13] delete_knowledge_item 执行：G67-TIGHTEN收紧正向对照——DH+删除同样
+//     已审核已发布的重要文档必须被允许（证明收紧未误伤合法DH+路径）
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import { HttpException, HttpStatus } from "@nestjs/common";
@@ -673,6 +678,108 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
       actionName: "delete_knowledge_item",
       targetEntityId: item.id,
       summary: `要删除《${item.title}》吗？删除后所有人将看不到`,
+    });
+
+    const outcome = await handleConfirmationDecision(
+      harness.orchestrator,
+      harness.deleteKnowledgeItemAction as AnyBotAction,
+      log.id,
+      "confirm",
+      { sessionId: "s1", memberId: dhMember.id, args: { knowledgeItemId: item.id } },
+    );
+    expect(outcome.status).toBe("executed");
+
+    const persisted = harness.db.knowledgeItems.find((i) => i.id === item.id);
+    expect(persisted?.publishStatus).toBe("draft");
+  });
+
+  // ---------------------------------------------------------------------
+  // [12] delete_knowledge_item 执行：G67-TIGHTEN 收紧回归——sol 对抗复审
+  // CONFIRMED 残留治理漏洞：原 `isCreator || isDHPlus` 判据允许一个普通
+  // 干事（创建人但非DH+）单方面软删除自己创建、但已经过 DH+/IC 审核通过
+  // 并发布的重要文档——代码此前完全没看 `isImportant`/`reviewedByMemberId`。
+  // 已审重要文档是组织资产，删除权应对齐审核层级（DH+），不应停留在
+  // "创建人"这一初始层级。本用例验证收紧后该场景必须被拒绝，且文档
+  // publishStatus 仍为 published（没被降级成 draft）。
+  // ---------------------------------------------------------------------
+  it("[12] delete_knowledge_item 执行：G67-TIGHTEN收紧回归——创建人(非DH+)删除自己已审核已发布的重要文档必须被拒绝", async () => {
+    const harness = await buildHarness();
+    const reviewer = makeMember({ baseRole: "department_head" });
+    harness.db.members.push(reviewer);
+    const creator = makeMember({ baseRole: "staff" });
+    harness.db.members.push(creator);
+    const item = makeKnowledgeItem({
+      title: "已审核发布的重要SOP",
+      publishStatus: "published",
+      isImportant: true,
+      reviewedByMemberId: reviewer.id, // 真实审核通过留痕（同 publishItem()/reviewItem() 赋值路径）
+      createdByMemberId: creator.id,
+      feishuDocId: "doccn_g67_tighten_1",
+    });
+    harness.db.knowledgeItems.push(item);
+
+    const log = await harness.orchestrator.submitHighRiskAction({
+      sessionId: "s1",
+      actionName: "delete_knowledge_item",
+      targetEntityId: item.id,
+      summary: `要删除《${item.title}》吗？删除后所有人将看不到（重要文档）`,
+    });
+
+    // 创建人本人（非DH+）确认执行 → 必须被拒绝——这是本次收紧新增的边界
+    // （G67 原判据 isCreator||isDHPlus 会误判为允许，收紧前此断言会失败）。
+    let caught: unknown;
+    try {
+      await handleConfirmationDecision(
+        harness.orchestrator,
+        harness.deleteKnowledgeItemAction as AnyBotAction,
+        log.id,
+        "confirm",
+        { sessionId: "s1", memberId: creator.id, args: { knowledgeItemId: item.id } },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(HttpException);
+    const httpErr = caught as HttpException;
+    expect(httpErr.getStatus()).toBe(HttpStatus.FORBIDDEN);
+    expect((httpErr.getResponse() as { error: { code: string } }).error.code).toBe(
+      "FORBIDDEN_ROLE",
+    );
+
+    // 越权被拒后，文档必须仍是 published（没被降级成 draft）——核心收紧判据。
+    const persisted = harness.db.knowledgeItems.find((i) => i.id === item.id);
+    expect(persisted?.publishStatus).toBe("published");
+  });
+
+  // ---------------------------------------------------------------------
+  // [13] delete_knowledge_item 执行：G67-TIGHTEN 收紧正向对照——DH+删除
+  // 同样已审核已发布的重要文档必须被允许，证明收紧（`isDHPlus ||
+  // (isCreator && !isReviewedImportant)`）没有误伤合法 DH+ 路径——DH+
+  // 永远可删，不受 `isReviewedImportant` 影响。
+  // ---------------------------------------------------------------------
+  it("[13] delete_knowledge_item 执行：G67-TIGHTEN收紧正向对照——DH+删除已审核已发布的重要文档必须被允许", async () => {
+    const harness = await buildHarness();
+    const reviewer = makeMember({ baseRole: "department_head" });
+    harness.db.members.push(reviewer);
+    const creator = makeMember({ baseRole: "staff" });
+    harness.db.members.push(creator);
+    const dhMember = makeMember({ baseRole: "department_head" });
+    harness.db.members.push(dhMember);
+    const item = makeKnowledgeItem({
+      title: "已审核发布的重要SOP-DH删",
+      publishStatus: "published",
+      isImportant: true,
+      reviewedByMemberId: reviewer.id,
+      createdByMemberId: creator.id,
+      feishuDocId: "doccn_g67_tighten_2",
+    });
+    harness.db.knowledgeItems.push(item);
+
+    const log = await harness.orchestrator.submitHighRiskAction({
+      sessionId: "s1",
+      actionName: "delete_knowledge_item",
+      targetEntityId: item.id,
+      summary: `要删除《${item.title}》吗？删除后所有人将看不到（重要文档）`,
     });
 
     const outcome = await handleConfirmationDecision(
