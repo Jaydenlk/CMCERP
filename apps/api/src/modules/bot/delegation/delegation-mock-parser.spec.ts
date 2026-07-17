@@ -1,6 +1,7 @@
 // `delegation-mock-parser.ts` 单测 — 委托意图检测/目标抽取 + A 回应解析。
 import {
   MAX_PURPOSE_TEXT_LENGTH,
+  MAX_TARGET_RESPONSE_LENGTH,
   parseDelegationIntent,
   parseDelegationTargetResponse,
 } from "./delegation-mock-parser";
@@ -82,5 +83,35 @@ describe("parseDelegationTargetResponse（A 在委托上下文中的自然语言
     const result = parseDelegationTargetResponse("再说吧", "约周会时间");
     expect(result.resolved).toBe(false);
     expect(result.followUpQuestion).toContain("约周会时间");
+  });
+
+  // -------------------------------------------------------------------
+  // 安全修复（B→A 跨用户委托会话注入，2026-07-18，见
+  // DELIVERY-G50-B2A.md，必做①"给 parsed.summary 写入路径加长度上限"）：
+  // 此前 B（委托目标）的完整原文无长度限制地拼进 summary。
+  // -------------------------------------------------------------------
+  it("安全修复：B 的回应原文超过 MAX_TARGET_RESPONSE_LENGTH → summary 显式截断并追加可见的'已截断'标记（命中时间表达式分支）", () => {
+    const overlong = `周四下午${"注".repeat(MAX_TARGET_RESPONSE_LENGTH + 50)}`;
+    const result = parseDelegationTargetResponse(overlong, "约周会时间");
+    expect(result.resolved).toBe(true);
+    expect(result.summary.length).toBeLessThan(overlong.length);
+    expect(result.summary).toContain("已截断");
+    // 匹配仍在完整原文上进行——截断只影响展示，不影响是否命中 resolved。
+    expect(result.summary).toContain("已给出时间");
+  });
+
+  it("安全修复：B 的回应原文超过 MAX_TARGET_RESPONSE_LENGTH → summary 显式截断（命中婉拒分支）", () => {
+    const overlong = `这周不方便${"啊".repeat(MAX_TARGET_RESPONSE_LENGTH + 50)}`;
+    const result = parseDelegationTargetResponse(overlong, "约周会时间");
+    expect(result.resolved).toBe(true);
+    expect(result.summary.length).toBeLessThan(overlong.length);
+    expect(result.summary).toContain("已截断");
+    expect(result.summary).toContain("婉拒");
+  });
+
+  it("安全修复：B 的回应原文未超过上限时原样保留在 summary 里，不追加截断标记", () => {
+    const result = parseDelegationTargetResponse("周四下午可以", "约周会时间");
+    expect(result.summary).not.toContain("已截断");
+    expect(result.summary).toContain("周四下午可以");
   });
 });

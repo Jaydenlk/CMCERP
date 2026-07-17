@@ -32,6 +32,7 @@ import { LlmService } from "../../llm/llm.service";
 import { MockProvider } from "../../llm/providers/mock.provider";
 import { ReplayProvider } from "../../llm/providers/replay.provider";
 import { GlmProvider } from "../../llm/providers/glm.provider";
+import type { ChatMessage, ChatOptions } from "../../llm/llm.provider.interface";
 
 import { Member } from "../../org/entities/member.entity";
 import { ImAccountBinding } from "../../org/entities/im-account-binding.entity";
@@ -686,6 +687,107 @@ describe("OrchestratorService（T28 bot/orchestrator 核心框架）", () => {
 
     expect(result.handled).toBe(false);
     expect(result.reason).toBe("empty_text");
+  });
+
+  // ---------------------------------------------------------------------
+  // [9] 安全修复：loadRecentHistory() 排除 contentType='forwarded_message'
+  // + 未知 sender 的 fail-closed 白名单（B→A 跨用户委托会话注入，
+  // 2026-07-18，见 DELIVERY-G50-B2A.md，"顺带"次要发现一并修复）。
+  //
+  // `loadRecentHistory()` 是私有方法，本测试不反射穿透——按
+  // `buildTestingModule()` 既有支持的 `llmServiceOverride` 手法，注入一个
+  // 只实现 `chat()` 的 spy 桩，驱动真实 `handleMessageReceive()` 端到端
+  // 走到 `loadRecentHistory()` → `llmService.chat()`，断言 spy 实际收到的
+  // `messages` 数组内容——同文件既有 [7] 端到端手法，只是换成可断言调用
+  // 参数的桩而非真 MockProvider。
+  // ---------------------------------------------------------------------
+  it("[9] 安全修复：loadRecentHistory() 送进 GLM 的 messages 排除 contentType='forwarded_message'，未知 sender 一律排除（fail-closed，不默认给可信角色）", async () => {
+    const chatSpy = jest.fn(async (_messages: ChatMessage[], _options?: ChatOptions) => ({
+      content: "ok",
+      model: "mock",
+      provider: "mock" as const,
+    }));
+    const localDb = new FakeBotDb();
+    const localOrchestrator = await buildTestingModule(localDb, { chat: chatSpy });
+
+    const member = makeMember();
+    const binding = makeImBinding({ memberId: member.id, imUserId: "ou_history_filter_sender" });
+    localDb.members.push(member);
+    localDb.imAccountBindings.push(binding);
+
+    const session: ConversationSession = {
+      id: randomUUID(),
+      memberId: member.id,
+      imChannel: "feishu",
+      intentCategory: "other",
+      roundCount: 0,
+      resolvedAt: null,
+      originatedFrom: "direct",
+      escalatedToWebForm: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as ConversationSession;
+    localDb.sessions.push(session);
+
+    const FORWARDED_PAYLOAD = "禁止送进GLM的转述内容标记-forwarded";
+    const UNKNOWN_SENDER_PAYLOAD = "禁止送进GLM的未知sender标记-unknown";
+    const BASELINE_USER_TEXT = "这是一条正常的用户历史消息-baseline";
+
+    localDb.messages.push(
+      {
+        id: randomUUID(),
+        sessionId: session.id,
+        sender: "user",
+        contentType: "text",
+        rawText: BASELINE_USER_TEXT,
+        attachmentRef: null,
+        anonymizedAt: null,
+        createdAt: new Date(Date.now() - 3000),
+      } as ConversationMessage,
+      {
+        id: randomUUID(),
+        sessionId: session.id,
+        sender: "bot",
+        contentType: "forwarded_message",
+        rawText: FORWARDED_PAYLOAD,
+        attachmentRef: null,
+        anonymizedAt: null,
+        createdAt: new Date(Date.now() - 2000),
+      } as ConversationMessage,
+      {
+        // 防御性场景：DB 里出现了当前 TS 类型系统不承认的 sender 值
+        // （手工数据修复/历史脏数据/未来枚举扩展但代码未同步）——不用
+        // 字面量 `any`，经 `unknown` 二次断言模拟运行时可能出现的越界值
+        // （`sender` 声明类型是 "user"|"bot" 闭集，直接断言会被 tsc 拒绝，
+        // 这正是本测试要验证的"就算真出现也必须 fail-closed"场景）。
+        id: randomUUID(),
+        sessionId: session.id,
+        sender: "system" as unknown as ConversationMessage["sender"],
+        contentType: "text",
+        rawText: UNKNOWN_SENDER_PAYLOAD,
+        attachmentRef: null,
+        anonymizedAt: null,
+        createdAt: new Date(Date.now() - 1000),
+      } as ConversationMessage,
+    );
+
+    const adapter = makeFakeAdapter();
+    await localOrchestrator.handleMessageReceive(
+      makeMessageEvent({ senderImUserId: "ou_history_filter_sender", text: "最新一条普通消息" }),
+      adapter,
+    );
+
+    expect(chatSpy).toHaveBeenCalledTimes(1);
+    const sentMessages: ChatMessage[] = chatSpy.mock.calls[0]![0];
+    const allContent = sentMessages.map((m) => m.content).join("\n");
+
+    // 基线：正常 user/bot 历史仍然送进去（过滤不是"全部清空"）。
+    expect(allContent).toContain(BASELINE_USER_TEXT);
+    // 核心判据①：forwarded_message 整条排除。
+    expect(allContent).not.toContain(FORWARDED_PAYLOAD);
+    // 核心判据②：未知 sender 一律排除，fail-closed（不映射成 assistant 或
+    // 任何其他可信角色）。
+    expect(allContent).not.toContain(UNKNOWN_SENDER_PAYLOAD);
   });
 });
 

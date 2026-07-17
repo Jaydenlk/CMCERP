@@ -56,7 +56,10 @@ import {
   ConversationSession,
   type ConversationImChannel,
 } from "../entities/conversation-session.entity";
-import { ConversationMessage } from "../entities/conversation-message.entity";
+import {
+  ConversationMessage,
+  type ConversationMessageContentType,
+} from "../entities/conversation-message.entity";
 import { Delegation, type DelegationIntentCategory } from "./entities/delegation.entity";
 import { DelegationService } from "./delegation.service";
 import {
@@ -326,7 +329,37 @@ export class DelegationOrchestratorService {
           collectedSummary: parsed.summary,
         }),
       );
-      await this.appendMessage(initiatorSession.id, "bot", parsed.summary);
+      // 安全修复（B→A 跨用户委托注入，2026-07-18，见 `DELIVERY-G50-B2A.md`，
+      // G50 委托注入修复补审 sol+sonnet CONFIRMED 的漏网向量）：`parsed.summary`
+      // 逐字含 B（委托目标）完全可控的原始回复文本，写入的是 `initiatorSession`
+      // ——A 自己合法的 `originatedFrom:'direct'` 会话（`originatedFrom` 隔离
+      // 对这条路径完全无效，问题不在"选错会话"而在"往对的会话里塞了不该塞
+      // 的内容"）。此前以 `sender:'bot'` + `contentType:'text'` 写入，
+      // `OrchestratorService.loadRecentHistory()` 会把它当 A 的 bot 自己
+      // 说过的话（`role:'assistant'`）永久送进 A 之后每一轮 GLM 请求——与
+      // 原 A→B 漏洞同构、同严重度。
+      //
+      // 结构性修复：复用既有 `ConversationMessageContentType` 枚举里早已
+      // 存在但从未被任何代码写入过的 `'forwarded_message'` 值（见
+      // `1783180000000-create-bot-tables.ts` 建表 SQL，DB 枚举本就含此值，
+      // 不需要新迁移）作为"非本人当场所述、系统转发的外部内容"标记；
+      // `OrchestratorService.loadRecentHistory()` 据此**整条排除**、不送入
+      // GLM messages 数组（不选 `role:'system'`——`ChatRole` 只有
+      // system/user/assistant 三值，system 语义上通常比 assistant 更具
+      // 指令权威，把不可信外部内容包装成 system 角色风险更大，见
+      // `DELIVERY-G50-B2A.md` "方案依据"一节）。消息本身仍落库（不是简单
+      // 丢弃）——A 通过 `buildDelegationConfirmCard`/`buildDelegationCompletedCard`
+      // 已经、且始终会收到委托结果卡片，本行只是不再把 B 的原文当作"A 的
+      // bot 自身可信历史"回灌进 LLM 上下文。文案本身也仍显式标注"转述"
+      // （纵深防御第二层，同 A→B 方向 `handleInitiatorMessage()` 已有先例）；
+      // 长度上限见 `delegation-mock-parser.ts` `MAX_TARGET_RESPONSE_LENGTH`
+      // （`parsed.summary` 的产出源头已经过截断）。
+      await this.appendMessage(
+        initiatorSession.id,
+        "bot",
+        `委托对象${targetMember?.name ?? "对方"}的回复（转述自委托收集会话，非本会话bot自身发言）：「${parsed.summary}」`,
+        "forwarded_message",
+      );
     } else {
       this.logger.warn(
         `[delegation] delegationId=${awaitingConfirm.id} 发起人绑定/会话缺失，回报卡片未投递`,
@@ -566,15 +599,22 @@ export class DelegationOrchestratorService {
     });
   }
 
+  /**
+   * `contentType` 默认 `'text'`（既有全部调用点行为不变）；显式传
+   * `'forwarded_message'` 用于标记"非本会话参与者自己说的话"（见上方
+   * `handleTargetResponse()` B→A 安全修复注释）——`OrchestratorService
+   * .loadRecentHistory()` 据此把这类消息整条排除，不送入 GLM 上下文。
+   */
   private async appendMessage(
     sessionId: string,
     sender: "user" | "bot",
     text: string,
+    contentType: ConversationMessageContentType = "text",
   ): Promise<void> {
     const entity = this.messageRepo.create({
       sessionId,
       sender,
-      contentType: "text",
+      contentType,
       rawText: text,
     });
     await this.messageRepo.save(entity);
