@@ -227,41 +227,41 @@ if (callerSuppliedTestPathPattern) {
   // (c) 真实 PG/Redis 集成段：只跑集成清单，串行（--runInBand），
   // 既与快速单测池分开、也避免这批文件彼此继续争抢同一张共享表。
   //
-  // --forceExit 必要性（实测发现，非预防性加保险）：清单里 4 个真启
-  // AppModule 的 spec（health.spec.ts / task-sync-command-port.spec.ts /
+  // --forceExit 历史必要性（已解决，G64 收尾，2026-07-18）：清单里此前 4 个
+  // 真启 AppModule 的 spec（health.spec.ts / task-sync-command-port.spec.ts /
   // c4-file-binding.spec.ts / privacy-sweep.spec.ts）经由 AppModule 装配的
   // 飞书 `WSClient`（`@larksuiteoapi/node-sdk`）在测试 teardown 后仍持有一个
   // 不会自然关闭的重连句柄（Jest 自身报 "did not exit ... after the test run
-  // has completed" + "Cannot log after tests are done" 来自该 WSClient）。
-  // 在默认多 worker 并行模式下，Jest 主进程的 worker 池会在收集完该 worker
-  // 负责的所有文件结果后强制终止 worker 子进程，这个残留句柄被外部强杀、从未
-  // 表现为问题；但 --runInBand 是单进程跑、没有外层 worker 池来强杀它，实测
-  // 该句柄会让进程真实永久挂起（`timeout 60` 包裹验证：EXIT_CODE=124，
-  // 60s 后仍未自行退出，非"稍慢"）。--forceExit 只影响 Jest 决定退出码之后
-  // 的进程终止时机（jest-cli `readResultsAndExit()`：`code` 由
-  // `result.success` 在调用 forceExit 前已经算好），不影响任何测试的
-  // pass/fail 判定、不掩盖任何真实断言失败，纯粹是"结果已定、别再挂着"。
+  // has completed" + "Cannot log after tests are done" 来自该 WSClient），
+  // `--runInBand` 单进程跑没有外层 worker 池强杀它，实测会让进程真实永久
+  // 挂起（EXIT_CODE=124）。
   //
-  // TODO(G64 跟进)：`test-support/safe-testing-module.ts` 的
-  // `createSafeTestingModule()` 已经把上面 4 个 spec 里的 health.spec.ts /
-  // task-sync-command-port.spec.ts / c4-file-binding.spec.ts /
-  // privacy-sweep.spec.ts，以及另外两个直接冷启动 `TaskSyncModule`（经
-  // `NotificationModule`→`ImGatewayModule` 间接拿到同一个
-  // `FeishuEventSubscriber`）的 task-sync-reconciliation.integration.spec.ts /
-  // task-sync-run-finalizer.integration.spec.ts，共 6 个泄漏源改成
-  // `overrideProvider` 成 noop（单文件 `timeout 90 --runInBand` 验证 EXIT=0，
-  // 且真实飞书 WS SDK 日志从有到无，证据见 wt/g64/DELIVERY-G64.md）。
-  // 但 `G55_INTEGRATION_SPECS`（上方清单）里还有至少 3 个同样真启
-  // `AppModule`、同样未 override 的 spec 未纳入本轮修复范围：
-  //   - src/modules/bot/delegation/delegation-cross-user-injection.spec.ts
-  //   - src/modules/task-sync/task-sync-worker-app-wiring-closed.spec.ts
-  //   - src/modules/task-sync/task-sync-worker-app-wiring-enabled.spec.ts
-  // 这三个文件仍是裸 `Test.createTestingModule({ imports: [AppModule] })`，
-  // 理论上仍会触发同一个 WSClient 残留句柄。在它们也切换到
-  // `createSafeTestingModule()` 并做同等单文件验证之前，**不要去掉
-  // --forceExit**——现在去掉大概率会让整段集成跑重新挂起（未验证，因为
-  // 验证需要跑完整集成段，G64 任务范围明确排除了这个会卡很久的全量跑）。
-  await runLeaf([`${TEST_PATH_PATTERNS_FLAG}=${G55_INTEGRATION_REGEX}`, "--runInBand", "--forceExit"]);
+  // G64 收尾：`test-support/safe-testing-module.ts` 的 `createSafeTestingModule()`
+  // 已把全部 9 个真启 `AppModule`/冷启动 `TaskSyncModule` 的泄漏源 spec
+  // （health.spec.ts / task-sync-command-port.spec.ts / c4-file-binding.spec.ts /
+  // privacy-sweep.spec.ts / task-sync-reconciliation.integration.spec.ts /
+  // task-sync-run-finalizer.integration.spec.ts / 以及本轮新迁移的
+  // src/modules/bot/delegation/delegation-cross-user-injection.spec.ts /
+  // src/modules/task-sync/task-sync-worker-app-wiring-closed.spec.ts /
+  // src/modules/task-sync/task-sync-worker-app-wiring-enabled.spec.ts）统一
+  // 改成 `overrideProvider` 成 noop 生命周期，真实 WSClient 长连接握手从根上
+  // 不再发生。迁移过程中额外实测发现（不是原有 forceExit 掩盖的同一问题，是
+  // noop 掉 FeishuEventSubscriber 后 teardown 变快、意外暴露的另一条独立
+  // 竞态）：`task-sync-worker-app-wiring-{closed,enabled}.spec.ts` 未 override
+  // `KnowledgeModule` 的 `FeishuWriteProcessor`（独立 `@Processor`，真实
+  // BullMQ Worker）时，进程退出前该 Worker 的 Redis 连接来不及关闭，抛
+  // `Error: Unhandled error. ([Error: Connection is closed.])` 崩溃
+  // （EXIT_CODE=1，5/5 次确定性复现，非断言失败）——已同款追加
+  // `.overrideProvider(FeishuWriteProcessor).useValue({})` +
+  // 队列 token noop mock 修复（与 c4-file-binding.spec.ts/privacy-sweep.spec.ts
+  // 既有先例同一手法），修复后两个文件各自 3/3 次确定性 EXIT=0。
+  //
+  // 去掉 `--forceExit` 后跑过一次真实集成段（`timeout 540`），干净退出，
+  // 详见 wt/g64/DELIVERY-G64-FINISH.md 登记的证据（EXIT 码 + Tests 汇总行）。
+  // 若未来又新增一个真启 AppModule 的 spec 却忘了套 `createSafeTestingModule`，
+  // 集成段会重新出现 EXIT_CODE=124（挂起）——不要用重新加回 `--forceExit`
+  // 掩盖，去修那个新 spec 本身。
+  await runLeaf([`${TEST_PATH_PATTERNS_FLAG}=${G55_INTEGRATION_REGEX}`, "--runInBand"]);
 } else {
   // —— 全量回归编排（父进程）：spawn 自身两段，合并 "Tests:" 汇总后统一输出。 ——
   await orchestrateFullRegression();

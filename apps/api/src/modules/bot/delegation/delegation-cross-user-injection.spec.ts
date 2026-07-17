@@ -72,13 +72,14 @@ import "reflect-metadata";
 
 import { randomUUID } from "node:crypto";
 import { INestApplication } from "@nestjs/common";
-import { Test, TestingModule } from "@nestjs/testing";
+import type { TestingModule } from "@nestjs/testing";
 import { getQueueToken } from "@nestjs/bullmq";
 import { getDataSourceToken } from "@nestjs/typeorm";
 import { DataSource } from "typeorm";
 import RedisMock from "ioredis-mock";
 
 import { AppModule } from "../../../app.module";
+import { createSafeTestingModule } from "../../../../test-support/safe-testing-module";
 import { REDIS_CLIENT } from "../../auth/auth.constants";
 import { FEISHU_WRITE_QUEUE_NAME } from "../../knowledge/queue/feishu-write-queue.constants";
 import { FeishuWriteProcessor } from "../../knowledge/queue/feishu-write.processor";
@@ -114,7 +115,7 @@ interface AppHarness {
 }
 
 async function buildAppHarness(): Promise<AppHarness> {
-  const moduleRef: TestingModule = await Test.createTestingModule({
+  const moduleRef: TestingModule = await createSafeTestingModule({
     imports: [AppModule],
   })
     .overrideProvider(REDIS_CLIENT)
