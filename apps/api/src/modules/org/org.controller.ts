@@ -25,6 +25,7 @@ import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorato
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { OrgService } from "./org.service";
 import { appHttpError } from "../auth/http-error.util";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 import { ListMembersQueryDto } from "./dto/list-members-query.dto";
 import { UpdateMemberDto } from "./dto/update-member.dto";
 import { UpdateMemberStatusDto } from "./dto/update-member-status.dto";
@@ -65,7 +66,7 @@ export class OrgController {
 
   @Get("members/:id")
   @VisibilityScope("SELF|DH+")
-  getMemberById(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  getMemberById(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.orgService.getMemberById(req.user.memberId, id);
   }
 
@@ -73,7 +74,7 @@ export class OrgController {
   @VisibilityScope("SELF|DH+")
   updateMember(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: UpdateMemberDto,
   ) {
     return this.orgService.updateMember(req.user.memberId, id, dto);
@@ -83,7 +84,7 @@ export class OrgController {
   @VisibilityScope("DH+")
   updateMemberStatus(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: UpdateMemberStatusDto,
   ) {
     return this.orgService.updateMemberStatus(req.user.memberId, id, dto);
@@ -93,7 +94,7 @@ export class OrgController {
   @VisibilityScope("SELF|DH+")
   addMemberSkill(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: CreateMemberSkillDto,
   ) {
     return this.orgService.addMemberSkill(req.user.memberId, id, dto);
@@ -104,8 +105,8 @@ export class OrgController {
   @VisibilityScope("SELF|DH+")
   removeMemberSkill(
     @Req() req: AuthenticatedRequest,
-    @Param("memberId") memberId: string,
-    @Param("skillId") skillId: string,
+    @Param("memberId", UuidParamPipe) memberId: string,
+    @Param("skillId", UuidParamPipe) skillId: string,
   ) {
     return this.orgService.removeMemberSkill(req.user.memberId, memberId, skillId);
   }
@@ -118,7 +119,7 @@ export class OrgController {
 
   @Patch("role-assignments/:id/end")
   @VisibilityScope("DH+")
-  endRoleAssignment(@Param("id") id: string, @Body() dto: EndRoleAssignmentDto) {
+  endRoleAssignment(@Param("id", UuidParamPipe) id: string, @Body() dto: EndRoleAssignmentDto) {
     return this.orgService.endRoleAssignment(id, dto);
   }
 

@@ -17,6 +17,7 @@ import { AuthenticatedUser } from "../auth/strategies/jwt.strategy";
 import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorator";
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { BotActionRollbackService } from "./orchestrator/bot-action-rollback.service";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 
 interface AuthenticatedRequest {
   user: AuthenticatedUser;
@@ -29,7 +30,7 @@ export class BotActionLogController {
 
   @Post(":id/rollback")
   @VisibilityScope("DH+|+SA")
-  async rollback(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  async rollback(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     const outcome = await this.rollbackService.rollback(id, req.user.memberId);
     return { data: outcome };
   }

@@ -21,6 +21,7 @@ import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorato
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { appHttpError } from "../auth/http-error.util";
 import { FilesService, IncomingUploadFile } from "./files.service";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 
 interface AuthenticatedRequest {
   user: AuthenticatedUser;
@@ -79,7 +80,7 @@ export class FilesController {
   @VisibilityScope("SELF")
   async download(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Res() res: MinimalResponse,
   ): Promise<void> {
     const { file, content } = await this.filesService.downloadFile(req.user.memberId, id);

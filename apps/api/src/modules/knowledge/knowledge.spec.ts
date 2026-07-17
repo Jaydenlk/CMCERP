@@ -664,4 +664,65 @@ describe("KnowledgeController (e2e-lite)", () => {
       expect(res.body.data).toHaveLength(0);
     });
   });
+
+  // -------------------------------------------------------------------
+  // C-INPUT（docs/17 波C 表格）：4 处 `:id` 形态路径参数此前零校验，非 UUID
+  // 字符串会被 `knowledge.service.ts` 内部查询原样拼进 SQL 触发 Postgres
+  // 22P02 500。
+  // -------------------------------------------------------------------
+  describe("C-INPUT：非 UUID 路径参数 → 400", () => {
+    it("[GET /knowledge/items/:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/knowledge/items/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[PATCH /knowledge/items/:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch("/knowledge/items/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /knowledge/items/:id/publish] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/knowledge/items/not-a-uuid/publish")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /knowledge/items/:id/review] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/knowledge/items/not-a-uuid/review")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ decision: "approved" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+  });
 });

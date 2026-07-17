@@ -26,6 +26,7 @@ import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorato
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { ProjectService } from "./project.service";
 import { appHttpError } from "../auth/http-error.util";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 import { CreateProjectDto } from "./dto/create-project.dto";
 import { UpdateProjectDto } from "./dto/update-project.dto";
 import { ListProjectsQueryDto } from "./dto/list-projects-query.dto";
@@ -71,14 +72,14 @@ export class ProjectController {
   // 《接口》§3.4 行3
   @Get(":id")
   @VisibilityScope("DH+|+PL|ST")
-  getProjectById(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  getProjectById(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.projectService.getProjectById(req.user.memberId, id);
   }
 
   // 《接口》§3.4 行4
   @Patch(":id")
   @VisibilityScope("DH+")
-  updateProject(@Param("id") id: string, @Body() dto: UpdateProjectDto) {
+  updateProject(@Param("id", UuidParamPipe) id: string, @Body() dto: UpdateProjectDto) {
     return this.projectService.updateProject(id, dto);
   }
 
@@ -87,7 +88,7 @@ export class ProjectController {
   @VisibilityScope("DH+|+PL")
   addMember(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: AddProjectMemberDto,
   ) {
     return this.projectService.addMember(req.user.memberId, id, dto);
@@ -98,8 +99,8 @@ export class ProjectController {
   @VisibilityScope("DH+|+PL")
   removeMember(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
-    @Param("memberId") memberId: string,
+    @Param("id", UuidParamPipe) id: string,
+    @Param("memberId", UuidParamPipe) memberId: string,
   ) {
     return this.projectService.removeMember(req.user.memberId, id, memberId);
   }
@@ -107,7 +108,7 @@ export class ProjectController {
   // 《接口》§3.4 行7
   @Post(":id/close")
   @VisibilityScope("DH+")
-  closeProject(@Param("id") id: string, @Body() dto: CloseProjectDto) {
+  closeProject(@Param("id", UuidParamPipe) id: string, @Body() dto: CloseProjectDto) {
     return this.projectService.closeProject(id, dto);
   }
 }

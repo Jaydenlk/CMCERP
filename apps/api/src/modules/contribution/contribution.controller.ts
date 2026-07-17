@@ -19,6 +19,7 @@ import { appHttpError } from "../auth/http-error.util";
 import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorator";
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { ContributionService } from "./contribution.service";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 import { LedgerQueryDto } from "./dto/ledger-query.dto";
 import { LeaderboardQueryDto } from "./dto/leaderboard-query.dto";
 import { UpdateWeightConfigDto } from "./dto/update-weight-config.dto";
@@ -109,7 +110,7 @@ export class ContributionController {
   // 《接口》§3.6 行7：`POST /members/:id/badges`，权限 `DH+`。
   @Post("members/:id/badges")
   @VisibilityScope("DH+")
-  awardBadge(@Param("id") memberId: string, @Body() dto: AwardBadgeDto) {
+  awardBadge(@Param("id", UuidParamPipe) memberId: string, @Body() dto: AwardBadgeDto) {
     return this.contributionService.awardBadge(memberId, dto);
   }
 }

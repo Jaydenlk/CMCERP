@@ -509,4 +509,24 @@ describe("FilesController（《任务卡》C-4 本地磁盘上传）", () => {
       }
     });
   });
+
+  // -------------------------------------------------------------------
+  // C-INPUT（docs/17 波C 表格）：`GET /files/:id` 此前零校验，非 UUID 字符串
+  // 会被 `files.service.ts` 内部查询原样拼进 SQL 触发 Postgres 22P02 500。
+  // -------------------------------------------------------------------
+  describe("C-INPUT：GET /files/:id 非 UUID → 400", () => {
+    it("[异常] 非 UUID 的 :id → 400 VALIDATION_FAILED（不是 500）", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/files/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+  });
 });

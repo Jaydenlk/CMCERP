@@ -1788,4 +1788,191 @@ describe("task 模块（《接口》§3.2 全部 14 端点）", () => {
       expect(res.body.checklistItem.isDone).toBe(true);
     });
   });
+
+  // =====================================================================
+  // C-INPUT（docs/17 波C 表格）：全部 12 处 `:id` 形态路径参数此前零校验，
+  // 非 UUID 字符串会被 `task.service.ts` 内部查询原样拼进 SQL 触发
+  // Postgres 22P02 500。逐条验证每个改动过的端点确实 400（不是 500），且
+  // 服务层从未被真正调用到（`VisibilityGuard` 通过后，`UuidParamPipe` 必须
+  // 抢在 controller 方法体之前拦截）。
+  // =====================================================================
+  describe("C-INPUT：非 UUID 路径参数 → 400", () => {
+    it("[GET /tasks/:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/tasks/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[PATCH /tasks/:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch("/tasks/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /tasks/:id/dispatch] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/tasks/not-a-uuid/dispatch")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ method: "square_claim" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /tasks/assignments/:id/respond] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/tasks/assignments/not-a-uuid/respond")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ decision: "accept" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /tasks/:id/reassign] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/tasks/not-a-uuid/reassign")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ newAssigneeMemberId: randomUUID(), reason: "人员调整" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[PATCH /tasks/:id/progress] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch("/tasks/not-a-uuid/progress")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ progressStage: "shooting" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /tasks/:id/submit-for-review] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/tasks/not-a-uuid/submit-for-review")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ deliverableUrl: "https://example.com/final.mp4" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /tasks/:id/review] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/tasks/not-a-uuid/review")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ decision: "approved" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /tasks/:id/cancel] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/tasks/not-a-uuid/cancel")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ reason: "取消原因" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[GET /tasks/:id/state-logs] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/tasks/not-a-uuid/state-logs")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /tasks/:id/checklist-items] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/tasks/not-a-uuid/checklist-items")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ title: "检查项" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[PATCH /tasks/checklist-items/:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch("/tasks/checklist-items/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ isDone: true });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+  });
 });

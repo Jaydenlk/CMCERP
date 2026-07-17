@@ -776,4 +776,26 @@ describe("contribution 模块（《接口》§3.6 全部 7 端点）", () => {
       expect(res.body.data).toHaveLength(0);
     });
   });
+
+  // -------------------------------------------------------------------
+  // C-INPUT（docs/17 波C 表格）：`POST /members/:id/badges` 的 `:id`
+  // （awardBadge 里映射为 memberId）此前零校验，非 UUID 字符串会被
+  // `contribution.service.ts` 内部查询原样拼进 SQL 触发 Postgres 22P02 500。
+  // -------------------------------------------------------------------
+  describe("C-INPUT：POST /members/:id/badges 非 UUID → 400", () => {
+    it("[异常] 非 UUID 的 :id（memberId） → 400 VALIDATION_FAILED（不是 500）", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/members/not-a-uuid/badges")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ badgeId: randomUUID() });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+  });
 });

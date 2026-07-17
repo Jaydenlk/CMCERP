@@ -31,6 +31,7 @@ import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorato
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { AnnouncementService } from "./announcement.service";
 import { appHttpError } from "../auth/http-error.util";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 import { CreateAnnouncementDto } from "./dto/create-announcement.dto";
 import { UpdateAnnouncementDto } from "./dto/update-announcement.dto";
 import { CreatePublicationDto } from "./dto/create-publication.dto";
@@ -101,8 +102,9 @@ export class AnnouncementController {
   @Get(":id")
   @VisibilityScope("IC")
   @ApiOkResponse({ type: AnnouncementDetailResponseDto })
+  @ApiBadRequestResponse({ type: AppErrorResponseDto })
   @ApiNotFoundResponse({ type: AppErrorResponseDto })
-  getAnnouncement(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  getAnnouncement(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.announcementService.getAnnouncement(req.user.memberId, id);
   }
 
@@ -115,7 +117,7 @@ export class AnnouncementController {
   @ApiConflictResponse({ type: AppErrorResponseDto })
   updateAnnouncement(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: UpdateAnnouncementDto,
   ) {
     return this.announcementService.updateAnnouncement(req.user.memberId, id, dto);
@@ -131,7 +133,7 @@ export class AnnouncementController {
   @ApiConflictResponse({ type: AppErrorResponseDto })
   createPublication(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: CreatePublicationDto,
   ) {
     return this.announcementService.createPublication(req.user.memberId, id, dto);
@@ -149,8 +151,8 @@ export class AnnouncementController {
   @ApiNotFoundResponse({ type: AppErrorResponseDto })
   async getPublicationDeliveryStats(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
-    @Param("publicationId") publicationId: string,
+    @Param("id", UuidParamPipe) id: string,
+    @Param("publicationId", UuidParamPipe) publicationId: string,
   ) {
     const stats = await this.announcementService.getPublicationDeliveryStats(
       req.user.memberId,
@@ -166,7 +168,7 @@ export class AnnouncementController {
   @ApiCreatedResponse({ type: AnnouncementOnlyResponseDto })
   @ApiBadRequestResponse({ type: AppErrorResponseDto })
   @ApiNotFoundResponse({ type: AppErrorResponseDto })
-  archiveAnnouncement(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  archiveAnnouncement(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.announcementService.archiveAnnouncement(req.user.memberId, id);
   }
 }

@@ -26,6 +26,7 @@ import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorato
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { appHttpError } from "../auth/http-error.util";
 import { KnowledgeService } from "./knowledge.service";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 import { ListKnowledgeItemsQueryDto } from "./dto/list-knowledge-items-query.dto";
 import { CreateKnowledgeItemDto } from "./dto/create-knowledge-item.dto";
 import { UpdateKnowledgeItemDto } from "./dto/update-knowledge-item.dto";
@@ -72,7 +73,7 @@ export class KnowledgeController {
   // 《接口》§3.7 行2
   @Get("items/:id")
   @VisibilityScope("SELF|DH+|ST")
-  getItem(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  getItem(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.knowledgeService.getItem(req.user.memberId, id);
   }
 
@@ -88,7 +89,7 @@ export class KnowledgeController {
   @VisibilityScope("SELF|DH+")
   updateItem(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: UpdateKnowledgeItemDto,
   ) {
     return this.knowledgeService.updateItem(req.user.memberId, id, dto);
@@ -97,7 +98,7 @@ export class KnowledgeController {
   // 《接口》§3.7 行4：DH+（普通/重要通过后）|ST（仅普通文档）
   @Post("items/:id/publish")
   @VisibilityScope("DH+|ST")
-  publishItem(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  publishItem(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.knowledgeService.publishItem(req.user.memberId, id);
   }
 
@@ -106,7 +107,7 @@ export class KnowledgeController {
   @VisibilityScope("DH+")
   reviewItem(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: ReviewKnowledgeItemDto,
   ) {
     return this.knowledgeService.reviewItem(req.user.memberId, id, dto);
