@@ -224,7 +224,18 @@ function BrandHeader(): ReactElement {
       <div style={{ display: "inline-block", marginBottom: spacing.md }}>
         <BrandMark size={56} />
       </div>
-      <h1 style={{ margin: 0, fontSize: typography.size.xl, color: colors.foreground }}>
+      {/* 唯一的"英文字标"场景（交接文档 §1）：仅这一处用 fontFamilyBrand(Caveat)+品牌朱红，
+          不进正文/数字——其余页面标题一律走 fontFamilyDisplay(Noto Serif SC)。字号维持原 xl，
+          本次只纠正字体角色映射，不做视觉尺寸改动。 */}
+      <h1
+        style={{
+          margin: 0,
+          fontSize: typography.size.xl,
+          fontFamily: typography.fontFamilyBrand,
+          fontWeight: typography.weight.bold,
+          color: colors.primary,
+        }}
+      >
         MediaHub
       </h1>
       <p
