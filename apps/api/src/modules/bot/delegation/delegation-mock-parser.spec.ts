@@ -1,5 +1,9 @@
 // `delegation-mock-parser.ts` 单测 — 委托意图检测/目标抽取 + A 回应解析。
-import { parseDelegationIntent, parseDelegationTargetResponse } from "./delegation-mock-parser";
+import {
+  MAX_PURPOSE_TEXT_LENGTH,
+  parseDelegationIntent,
+  parseDelegationTargetResponse,
+} from "./delegation-mock-parser";
 
 describe("parseDelegationIntent（委托意图检测 + 目标/事由抽取）", () => {
   it("命中「帮我去找X约Y」结构，正确抽取目标人与事由", () => {
@@ -26,6 +30,33 @@ describe("parseDelegationIntent（委托意图检测 + 目标/事由抽取）", 
   it("有触发词但缺目标人（触发词紧跟动词）不命中", () => {
     const result = parseDelegationIntent("去找约个时间");
     expect(result.isDelegationIntent).toBe(false);
+  });
+
+  // -------------------------------------------------------------------
+  // 安全修复（跨用户委托会话注入漏洞，2026-07-17，见
+  // DELIVERY-SEC-INJECT.md）：purposeText 长度上限，显式截断（不静默）。
+  // -------------------------------------------------------------------
+  it("安全修复：purposeText 超过 MAX_PURPOSE_TEXT_LENGTH → 显式截断并追加可见的'已截断'标记", () => {
+    const overlong = "问".repeat(MAX_PURPOSE_TEXT_LENGTH + 50);
+    const result = parseDelegationIntent(`帮我去找张三问${overlong}`);
+    expect(result.isDelegationIntent).toBe(true);
+    // 截断后长度 = 上限 + 标记长度，明显短于原文（不是"看起来一样长"的静默截断）。
+    expect(result.purposeText.length).toBeLessThan(overlong.length);
+    expect(result.purposeText).toContain("已截断");
+    expect(result.purposeText.startsWith("问".repeat(MAX_PURPOSE_TEXT_LENGTH))).toBe(true);
+  });
+
+  it("安全修复：purposeText 未超过上限时原样保留，不追加截断标记", () => {
+    const result = parseDelegationIntent("帮我去找张三约一下周会时间");
+    expect(result.purposeText).toBe("周会时间");
+    expect(result.purposeText).not.toContain("已截断");
+  });
+
+  it("安全修复：purposeText 恰好等于上限长度时不截断（边界值）", () => {
+    const exact = "问".repeat(MAX_PURPOSE_TEXT_LENGTH);
+    const result = parseDelegationIntent(`帮我去找张三问${exact}`);
+    expect(result.purposeText).toBe(exact);
+    expect(result.purposeText).not.toContain("已截断");
   });
 });
 

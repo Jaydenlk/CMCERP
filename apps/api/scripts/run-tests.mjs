@@ -105,6 +105,7 @@ const TEST_PATH_PATTERNS_FLAG = "--testPathPatterns";
 const G55_INTEGRATION_SPECS = [
   "src/health/health.spec.ts", // (2) 冷启动 AppModule=真实DB/Redis/BullMQ；文件自带 G39 注释证实
   "src/infrastructure/managed-redis-client.spec.ts",
+  "src/modules/bot/delegation/delegation-cross-user-injection.spec.ts", // (2) 安全修复回归（2026-07-17）：真启 AppModule + 真实共享 Postgres（getDataSourceToken 真 DataSource），同 c4-file-binding.spec.ts 手法；争抢点=共享 PG 的 members/conversation_sessions/delegations 等表
   "src/modules/announcement/announcement-delivery-stats-real-integration.spec.ts",
   "src/modules/notification/announcement-delivery/announcement-delivery.spec.ts",
   "src/modules/notification/announcement-delivery/announcement-delivery-crash.spec.ts",

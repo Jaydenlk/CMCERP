@@ -40,6 +40,30 @@ export const CONVERSATION_INTENT_CATEGORIES: readonly ConversationIntentCategory
   "other",
 ];
 
+/**
+ * 会话来源标记（安全修复，2026-07-17，跨用户委托注入漏洞，见
+ * `DELIVERY-SEC-INJECT.md`）。docs/09 §3.4 原文早已要求"建 A 的
+ * targetSession（**标记为 delegation-target**）"，但实现代码此前从未真正
+ * 落地这个标记——`delegation-orchestrator.service.ts
+ * .getOrCreateSessionForMember()` 建的委托会话与 B 自己的常规对话会话，
+ * 在 `OrchestratorService.getOrCreateSession()` 眼里完全不可区分：两者都是
+ * `resolvedAt IS NULL` 的"未收口"会话（`resolvedAt` 全仓从未被任何代码
+ * 写过，见下方该字段注释），委托会话建得更晚时会被当作"B 当前打开的会话"
+ * 复用，A 在委托流程里写入的文本因此会作为 B 的 bot"历史发言"污染 B 之后
+ * 每一轮对 GLM 的请求（真实跨用户提示词注入，安全核查线确认）。
+ *
+ * 本字段是隔离的唯一权威依据：`getOrCreateSession()` 只在
+ * `originatedFrom==='direct'` 的会话里挑选/复用/新建，不依赖也不需要
+ * `resolvedAt` 被正确维护——即使 `resolvedAt` 永远是 NULL（现状），隔离
+ * 依然成立。
+ */
+export type ConversationSessionOrigin = "direct" | "delegation";
+
+export const CONVERSATION_SESSION_ORIGINS: readonly ConversationSessionOrigin[] = [
+  "direct",
+  "delegation",
+];
+
 @Entity("conversation_sessions")
 @Index("idx_conversation_sessions_member_created", ["memberId", "createdAt"])
 @Index("idx_conversation_sessions_intent_category", ["intentCategory"])
@@ -72,8 +96,26 @@ export class ConversationSession {
   @Column({ type: "int", default: 0 })
   roundCount!: number;
 
+  /**
+   * 声明至今（T28 起）从未被任何应用代码写入过（只有本文件声明、建表
+   * SQL、`orchestrator.service.ts.getOrCreateSession()` 的 `IsNull()`
+   * **读取**、一份测试 fixture——全仓无写入点，2026-07-17 安全核查确认）。
+   * "常规会话何时算已收口"目前没有任何业务触发点（未建能力，非本次安全
+   * 修复范围，见交付报告缺口登记），本字段暂仍是死列，语义保持"预留、
+   * 尚未启用"，不在本次修复中赋予新含义——跨用户会话隔离已改由上方
+   * `originatedFrom` 独立承担，不依赖本字段被写入。
+   */
   @Column({ type: "timestamptz", nullable: true })
   resolvedAt!: Date | null;
+
+  /** 见上方 `ConversationSessionOrigin` 类型注释——安全隔离的权威字段。 */
+  @Column({
+    type: "enum",
+    enum: CONVERSATION_SESSION_ORIGINS,
+    enumName: "conversation_session_origin_enum",
+    default: "direct",
+  })
+  originatedFrom!: ConversationSessionOrigin;
 
   /** 超 5 轮未收口且转人工网页补全时置 true（PRD §8）。 */
   @Column({ type: "boolean", default: false })
