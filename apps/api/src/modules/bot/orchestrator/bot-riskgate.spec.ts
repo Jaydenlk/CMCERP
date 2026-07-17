@@ -140,7 +140,7 @@ describe("BOT-RISKGATE 红-2：14 工具风险分级快照（变异防御）", (
     const highActions: { name: string; riskLevel: string }[] = [
       new DeleteKnowledgeItemAction({} as never),
       new PublishDocumentAction({} as never),
-      new DispatchTaskInvitationAction({} as never),
+      new DispatchTaskInvitationAction({} as never, {} as never),
       new GenerateHandoffPacketAction({} as never, {} as never, {} as never, {} as never),
     ];
     for (const action of highActions) {
@@ -177,7 +177,7 @@ describe("BOT-RISKGATE 红-2：14 工具风险分级快照（变异防御）", (
     const highActions: AnyBotAction[] = [
       new DeleteKnowledgeItemAction({} as never),
       new PublishDocumentAction({} as never),
-      new DispatchTaskInvitationAction({} as never),
+      new DispatchTaskInvitationAction({} as never, {} as never),
       new GenerateHandoffPacketAction({} as never, {} as never, {} as never, {} as never),
     ];
     for (const action of highActions) {
@@ -267,7 +267,11 @@ describe("BOT-RISKGATE 红-2/红-7：真实 high action 端到端确认卡流程
       ],
     }));
     orchestrator.registry.register(
-      new DispatchTaskInvitationAction(stubTaskService as never),
+      // G48：token store 构造参数在本用例断言路径下不会被触达
+      // （high 风险 action 经确认卡片流程被拦截，execute() 从未调用，见下方
+      // `dispatchTaskSpy` 断言），`{} as never` 与既有 `stubTaskService`
+      // 同一测试手法，不需要真实 Redis 实例。
+      new DispatchTaskInvitationAction(stubTaskService as never, {} as never),
     );
 
     const adapter = makeFakeAdapter();

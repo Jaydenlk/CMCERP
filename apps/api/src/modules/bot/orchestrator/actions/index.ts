@@ -20,6 +20,7 @@
 //    追加"的物理落点。
 import type { ActionRegistry } from "../action-registry";
 import { TaskService } from "../../../task/task.service";
+import { TaskBatchTokenStore } from "../../../task/task-batch-token.store";
 import { Task } from "../../../task/entities/task.entity";
 import { TaskAssignment } from "../../../task/entities/task-assignment.entity";
 import { Member } from "../../../org/entities/member.entity";
@@ -86,6 +87,9 @@ export interface TaskToolsDeps {
   timetableSlotRepo: Repository<TimetableSlot>;
   timetableSubmissionRepo: Repository<TimetableSubmission>;
   taskAssignmentRepo: Repository<TaskAssignment>;
+  // G48——`dispatch_task_invitation` 批量深链 token 真实持久化，见
+  // `DispatchTaskInvitationAction` 构造函数注释。
+  taskBatchTokenStore: TaskBatchTokenStore;
 }
 
 /**
@@ -107,7 +111,7 @@ export function registerTaskTools(registry: ActionRegistry, deps: TaskToolsDeps)
       deps.taskAssignmentRepo,
     ),
   );
-  registry.register(new DispatchTaskInvitationAction(deps.taskService));
+  registry.register(new DispatchTaskInvitationAction(deps.taskService, deps.taskBatchTokenStore));
   registry.register(new UpdateTaskProgressAction(deps.taskService));
 }
 

@@ -74,6 +74,13 @@ import {
   type ConfirmationCardPort,
 } from "./confirmation-flow";
 import { claimIdempotency, InMemoryIdempotencyStore, type IdempotencyStore } from "./idempotency";
+// G48——批量深链 token 真实持久化，见 `TaskBatchTokenStore` 文件头部注释与
+// `resolveBatchOrDeepLink()` 方法内注释。`@Optional()`（同 `idempotencyStore`
+// 一样的既有约定）：本服务已有的既有单测（`orchestrator.spec.ts`）用
+// `Test.createTestingModule({ providers: [OrchestratorService, ...] })`
+// 装配，未提供该依赖时不应编译失败——真实运行路径由 `bot.module.ts`
+// （`imports: [TaskModule]` 已导出 `TaskBatchTokenStore`）注入真实实例。
+import { TaskBatchTokenStore } from "../../task/task-batch-token.store";
 import {
   buildLightweightReplyCard,
   buildStructuredCard,
@@ -248,6 +255,8 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     @Optional()
     @Inject(IDEMPOTENCY_STORE)
     private readonly idempotencyStore: IdempotencyStore = new InMemoryIdempotencyStore(),
+    @Optional()
+    private readonly taskBatchTokenStore?: TaskBatchTokenStore,
   ) {}
 
   // -------------------------------------------------------------------
@@ -452,15 +461,35 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
   // 批量场景：目标集合 ≥5 直接返回深链（《接口设计》§4.0 第4点）
   // -------------------------------------------------------------------
 
-  resolveBatchOrDeepLink(actionName: string, targetIds: string[]): { batch: boolean; deepLink?: string } {
+  /**
+   * G48 修复：此前 `generateOneTimeToken()` 只拼字符串、从不落库
+   * （doc25 核实：`TaskBatchTokenStore` 建成后仍零消费者），深链 token 因此
+   * 永远无法被 `GET /tasks/batch-token`/`POST /tasks/batch-dispatch` 校验
+   * 通过。真调 `TaskBatchTokenStore.issueToken()` 落 Redis——
+   * `targetIds` 语义即批量派发目标 `taskIds`（本方法当前唯一真实消费方
+   * `dispatch_task_invitation` 场景下就是任务 id 集合，见
+   * `actions/dispatch-task-invitation.action.ts`）。`taskBatchTokenStore`
+   * 未注入时（既有单测未提供该 provider）保留旧的裸字符串生成兜底，不阻断
+   * 既有测试，同 `entitySummaryResolver`/`delegationHooks` 未接线时的降级
+   * 约定一致。
+   */
+  async resolveBatchOrDeepLink(
+    actionName: string,
+    targetIds: string[],
+  ): Promise<{ batch: boolean; deepLink?: string }> {
     if (!shouldReturnDeepLink(targetIds.length)) {
       return { batch: false };
     }
-    const oneTimeToken = this.generateOneTimeToken();
+    const oneTimeToken = this.taskBatchTokenStore
+      ? await this.taskBatchTokenStore.issueToken({ action: "dispatch", taskIds: targetIds })
+      : this.generateFallbackToken();
     return { batch: true, deepLink: buildBatchDeepLink(actionName, oneTimeToken) };
   }
 
-  private generateOneTimeToken(): string {
+  /** 仅在 `taskBatchTokenStore` 未注入（既有单测未提供该 provider）时使用的
+   * 裸字符串兜底——不落库，不具备一次性消费语义，生产路径（`bot.module.ts`
+   * 已注入真实 store）不会触达这一分支。 */
+  private generateFallbackToken(): string {
     return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
   }
 

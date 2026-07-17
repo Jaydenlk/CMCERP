@@ -23,6 +23,16 @@ import { RecruitmentController } from "./recruitment.controller";
 import { RecruitmentService } from "./recruitment.service";
 import { FEISHU_FORM_SYNC_PROVIDER } from "./sync/feishu-form-sync.provider.interface";
 import { FixtureFeishuFormSyncProvider } from "./sync/fixture.provider";
+// G52（docs/25 §「G52 — recruitment 域 batch-token/batch-review 后端设施
+// 完全不存在」）——批量审查深链 token 真实存储，与 `../task/task.module.ts`
+// 对 `TaskBatchTokenStore`/`TASK_REDIS_CLIENT` 的装配方式同构（各模块独立
+// 持有自己的 Redis client 实例，DI token 各自加前缀避免撞名）。
+import { ManagedRedisClient } from "../../infrastructure/managed-redis-client";
+import {
+  RecruitmentBatchTokenStore,
+  RECRUITMENT_REDIS_CLIENT,
+} from "./recruitment-batch-token.store";
+import { RecruitmentBatchTokenController } from "./recruitment-batch-token.controller";
 
 @Module({
   imports: [
@@ -38,14 +48,20 @@ import { FixtureFeishuFormSyncProvider } from "./sync/fixture.provider";
     // （同 `../equipment/equipment.module.ts` 复用方式，不自建独立审批状态机）。
     ApprovalModule,
   ],
-  controllers: [RecruitmentController],
+  controllers: [RecruitmentController, RecruitmentBatchTokenController],
   providers: [
     RecruitmentService,
     // 今晚只开发不联调（真实飞书凭证缺失）：绑定固定 fixture 实现，见
     // `./sync/fixture.provider.ts` 头部注释；EXT2 联调阶段只需替换本行
     // `useClass`，不改动 `RecruitmentService`/`RecruitmentController`。
     { provide: FEISHU_FORM_SYNC_PROVIDER, useClass: FixtureFeishuFormSyncProvider },
+    // G52——批量审查深链 token 存储，见上方 import 注释。
+    RecruitmentBatchTokenStore,
+    {
+      provide: RECRUITMENT_REDIS_CLIENT,
+      useFactory: () => new ManagedRedisClient(process.env.REDIS_URL ?? "redis://localhost:6379"),
+    },
   ],
-  exports: [RecruitmentService],
+  exports: [RecruitmentService, RecruitmentBatchTokenStore],
 })
 export class RecruitmentModule {}

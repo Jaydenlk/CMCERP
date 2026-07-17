@@ -42,6 +42,8 @@ import { TaskService } from "./task.service";
 // 方式同构（各模块独立持有自己的 client 实例，DI token 各自加前缀避免
 // 撞名，同 `TASK_REDIS_CLIENT` 命名惯例）。
 import { TaskBatchTokenStore, TASK_REDIS_CLIENT } from "./task-batch-token.store";
+// G48——HTTP 端点接线，见该文件头部注释。
+import { TaskBatchTokenController } from "./task-batch-token.controller";
 
 @Module({
   imports: [
@@ -64,7 +66,7 @@ import { TaskBatchTokenStore, TASK_REDIS_CLIENT } from "./task-batch-token.store
     // `PrivacyModule` 一样的复用方式。
     ApprovalModule,
   ],
-  controllers: [TaskController],
+  controllers: [TaskController, TaskBatchTokenController],
   providers: [
     TaskService,
     TaskBatchTokenStore,
@@ -73,9 +75,8 @@ import { TaskBatchTokenStore, TASK_REDIS_CLIENT } from "./task-batch-token.store
       useFactory: () => new ManagedRedisClient(process.env.REDIS_URL ?? "redis://localhost:6379"),
     },
   ],
-  // `TaskBatchTokenStore` 导出——G29 范围边界见该文件头部注释：本卡不接线
-  // bot/orchestrator 或 admin-console，导出只是为将来对应卡（波B前端接线/
-  // bot 深链改造）复用留一个装配入口，非本卡验收范围。
+  // `TaskBatchTokenStore` 导出——G48 起被 `bot.module.ts` 消费（`DispatchTaskInvitationAction`
+  // 真调 `issueToken()` 落库深链 token，见该 action 文件头部注释）。
   exports: [TaskService, TaskBatchTokenStore],
 })
 export class TaskModule {}

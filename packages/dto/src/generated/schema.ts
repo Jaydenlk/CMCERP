@@ -639,6 +639,40 @@ export interface paths {
         patch: operations["TaskController_updateChecklistItem"];
         trace?: never;
     };
+    "/api/v1/tasks/batch-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 只读校验批量派发深链 token（不消费） */
+        get: operations["TaskBatchTokenController_peekBatchToken"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/batch-dispatch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 消费批量派发深链 token（一次性），逐条派发绑定任务 */
+        post: operations["TaskBatchTokenController_batchDispatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/approvals": {
         parameters: {
             query?: never;
@@ -1439,6 +1473,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/recruitment/applications/batch-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 只读校验批量审查深链 token（不消费） */
+        get: operations["RecruitmentBatchTokenController_peekBatchToken"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/recruitment/applications/batch-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 消费批量审查深链 token（一次性），逐条审查绑定报名 */
+        post: operations["RecruitmentBatchTokenController_batchReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bot/action-logs/{id}/rollback": {
         parameters: {
             query?: never;
@@ -1790,6 +1858,35 @@ export interface components {
         UpdateChecklistItemDto: {
             isDone: boolean;
         };
+        BatchTokenValidationDto: {
+            valid: boolean;
+            taskIds: string[];
+            /** @enum {string} */
+            method?: "direct_assign" | "square_claim" | "assign_confirm";
+            inviteeMemberId?: string;
+            /** @enum {string} */
+            role?: "photography" | "videography" | "both";
+        };
+        BatchDispatchRequestDto: {
+            /** @description batch-dispatch 深链一次性 token */
+            token: string;
+            /** @description 显式指定要派发的任务子集；缺省时使用 token 绑定的全部 taskIds */
+            taskIds?: string[];
+            /** @enum {string} */
+            method: "direct_assign" | "square_claim" | "assign_confirm";
+            inviteeMemberId?: string;
+            /** @enum {string} */
+            role?: "photography" | "videography" | "both";
+        };
+        BatchDispatchFailureItemDto: {
+            /** Format: uuid */
+            taskId: string;
+            message: string;
+        };
+        BatchDispatchResultDto: {
+            dispatched: string[];
+            failed: components["schemas"]["BatchDispatchFailureItemDto"][];
+        };
         UpdateNotificationRuleDto: {
             recipientRoleScope: string[];
             channelsInOrder: string[];
@@ -1942,6 +2039,27 @@ export interface components {
         };
         InviteCodeUsageRecordListResponseDto: {
             data: components["schemas"]["InviteCodeUsageRecordItemDto"][];
+        };
+        BatchReviewTokenValidationDto: {
+            valid: boolean;
+            applicationIds: string[];
+        };
+        BatchReviewRequestDto: {
+            /** @description batch-review 深链一次性 token */
+            token: string;
+            /** @description 显式指定要审查的报名子集；缺省时使用 token 绑定的全部 applicationIds */
+            applicationIds?: string[];
+            /** @enum {string} */
+            decision: "approved" | "rejected";
+        };
+        BatchReviewFailureItemDto: {
+            /** Format: uuid */
+            id: string;
+            message: string;
+        };
+        BatchReviewResultDto: {
+            approved: string[];
+            failed: components["schemas"]["BatchReviewFailureItemDto"][];
         };
         AppErrorDetailDto: {
             /** @example VALIDATION_FAILED */
@@ -3207,6 +3325,51 @@ export interface operations {
             };
         };
     };
+    TaskBatchTokenController_peekBatchToken: {
+        parameters: {
+            query: {
+                /** @description batch-dispatch 深链一次性 token */
+                token: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchTokenValidationDto"];
+                };
+            };
+        };
+    };
+    TaskBatchTokenController_batchDispatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchDispatchRequestDto"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchDispatchResultDto"];
+                };
+            };
+        };
+    };
     ApprovalController_listBySubject: {
         parameters: {
             query: {
@@ -4442,6 +4605,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InviteCodeUsageRecordListResponseDto"];
+                };
+            };
+        };
+    };
+    RecruitmentBatchTokenController_peekBatchToken: {
+        parameters: {
+            query: {
+                /** @description batch-review 深链一次性 token */
+                token: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchReviewTokenValidationDto"];
+                };
+            };
+        };
+    };
+    RecruitmentBatchTokenController_batchReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchReviewRequestDto"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchReviewResultDto"];
                 };
             };
         };

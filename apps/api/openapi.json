@@ -1337,6 +1337,70 @@
         ]
       }
     },
+    "/api/v1/tasks/batch-token": {
+      "get": {
+        "operationId": "TaskBatchTokenController_peekBatchToken",
+        "parameters": [
+          {
+            "name": "token",
+            "required": true,
+            "in": "query",
+            "description": "batch-dispatch 深链一次性 token",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchTokenValidationDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "只读校验批量派发深链 token（不消费）",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/batch-dispatch": {
+      "post": {
+        "operationId": "TaskBatchTokenController_batchDispatch",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchDispatchRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchDispatchResultDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "消费批量派发深链 token（一次性），逐条派发绑定任务",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
     "/api/v1/approvals": {
       "get": {
         "operationId": "ApprovalController_listBySubject",
@@ -3165,6 +3229,70 @@
         ]
       }
     },
+    "/api/v1/recruitment/applications/batch-token": {
+      "get": {
+        "operationId": "RecruitmentBatchTokenController_peekBatchToken",
+        "parameters": [
+          {
+            "name": "token",
+            "required": true,
+            "in": "query",
+            "description": "batch-review 深链一次性 token",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchReviewTokenValidationDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "只读校验批量审查深链 token（不消费）",
+        "tags": [
+          "recruitment"
+        ]
+      }
+    },
+    "/api/v1/recruitment/applications/batch-review": {
+      "post": {
+        "operationId": "RecruitmentBatchTokenController_batchReview",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchReviewRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchReviewResultDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "消费批量审查深链 token（一次性），逐条审查绑定报名",
+        "tags": [
+          "recruitment"
+        ]
+      }
+    },
     "/api/v1/bot/action-logs/{id}/rollback": {
       "post": {
         "operationId": "BotActionLogController_rollback",
@@ -4639,6 +4767,119 @@
           "isDone"
         ]
       },
+      "BatchTokenValidationDto": {
+        "type": "object",
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "taskIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "direct_assign",
+              "square_claim",
+              "assign_confirm"
+            ]
+          },
+          "inviteeMemberId": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "photography",
+              "videography",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "valid",
+          "taskIds"
+        ]
+      },
+      "BatchDispatchRequestDto": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "batch-dispatch 深链一次性 token"
+          },
+          "taskIds": {
+            "description": "显式指定要派发的任务子集；缺省时使用 token 绑定的全部 taskIds",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "direct_assign",
+              "square_claim",
+              "assign_confirm"
+            ]
+          },
+          "inviteeMemberId": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "photography",
+              "videography",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "token",
+          "method"
+        ]
+      },
+      "BatchDispatchFailureItemDto": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "message"
+        ]
+      },
+      "BatchDispatchResultDto": {
+        "type": "object",
+        "properties": {
+          "dispatched": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchDispatchFailureItemDto"
+            }
+          }
+        },
+        "required": [
+          "dispatched",
+          "failed"
+        ]
+      },
       "UpdateNotificationRuleDto": {
         "type": "object",
         "properties": {
@@ -5196,6 +5437,88 @@
         },
         "required": [
           "data"
+        ]
+      },
+      "BatchReviewTokenValidationDto": {
+        "type": "object",
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "applicationIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "valid",
+          "applicationIds"
+        ]
+      },
+      "BatchReviewRequestDto": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "batch-review 深链一次性 token"
+          },
+          "applicationIds": {
+            "description": "显式指定要审查的报名子集；缺省时使用 token 绑定的全部 applicationIds",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected"
+            ]
+          }
+        },
+        "required": [
+          "token",
+          "decision"
+        ]
+      },
+      "BatchReviewFailureItemDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "message"
+        ]
+      },
+      "BatchReviewResultDto": {
+        "type": "object",
+        "properties": {
+          "approved": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchReviewFailureItemDto"
+            }
+          }
+        },
+        "required": [
+          "approved",
+          "failed"
         ]
       },
       "AppErrorDetailDto": {
