@@ -21,6 +21,7 @@
   font-size: 17px;
   font-weight: 700;
   text-decoration: none;
+  box-shadow: var(--shadow-button);
 }
 
 .primaryButton:hover,
@@ -30,7 +31,7 @@
 
 .primaryHint {
   font-size: 13px;
-  color: var(--color-muted-foreground);
+  color: var(--color-muted);
 }
 
 .divider {
@@ -51,14 +52,14 @@
 
 .dividerText {
   font-size: 13px;
-  color: var(--color-muted-foreground);
+  color: var(--color-muted);
   white-space: nowrap;
 }
 
 .secondaryLink {
   font-size: 14px;
-  font-weight: 500;
-  color: var(--color-accent);
+  font-weight: 600;
+  color: var(--color-primary);
   text-decoration: underline;
   min-height: 44px;
   display: inline-flex;
@@ -67,5 +68,66 @@
 
 .secondaryLink:hover,
 .secondaryLink:focus-visible {
-  color: var(--color-accent-hover);
+  color: var(--color-primary-hover);
+}
+
+.wrapperOnRed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.buttonRow {
+  display: flex;
+  gap: 14px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.primaryButtonOnRed {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 48px;
+  padding: 15px 28px;
+  border-radius: var(--radius-md);
+  background: #fff;
+  color: var(--color-primary);
+  font-size: 15px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.primaryButtonOnRed:hover,
+.primaryButtonOnRed:focus-visible {
+  background: #fff3ec;
+}
+
+.secondaryButtonOnRed {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 15px 28px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.14);
+  border: 1.5px solid rgba(255, 255, 255, 0.6);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.secondaryButtonOnRed:hover,
+.secondaryButtonOnRed:focus-visible {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.hintOnRed {
+  font-size: 12px;
+  color: rgba(255, 243, 236, 0.72);
 }

@@ -1,0 +1,90 @@
+.section {
+  position: relative;
+  background: var(--color-dark-surface);
+  color: var(--color-dark-foreground);
+  padding: 118px 6vw;
+  overflow: hidden;
+}
+
+.inner {
+  max-width: 1000px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.eyebrow {
+  font: 600 12px var(--font-mono);
+  letter-spacing: 0.26em;
+  color: var(--color-accent-ember);
+  text-transform: uppercase;
+}
+
+.title {
+  font: 900 clamp(30px, 5.2vw, 62px) / 1.2 var(--font-display);
+  color: var(--color-dark-foreground);
+  margin-top: 22px;
+}
+
+.titleEmphasis {
+  color: var(--color-accent-ember);
+}
+
+.body {
+  font: 400 clamp(15px, 1.55vw, 18px) / 1.8 var(--font-sans);
+  color: rgba(246, 236, 218, 0.74);
+  margin: 24px auto 0;
+  max-width: 640px;
+}
+
+.points {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 18px;
+  margin: 44px auto 0;
+  max-width: 760px;
+  text-align: left;
+}
+
+.point {
+  border-top: 2px solid rgba(232, 129, 79, 0.5);
+  padding-top: 16px;
+}
+
+.pointTitle {
+  font: 900 21px var(--font-display);
+  color: var(--color-dark-foreground);
+}
+
+.pointDescription {
+  font: 400 13px / 1.6 var(--font-sans);
+  color: rgba(246, 236, 218, 0.66);
+  margin-top: 7px;
+}
+
+.closing {
+  font: 400 clamp(16px, 1.7vw, 20px) / 1.6 var(--font-sans);
+  color: var(--color-dark-foreground);
+  margin-top: 44px;
+}
+
+.closingEmphasis {
+  color: var(--color-accent-ember);
+  font-weight: 700;
+}
+
+.closingScript {
+  font: 400 40px / 1 var(--font-script);
+  color: var(--color-accent-ember);
+  margin-top: 12px;
+}
+
+@media (max-width: 640px) {
+  .section {
+    padding: 64px 22px;
+  }
+
+  .points {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+}

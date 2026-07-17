@@ -11,12 +11,18 @@
 }
 
 .card {
-  background: var(--color-card);
+  background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  box-shadow: var(--shadow-card);
+  transition: transform 0.2s var(--ease-editorial);
+}
+
+.card:hover {
+  transform: translateY(-2px);
 }
 
 .cardBody {
@@ -27,25 +33,25 @@
 }
 
 .cardTitle {
-  font-size: 16px;
-  font-weight: 700;
+  font: 700 16px var(--font-sans);
   color: var(--color-foreground);
 }
 
 .cardCategory {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-accent);
+  font: 600 12px var(--font-mono);
+  letter-spacing: 0.06em;
+  color: var(--color-primary);
+  text-transform: uppercase;
 }
 
 .cardSummary {
   font-size: 14px;
-  color: var(--color-muted-foreground);
+  color: var(--color-muted);
   line-height: 1.5;
 }
 
 .empty {
-  color: var(--color-muted-foreground);
+  color: var(--color-muted);
   font-size: 15px;
   padding: var(--space-8) 0;
   text-align: center;
