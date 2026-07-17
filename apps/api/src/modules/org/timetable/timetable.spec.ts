@@ -563,4 +563,40 @@ describe("org/timetable 模块（《接口》§3.1.1 全部 4 端点）", () => 
       expect(res.body.data[0].unconfirmed).toBe(true);
     });
   });
+
+  // -------------------------------------------------------------------
+  // C-INPUT（docs/17 波C 表格）：两个 `submissions/:id/...` 端点的 `:id` 此前
+  // 零校验，非 UUID 字符串会被 `timetable.service.ts` 内部查询原样拼进 SQL
+  // 触发 Postgres 22P02 500。
+  // -------------------------------------------------------------------
+  describe("C-INPUT：非 UUID 路径参数 → 400", () => {
+    it("[PATCH /org/timetable/submissions/:id/confirm] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch("/org/timetable/submissions/not-a-uuid/confirm")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[PATCH /org/timetable/submissions/:id/flag-incorrect] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch("/org/timetable/submissions/not-a-uuid/flag-incorrect")
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+  });
 });

@@ -23,6 +23,7 @@ import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorato
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { HandoffService } from "./handoff.service";
 import { CreateHandoffDto } from "./dto/create-handoff.dto";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 
 interface AuthenticatedRequest {
   user: AuthenticatedUser;
@@ -51,7 +52,7 @@ export class HandoffController {
   @VisibilityScope("SELF")
   createHandoff(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: CreateHandoffDto,
   ) {
     return this.handoffService.createHandoff(req.user.memberId, id, dto);
@@ -60,21 +61,21 @@ export class HandoffController {
   // 《接口》§3.3 行2
   @Get("tasks/:id/handoff-packets")
   @VisibilityScope("SELF|DH+")
-  listHandoffPackets(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  listHandoffPackets(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.handoffService.listHandoffPackets(req.user.memberId, id);
   }
 
   // 《接口》§3.3 行3
   @Post("handoff-packets/:id/acknowledge")
   @VisibilityScope("SELF")
-  acknowledgeHandoffPacket(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  acknowledgeHandoffPacket(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.handoffService.acknowledgeHandoffPacket(req.user.memberId, id);
   }
 
   // 《接口》§3.3 行4
   @Get("tasks/:id/holding-trace")
   @VisibilityScope("SELF|DH+")
-  getHoldingTrace(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  getHoldingTrace(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.handoffService.getHoldingTrace(req.user.memberId, id);
   }
 }

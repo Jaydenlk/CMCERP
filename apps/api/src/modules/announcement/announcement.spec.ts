@@ -806,4 +806,55 @@ describe("announcement 模块（docs/17 §4 ANN-1 全部 6 端点）", () => {
       expect(patchRes.body.error.code).toBe("ANNOUNCEMENT_ARCHIVED");
     });
   });
+
+  // -----------------------------------------------------------------
+  // C-INPUT（docs/17 波C 表格）：非 UUID 的 `:id` → 400 VALIDATION_FAILED，
+  // 不再触发 Postgres 22P02 500。`GET /:id/publications/:publicationId/
+  // delivery-stats` 已在 `announcement-delivery-stats.spec.ts` 覆盖（该端点
+  // 的校验早于本卡存在于 `announcement.service.ts:319`），本处只补另外 4 个
+  // 此前零校验的端点。
+  // -----------------------------------------------------------------
+  describe("C-INPUT：非 UUID 路径参数 → 400（不是 500）", () => {
+    it("[GET /:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const token = await tokenFor(chair);
+      const res = await request(harness.app.getHttpServer() as never)
+        .get("/announcements/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[PATCH /:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const token = await tokenFor(chair);
+      const res = await request(harness.app.getHttpServer() as never)
+        .patch("/announcements/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ ...VALID_BODY, expectedVersion: 1 });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /:id/publications] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const token = await tokenFor(chair);
+      const res = await request(harness.app.getHttpServer() as never)
+        .post("/announcements/not-a-uuid/publications")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ deliveryMode: "BROADCAST" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /:id/archive] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const token = await tokenFor(chair);
+      const res = await request(harness.app.getHttpServer() as never)
+        .post("/announcements/not-a-uuid/archive")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+  });
 });

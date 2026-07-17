@@ -7,10 +7,14 @@
 // 重测 VisibilityGuard 内部逻辑本身。
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
-import { ExecutionContext, ForbiddenException } from "@nestjs/common";
+import { ExecutionContext, ForbiddenException, INestApplication } from "@nestjs/common";
+import { JwtModule, JwtService } from "@nestjs/jwt";
+import { PassportModule } from "@nestjs/passport";
 import { Reflector } from "@nestjs/core";
 import { Test } from "@nestjs/testing";
 import { getRepositoryToken } from "@nestjs/typeorm";
+import RedisMock from "ioredis-mock";
+import request from "supertest";
 
 import { BotActionLogController } from "./bot-action-log.controller";
 import { BotActionRollbackService } from "./orchestrator/bot-action-rollback.service";
@@ -23,6 +27,9 @@ import {
   FakePrivacyDb,
   FakeRoleAssignmentRepo,
 } from "../privacy/test-support/fake-privacy-db";
+import { JwtStrategy } from "../auth/strategies/jwt.strategy";
+import { TokenBlacklistService } from "../auth/token-blacklist.service";
+import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../auth/auth.constants";
 
 function makeMember(overrides: Partial<Member> = {}): Member {
   const id = overrides.id ?? randomUUID();
@@ -143,5 +150,85 @@ describe("BOT-RISKGATE 红-3：BotActionLogController 薄路由", () => {
     );
 
     expect(rollbackSpy).toHaveBeenCalledWith("log-1", "operator-member-id");
+  });
+});
+
+// C-INPUT（docs/17 波C 表格）：`POST /bot/action-logs/:id/rollback` 此前
+// `:id` 零校验，非 UUID 字符串会被 `BotActionRollbackService` 内部查询原样
+// 拼进 SQL 触发 Postgres 22P02 500。上面两个 describe 都不经过真实 HTTP
+// 管线（一个只测 Guard、一个直接 `new Controller()` 绕开了 Pipe 装配），
+// 本 describe 单独起一个真实 boot 的 HTTP harness 来验证 `UuidParamPipe`
+// 确实挂在了这个路由上。
+describe("C-INPUT：POST /bot/action-logs/:id/rollback 非 UUID → 400", () => {
+  const TEST_JWT_SECRET = "bot-action-log-spec-test-secret-not-for-prod-32c";
+
+  async function issueToken(jwtService: JwtService, memberId: string): Promise<string> {
+    return jwtService.signAsync({ sub: memberId }, { jwtid: randomUUID() });
+  }
+
+  function makeMember(overrides: Partial<Member> = {}): Member {
+    const id = overrides.id ?? randomUUID();
+    return {
+      id,
+      name: "测试部长",
+      studentId: `S-${id.slice(0, 8)}`,
+      grade: "2024",
+      major: null,
+      phone: `139${id.replace(/-/g, "").slice(0, 8)}`,
+      email: null,
+      department: "photo",
+      baseRole: "department_head",
+      status: "active",
+      authProvider: "invite_code",
+      passwordHash: null,
+      departedAt: null,
+      retentionArchivedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      ...overrides,
+    } as Member;
+  }
+
+  it("[异常] 非 UUID 的 :id → 400 VALIDATION_FAILED（不是 500），rollback service 未被调用", async () => {
+    const db = new FakePrivacyDb();
+    const redis = new RedisMock();
+    const deptHead = makeMember();
+    db.members.push(deptHead);
+
+    const rollbackSpy = jest.fn();
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        PassportModule,
+        JwtModule.register({ secret: TEST_JWT_SECRET, signOptions: { expiresIn: "1h" } }),
+      ],
+      controllers: [BotActionLogController],
+      providers: [
+        { provide: BotActionRollbackService, useValue: { rollback: rollbackSpy } },
+        VisibilityGuard,
+        JwtStrategy,
+        TokenBlacklistService,
+        { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
+        { provide: REDIS_CLIENT, useValue: redis },
+        { provide: getRepositoryToken(Member), useValue: new FakeMemberRepo(db) },
+        { provide: getRepositoryToken(RoleAssignment), useValue: new FakeRoleAssignmentRepo(db) },
+      ],
+    }).compile();
+
+    const app: INestApplication = moduleRef.createNestApplication();
+    await app.init();
+    try {
+      const jwtService = moduleRef.get(JwtService);
+      const token = await issueToken(jwtService, deptHead.id);
+
+      const res = await request(app.getHttpServer())
+        .post("/bot/action-logs/not-a-uuid/rollback")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+      expect(rollbackSpy).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
   });
 });

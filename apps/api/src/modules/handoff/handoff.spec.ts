@@ -546,4 +546,72 @@ describe("handoff 模块（《接口》§3.3 全部 4 端点）", () => {
       expect(res.body.data[1].endAt).toBeNull();
     });
   });
+
+  // -------------------------------------------------------------------
+  // C-INPUT（docs/17 波C 表格）：4 个端点的 `:id` 此前零校验，非 UUID 字符串
+  // 会被 `handoff.service.ts` 内部查询原样拼进 SQL 触发 Postgres 22P02 500。
+  // -------------------------------------------------------------------
+  describe("C-INPUT：非 UUID 路径参数 → 400", () => {
+    it("[POST /tasks/:id/handoff] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/tasks/not-a-uuid/handoff")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          toMemberId: randomUUID(),
+          materialLocationUrl: "https://example.com/material",
+          completedSummary: "已完成部分",
+          remainingSummary: "剩余部分",
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[GET /tasks/:id/handoff-packets] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/tasks/not-a-uuid/handoff-packets")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /handoff-packets/:id/acknowledge] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/handoff-packets/not-a-uuid/acknowledge")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[GET /tasks/:id/holding-trace] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/tasks/not-a-uuid/holding-trace")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+  });
 });

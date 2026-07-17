@@ -23,6 +23,7 @@ import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorato
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { EquipmentService } from "./equipment.service";
 import { appHttpError } from "../auth/http-error.util";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 import { UpdateEquipmentCategoryDto } from "./dto/update-equipment-category.dto";
 import { CreateEquipmentCategoryDto } from "./dto/create-equipment-category.dto";
 import { CreateEquipmentDto } from "./dto/create-equipment.dto";
@@ -75,7 +76,7 @@ export class EquipmentController {
   @VisibilityScope("DH+|+EM")
   updateCategory(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: UpdateEquipmentCategoryDto,
   ) {
     return this.equipmentService.updateCategory(req.user.memberId, id, dto);
@@ -100,7 +101,7 @@ export class EquipmentController {
   @VisibilityScope("DH+|+EM")
   updateEquipment(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: UpdateEquipmentDto,
   ) {
     return this.equipmentService.updateEquipment(req.user.memberId, id, dto);
@@ -116,7 +117,7 @@ export class EquipmentController {
   // 《接口》§3.5 行7
   @Post("borrow-records/:id/approve")
   @VisibilityScope("DH+|+EM")
-  approveBorrowRecord(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  approveBorrowRecord(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.equipmentService.approveBorrowRecord(req.user.memberId, id);
   }
 
@@ -125,7 +126,7 @@ export class EquipmentController {
   @VisibilityScope("DH+|+EM")
   rejectBorrowRecord(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: RejectBorrowRecordDto,
   ) {
     return this.equipmentService.rejectBorrowRecord(req.user.memberId, id, dto);
@@ -136,7 +137,7 @@ export class EquipmentController {
   @VisibilityScope("SELF")
   pickupBorrowRecord(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: PickupBorrowRecordDto,
   ) {
     return this.equipmentService.pickupBorrowRecord(req.user.memberId, id, dto);
@@ -145,7 +146,7 @@ export class EquipmentController {
   // 《接口》§3.5 行10
   @Post("borrow-records/:id/return")
   @VisibilityScope("SELF|DH+|+EM")
-  returnBorrowRecord(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  returnBorrowRecord(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.equipmentService.returnBorrowRecord(req.user.memberId, id);
   }
 

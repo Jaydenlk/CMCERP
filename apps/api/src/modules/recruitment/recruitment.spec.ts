@@ -640,4 +640,53 @@ describe("RecruitmentController (e2e-lite)", () => {
       expect(reloaded?.name).not.toBe("旧名字待更新");
     });
   });
+
+  // -------------------------------------------------------------------
+  // C-INPUT（docs/17 波C 表格）：另外 3 处 `:id` 路径参数此前零校验，非 UUID
+  // 字符串会被 `recruitment.service.ts` 内部查询原样拼进 SQL 触发 Postgres
+  // 22P02 500（`invite-codes/:id/usage-records` 已在 G42 修好，见
+  // `recruitment.service.ts:354`，本卡未触碰，故不在此重复测试）。
+  // -------------------------------------------------------------------
+  describe("C-INPUT：非 UUID 路径参数 → 400", () => {
+    it("[POST /recruitment/applications/:id/review] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/recruitment/applications/not-a-uuid/review")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ decision: "approved" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /recruitment/applications/:id/merge] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/recruitment/applications/not-a-uuid/merge")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ targetMemberId: randomUUID() });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[PATCH /invite-codes/:id/revoke] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const dh = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(dh);
+      const token = await issueToken(harness.jwtService, dh.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch("/invite-codes/not-a-uuid/revoke")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+  });
 });

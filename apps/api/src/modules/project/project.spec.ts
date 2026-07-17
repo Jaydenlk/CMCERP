@@ -711,4 +711,100 @@ describe("project 模块（《接口》§3.4 全部 7 端点）", () => {
       expect(res.body.error.code).toBe("STATE_TRANSITION_ILLEGAL");
     });
   });
+
+  // -------------------------------------------------------------------
+  // C-INPUT（docs/17 波C 表格）：6 处 `:id` 形态路径参数此前零校验，非 UUID
+  // 字符串会被 `project.service.ts` 内部查询原样拼进 SQL 触发 Postgres
+  // 22P02 500。
+  // -------------------------------------------------------------------
+  describe("C-INPUT：非 UUID 路径参数 → 400", () => {
+    it("[GET /projects/:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/projects/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[PATCH /projects/:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch("/projects/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /projects/:id/members] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/projects/not-a-uuid/members")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ memberId: randomUUID() });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[DELETE /projects/:id/members/:memberId] :id 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .delete(`/projects/not-a-uuid/members/${randomUUID()}`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[DELETE /projects/:id/members/:memberId] :memberId 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const project = makeProject();
+      harness.db.members.push(deptHead);
+      harness.db.projects.push(project);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .delete(`/projects/${project.id}/members/not-a-uuid`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /projects/:id/close] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/projects/not-a-uuid/close")
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+  });
 });

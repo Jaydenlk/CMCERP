@@ -23,6 +23,7 @@ import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorato
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { TaskService } from "./task.service";
 import { appHttpError } from "../auth/http-error.util";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 import { CreateTaskDto } from "./dto/create-task.dto";
 import { ListTasksQueryDto } from "./dto/list-tasks-query.dto";
 import { UpdateTaskDto } from "./dto/update-task.dto";
@@ -75,7 +76,7 @@ export class TaskController {
   // 《接口》§3.2 行3
   @Get(":id")
   @VisibilityScope("SELF|DH+|+PL")
-  getTaskById(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  getTaskById(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.taskService.getTaskById(req.user.memberId, id);
   }
 
@@ -84,7 +85,7 @@ export class TaskController {
   @VisibilityScope("DH+|ST")
   updateTask(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: UpdateTaskDto,
   ) {
     return this.taskService.updateTask(req.user.memberId, id, dto);
@@ -95,7 +96,7 @@ export class TaskController {
   @VisibilityScope("DH+|+PL")
   dispatchTask(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: DispatchTaskDto,
   ) {
     return this.taskService.dispatchTask(req.user.memberId, id, dto);
@@ -106,7 +107,7 @@ export class TaskController {
   @VisibilityScope("SELF")
   respondAssignment(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: RespondAssignmentDto,
   ) {
     return this.taskService.respondAssignment(req.user.memberId, id, dto);
@@ -117,7 +118,7 @@ export class TaskController {
   @VisibilityScope("DH+|+PL")
   reassignTask(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: ReassignTaskDto,
   ) {
     return this.taskService.reassignTask(req.user.memberId, id, dto);
@@ -128,7 +129,7 @@ export class TaskController {
   @VisibilityScope("SELF|DH+")
   updateProgress(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: UpdateProgressDto,
   ) {
     return this.taskService.updateProgress(req.user.memberId, id, dto);
@@ -139,7 +140,7 @@ export class TaskController {
   @VisibilityScope("SELF")
   submitForReview(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: SubmitForReviewDto,
   ) {
     return this.taskService.submitForReview(req.user.memberId, id, dto);
@@ -150,7 +151,7 @@ export class TaskController {
   @VisibilityScope("DH+|+PL")
   reviewTask(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: ReviewTaskDto,
   ) {
     return this.taskService.reviewTask(req.user.memberId, id, dto);
@@ -161,7 +162,7 @@ export class TaskController {
   @VisibilityScope("DH+|ST")
   cancelTask(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: CancelTaskDto,
   ) {
     return this.taskService.cancelTask(req.user.memberId, id, dto);
@@ -170,7 +171,7 @@ export class TaskController {
   // 《接口》§3.2 行12
   @Get(":id/state-logs")
   @VisibilityScope("SELF|DH+")
-  getStateLogs(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  getStateLogs(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.taskService.getStateLogs(req.user.memberId, id);
   }
 
@@ -179,7 +180,7 @@ export class TaskController {
   @VisibilityScope("SELF|DH+")
   createChecklistItem(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: CreateChecklistItemDto,
   ) {
     return this.taskService.createChecklistItem(req.user.memberId, id, dto);
@@ -190,7 +191,7 @@ export class TaskController {
   @VisibilityScope("SELF")
   updateChecklistItem(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: UpdateChecklistItemDto,
   ) {
     return this.taskService.updateChecklistItem(req.user.memberId, id, dto);

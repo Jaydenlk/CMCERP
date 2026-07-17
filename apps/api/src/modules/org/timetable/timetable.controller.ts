@@ -25,6 +25,7 @@ import { VisibilityScope } from "../../privacy/decorators/visibility-scope.decor
 import { VisibilityGuard } from "../../privacy/guards/visibility.guard";
 import { validationFailed } from "./timetable-http-error.util";
 import { TimetableService } from "./timetable.service";
+import { UuidParamPipe } from "../../../common/pipes/uuid-param.pipe";
 import { CreateTimetableSubmissionDto } from "./dto/create-timetable-submission.dto";
 import { FlagTimetableIncorrectDto } from "./dto/flag-timetable-incorrect.dto";
 import { ListTimetableSlotsQueryDto } from "./dto/list-timetable-slots-query.dto";
@@ -58,7 +59,7 @@ export class TimetableController {
 
   @Patch("submissions/:id/confirm")
   @VisibilityScope("SELF")
-  confirmSubmission(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  confirmSubmission(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.timetableService.confirmSubmission(req.user.memberId, id);
   }
 
@@ -66,7 +67,7 @@ export class TimetableController {
   @VisibilityScope("SELF")
   flagSubmissionIncorrect(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: FlagTimetableIncorrectDto,
   ) {
     return this.timetableService.flagSubmissionIncorrect(req.user.memberId, id, dto);

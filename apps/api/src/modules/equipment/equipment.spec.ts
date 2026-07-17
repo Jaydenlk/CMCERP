@@ -1021,4 +1021,93 @@ describe("EquipmentController (e2e-lite)", () => {
       expect(res.status).toBe(401);
     });
   });
+
+  // -------------------------------------------------------------------
+  // C-INPUT（docs/17 波C 表格）：6 处 `:id` 形态路径参数此前零校验，非 UUID
+  // 字符串会被 `equipment.service.ts` 内部查询原样拼进 SQL 触发 Postgres
+  // 22P02 500。
+  // -------------------------------------------------------------------
+  describe("C-INPUT：非 UUID 路径参数 → 400", () => {
+    it("[PATCH /equipment/categories/:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch("/equipment/categories/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ tier: "high_value" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[PATCH /equipment/:id] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch("/equipment/not-a-uuid")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ name: "改名" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /equipment/borrow-records/:id/approve] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/borrow-records/not-a-uuid/approve")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /equipment/borrow-records/:id/reject] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const token = await issueToken(harness.jwtService, deptHead.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/borrow-records/not-a-uuid/reject")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ reason: "设备维护中" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /equipment/borrow-records/:id/pickup] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/borrow-records/not-a-uuid/pickup")
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+
+    it("[POST /equipment/borrow-records/:id/return] 非 UUID → 400 VALIDATION_FAILED", async () => {
+      const staff = makeMember();
+      harness.db.members.push(staff);
+      const token = await issueToken(harness.jwtService, staff.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .post("/equipment/borrow-records/not-a-uuid/return")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
+    });
+  });
 });

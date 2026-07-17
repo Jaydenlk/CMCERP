@@ -26,6 +26,7 @@ import { VisibilityScope } from "../privacy/decorators/visibility-scope.decorato
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { RecruitmentService } from "./recruitment.service";
 import { appHttpError } from "../auth/http-error.util";
+import { UuidParamPipe } from "../../common/pipes/uuid-param.pipe";
 import { ListApplicationsQueryDto } from "./dto/list-applications-query.dto";
 import { ReviewApplicationDto } from "./dto/review-application.dto";
 import { MergeApplicationDto } from "./dto/merge-application.dto";
@@ -66,7 +67,7 @@ export class RecruitmentController {
   @VisibilityScope("DH+")
   reviewApplication(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: ReviewApplicationDto,
   ) {
     return this.recruitmentService.reviewApplication(req.user.memberId, id, dto);
@@ -77,7 +78,7 @@ export class RecruitmentController {
   @VisibilityScope("DH+")
   mergeApplication(
     @Req() req: AuthenticatedRequest,
-    @Param("id") id: string,
+    @Param("id", UuidParamPipe) id: string,
     @Body() dto: MergeApplicationDto,
   ) {
     return this.recruitmentService.mergeApplication(req.user.memberId, id, dto);
@@ -100,7 +101,7 @@ export class RecruitmentController {
   // 《接口》§3.11 行6
   @Patch("invite-codes/:id/revoke")
   @VisibilityScope("DH+")
-  revokeInviteCode(@Req() req: AuthenticatedRequest, @Param("id") id: string) {
+  revokeInviteCode(@Req() req: AuthenticatedRequest, @Param("id", UuidParamPipe) id: string) {
     return this.recruitmentService.revokeInviteCode(req.user.memberId, id);
   }
 
