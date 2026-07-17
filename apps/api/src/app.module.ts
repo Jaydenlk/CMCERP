@@ -60,6 +60,7 @@ import { TypeOrmModule } from "@nestjs/typeorm";
 import { HealthController } from "./health/health.controller";
 import { ALL_ENTITIES } from "./entities";
 import { ImGatewayModule } from "./modules/im-gateway/im-gateway.module";
+import { WechatModule } from "./modules/im-gateway/wechat/wechat.module";
 import { LlmModule } from "./modules/llm/llm.module";
 import { AuthModule } from "./modules/auth/auth.module";
 import { PrivacyModule } from "./modules/privacy/privacy.module";
@@ -167,6 +168,11 @@ export const PERSISTENT_DOMAIN_MODULES = [
   LandingModule,
   TaskSyncModule,
   PublicModule,
+  // W1（微信个人号 ClawBot 网关基建，docs/26 §W1）：需要真实 `MemberWechatBinding`/
+  // `Member`/`RoleAssignment` Repository（`VisibilityGuard` 同款依赖），随
+  // 持久化条件加载，同 OrgModule/BotModule/AnnouncementModule 等既有先例
+  // （见 `wechat.module.ts` 头部注释"为什么不是 ImGatewayModule 的一部分"）。
+  WechatModule,
 ] as const;
 
 const persistenceImports = isPersistenceConfigured

@@ -10,8 +10,25 @@
  * 泄露到本文件或任何跨渠道共享的签名之外。
  */
 
-/** 三个 IM 渠道的标识；与 `ImAccountBinding.imChannel`（`org/` 模块）取值集合一致 */
-export type ImChannelName = "feishu" | "dingtalk" | "wecom";
+/**
+ * IM 渠道的标识；`"feishu"|"dingtalk"|"wecom"` 三值与
+ * `ImAccountBinding.imChannel`（`org/` 模块）取值集合一致。
+ *
+ * `"wechat_personal"`（W1 新增，docs/26 §W-D1/末尾"用户定位确认"）：微信
+ * **个人号** ClawBot 通道，与已被企业微信占用的 `"wecom"` 是完全不同的
+ * 两个产品（组织级企业应用回调 vs 个人微信云端 API），命名刻意避免与
+ * `wecom` 混淆。trap-5（《任务卡》§0.3 同名不同义纪律）：本卡**只扩展本
+ * 文件这一处**——`ImAccountBinding.imChannel`/`ConversationSession.imChannel`/
+ * `NotificationChannelName` 三套独立枚举**不**跟随扩展，理由见
+ * `member-wechat-binding.entity.ts` 头部注释"为什么不复用 ImAccountBinding"
+ * 与 `DELIVERY-W1.md`"扩了哪些枚举"一节：微信个人号绑定走独立新实体
+ * `MemberWechatBinding`（不是 `ImAccountBinding` 的第四个渠道值）；
+ * `ConversationSession.imChannel` 只在真正发生对话（W2/W3，本卡明确不做）
+ * 时才需要；`NotificationChannelName` 服务的机会型通知能力（原 W6）已被
+ * docs/26 末尾"产品定位转向"整卡砍掉（微信协议实测证伪主动推送，见
+ * `wechat-api.client.ts` 头部注释），故不扩展。
+ */
+export type ImChannelName = "feishu" | "dingtalk" | "wecom" | "wechat_personal";
 
 /** 消息/卡片的投递目标：渠道内用户 ID 或群聊 ID 二选一 */
 export interface ImTarget {
