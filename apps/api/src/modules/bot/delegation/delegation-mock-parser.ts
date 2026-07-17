@@ -38,6 +38,28 @@ const DELEGATION_TRIGGER_WORDS = ["帮我去找", "帮我去跟", "帮我找", "
 const DELEGATION_VERB_WORDS = ["确认一下", "确认", "约一下", "约", "问一下", "问", "说一下", "说"] as const;
 
 /**
+ * `purposeText` 长度上限（安全修复，2026-07-17，跨用户委托注入漏洞，见
+ * `DELIVERY-SEC-INJECT.md`）。此前动词之后到句尾的全部文本不设长度限制，
+ * 原样经 `delegation-orchestrator.service.ts` 写入目标人 A 的会话历史——
+ * 上限本身不能杜绝注入（结构性防线是 `ConversationSession.originatedFrom`
+ * 隔离，见该字段头部注释），只是压低单次委托可携带的注入文本预算。
+ * 200 字符足够覆盖真实事由场景（"确认下周三的场地预定和设备清单，需要带
+ * 无人机和三脚架"一类完整句子远短于此），显著收紧攻击者能塞进 B 的 bot
+ * 会话历史里的单条文本上限。
+ */
+export const MAX_PURPOSE_TEXT_LENGTH = 200;
+
+/** 截断标记——显式可见，不静默截断（用户令：截断要让人能看出原文被裁剪过）。 */
+const PURPOSE_TEXT_TRUNCATION_SUFFIX = "……（原文过长，已截断）";
+
+function truncatePurposeText(raw: string): string {
+  if (raw.length <= MAX_PURPOSE_TEXT_LENGTH) {
+    return raw;
+  }
+  return `${raw.slice(0, MAX_PURPOSE_TEXT_LENGTH)}${PURPOSE_TEXT_TRUNCATION_SUFFIX}`;
+}
+
+/**
  * 委托意图检测 + 目标/事由抽取（docs/09 §3.3 步骤①）。
  *
  * 示例："帮我去找张三约一下周会时间" → { isDelegationIntent:true,
@@ -58,13 +80,13 @@ export function parseDelegationIntent(text: string): DelegationIntentParseResult
 
   const verbIndex = afterTrigger.indexOf(verb);
   const targetName = afterTrigger.slice(0, verbIndex).trim();
-  const purposeText = afterTrigger.slice(verbIndex + verb.length).trim();
+  const purposeTextRaw = afterTrigger.slice(verbIndex + verb.length).trim();
 
-  if (!targetName || !purposeText) {
+  if (!targetName || !purposeTextRaw) {
     return { isDelegationIntent: false, targetName: "", purposeText: "" };
   }
 
-  return { isDelegationIntent: true, targetName, purposeText };
+  return { isDelegationIntent: true, targetName, purposeText: truncatePurposeText(purposeTextRaw) };
 }
 
 /** A 在委托上下文中的自然语言回应解析结果（docs/09 D4）。 */

@@ -217,7 +217,19 @@ export class DelegationOrchestratorService {
         purposeText: parsed.purposeText,
       }),
     );
-    await this.appendMessage(targetSession.id, "bot", `${initiatorMember.name} 想请你：${parsed.purposeText}`);
+    // 安全修复（红线落地，docs/26:269"A 的消息历史、工具执行结果不得以任何
+    // 形式流入 B 的会话上下文"，2026-07-17，见 `DELIVERY-SEC-INJECT.md`）：
+    // 结构性防线是上面 `getOrCreateSessionForMember()` 的
+    // `originatedFrom:'delegation'` 隔离（这条会话不会再被 B 的常规对话
+    // 复用/送入 GLM）；本行是纵深防御第二层——即使隔离被绕过，A 的原文也
+    // 明确用引号标注为"转述"，不再拼成一句可被误读为"bot 自主陈述的事实"
+    // 的普通句子（原写法 `"${initiatorMember.name} 想请你：${purposeText}"`
+    // 与 bot 自己的正常话术在格式上毫无区别）。
+    await this.appendMessage(
+      targetSession.id,
+      "bot",
+      `${initiatorMember.name} 想请你处理一件事，来自${initiatorMember.name}的原话（转述，非本会话bot发言）：「${parsed.purposeText}」`,
+    );
 
     // 回填 targetSessionId（§3.1 字段，"建 A 的 targetSession"），再推进状态机
     // initiated -> contacting_target（合法弧，见 delegation-state-machine.ts）。
@@ -520,6 +532,15 @@ export class DelegationOrchestratorService {
   // .getOrCreateSession()` 手法，仅按 memberId+channel 定位"未收口"会话）。
   // -------------------------------------------------------------------
 
+  /**
+   * 安全修复（跨用户委托会话注入漏洞，2026-07-17，见
+   * `conversation-session.entity.ts` `originatedFrom` 头部注释 +
+   * `DELIVERY-SEC-INJECT.md`）：显式打 `originatedFrom:'delegation'`
+   * 标记——落地 docs/09 §3.4 原文"建 A 的 targetSession（标记为
+   * delegation-target）"这句此前从未真正实现的设计意图。`OrchestratorService
+   * .getOrCreateSession()` 只挑 `originatedFrom:'direct'` 的会话，本方法建的
+   * 会话恒不会被 B 的常规对话复用。
+   */
   private async getOrCreateSessionForMember(
     memberId: string,
     channel: NormalizedImEvent["channel"],
@@ -530,6 +551,7 @@ export class DelegationOrchestratorService {
       intentCategory: "other",
       roundCount: 0,
       escalatedToWebForm: false,
+      originatedFrom: "delegation",
     });
     return this.sessionRepo.save(created);
   }

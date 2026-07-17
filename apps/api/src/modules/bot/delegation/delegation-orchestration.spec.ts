@@ -613,4 +613,61 @@ describe("委托编排（T48b docs/09 §3.3/§3.4）", () => {
     const outreach = adapter.sentCards.find((c) => c.target.imUserId === "ou_zhaoliu");
     expect(outreach).toBeDefined();
   });
+
+  // ---------------------------------------------------------------------
+  // [15]/[16] 安全修复（跨用户委托会话注入漏洞，2026-07-17，
+  // 见 DELIVERY-SEC-INJECT.md）：originatedFrom 隔离 + 红线落地快速回归。
+  // 真实攻击路径全链路（真 PG + 断言 A 的注入文本不进 B 的 GLM messages）
+  // 见 delegation-cross-user-injection.spec.ts，本文件只做 FakeBotDb 级别
+  // 的快速隔离回归，覆盖既有 harness 不需要重复真实 DB 即可验证的部分。
+  // ---------------------------------------------------------------------
+  it("[15] 安全修复：委托 targetSession 打 originatedFrom='delegation' 标记，B 后续常规消息命中新建的 originatedFrom='direct' 会话，绝不复用委托会话", async () => {
+    const { orchestrator, targetBinding, delegation } = await setupContactingTargetDelegation(db);
+
+    const targetSession = db.sessions.find((s) => s.id === delegation.targetSessionId)!;
+    expect(targetSession.originatedFrom).toBe("delegation");
+    // 漏洞成立的必要前提：resolvedAt 确实从未被写过（否则旧代码的
+    // `IsNull()` 过滤本身就会自然排除它，不足以证明本次修复靠
+    // `originatedFrom` 生效，而非误打误撞靠别的字段挡住）。FakeBotDb 的
+    // `create()` 不模拟 TypeORM 列默认值，未显式赋值的字段是 `undefined`
+    // （真实 Postgres 落库后是 SQL NULL，语义等价，`FakeBotDb.matchesPartial()`
+    // 的 `IsNull()` 分支同样把两者一视同仁，见该文件头部注释）。
+    expect(targetSession.resolvedAt == null).toBe(true);
+
+    // A 的委托事由已解决 → 状态推出 contacting_target，会话路由此后不再
+    // 拦截 B 的消息（docs/09 §3.4：只在 status==='contacting_target' 时拦截）。
+    await orchestrator.handleMessageReceive(
+      makeMessageEvent({ senderImUserId: targetBinding.imUserId, text: "周四下午可以" }),
+      makeFakeAdapter(),
+    );
+
+    // B 之后发一条全新的普通消息——旧代码在这里会因为 targetSession 的
+    // `resolvedAt` 仍是 NULL 且是"最近创建"而错误复用它（漏洞复现路径③）；
+    // 修复后必须落进一条独立的 `originatedFrom==='direct'` 新会话。
+    const result = await orchestrator.handleMessageReceive(
+      makeMessageEvent({
+        senderImUserId: targetBinding.imUserId,
+        messageId: "om_b_followup_normal",
+        text: "帮我查一下今天的排班",
+      }),
+      makeFakeAdapter(),
+    );
+
+    expect(result.handled).toBe(true);
+    expect(result.sessionId).toBeDefined();
+    expect(result.sessionId).not.toBe(targetSession.id);
+    const newSession = db.sessions.find((s) => s.id === result.sessionId)!;
+    expect(newSession.originatedFrom).toBe("direct");
+  });
+
+  it("[16] 安全修复：写进目标会话的 A 委托原文显式标注'原话/转述'，不冒充 bot 自主陈述（docs/26:269 红线落地）", async () => {
+    const { delegation } = await setupContactingTargetDelegation(db);
+    const relayed = db.messages.find(
+      (m) => m.sessionId === delegation.targetSessionId && m.sender === "bot",
+    );
+    expect(relayed).toBeDefined();
+    expect(relayed!.rawText).toContain("原话");
+    expect(relayed!.rawText).toContain("转述");
+    expect(relayed!.rawText).toContain("周会时间");
+  });
 });

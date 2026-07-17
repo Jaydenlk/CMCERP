@@ -844,12 +844,26 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     return this.memberRepo.findOneBy({ id: binding.memberId });
   }
 
+  /**
+   * B 的常规对话取/建会话入口。安全修复（跨用户委托会话注入漏洞，
+   * 2026-07-17，见 `conversation-session.entity.ts` `originatedFrom` 头部
+   * 注释 + `DELIVERY-SEC-INJECT.md`）：`where`/`create()` 均显式限定
+   * `originatedFrom:'direct'`——委托编排（`delegation-orchestrator.service.ts
+   * .getOrCreateSessionForMember()`）建的会话恒为 `originatedFrom:'delegation'`，
+   * 本方法绝不会挑中/复用那条会话，B 的常规对话与"A 通过委托流程写进 B
+   * 会话里的文本"物理隔离，不依赖 `resolvedAt` 是否被正确维护。
+   */
   private async getOrCreateSession(
     memberId: string,
     channel: NormalizedImEvent["channel"],
   ): Promise<ConversationSession> {
     const existing = await this.sessionRepo.findOne({
-      where: { memberId, imChannel: channel as ConversationImChannel, resolvedAt: IsNull() },
+      where: {
+        memberId,
+        imChannel: channel as ConversationImChannel,
+        resolvedAt: IsNull(),
+        originatedFrom: "direct",
+      },
       order: { createdAt: "DESC" },
     });
     if (existing) {
@@ -861,6 +875,7 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
       intentCategory: "other" as ConversationIntentCategory,
       roundCount: 0,
       escalatedToWebForm: false,
+      originatedFrom: "direct",
     });
     return this.sessionRepo.save(created);
   }
