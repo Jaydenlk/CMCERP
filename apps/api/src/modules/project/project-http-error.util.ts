@@ -37,3 +37,15 @@ export function stateTransitionIllegal(message: string): HttpException {
 export function businessRuleRejected(message: string): HttpException {
   return appHttpError(HttpStatus.UNPROCESSABLE_ENTITY, "BUSINESS_RULE_REJECTED", message);
 }
+
+/**
+ * G57：`coverAssetId` 引用不存在的 `uploaded_files.id`——转译自
+ * `FilesService.assertFileExists()` 抛出的 files 模块内部 `NOT_FOUND`，同
+ * `../landing/landing-http-error.util.ts` `heroAssetNotFound()` 一致处理
+ * 手法（不把 files 模块内部错误码泄露给调用方，转成本模块专属码）。
+ */
+export function coverAssetNotFound(
+  message = "引用的封面图片不存在，检查一下上传是否成功",
+): HttpException {
+  return appHttpError(HttpStatus.BAD_REQUEST, "COVER_ASSET_NOT_FOUND", message);
+}

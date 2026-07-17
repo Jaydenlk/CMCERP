@@ -16,6 +16,7 @@ import { Member } from "../org/entities/member.entity";
 import { RoleAssignment } from "../org/entities/role-assignment.entity";
 import { computeRoleCodes, RoleCode } from "../auth/role-code.util";
 import { unauthenticated, validationFailed } from "../auth/http-error.util";
+import { FilesService } from "../files/files.service";
 import { Project, ProjectStatus } from "./entities/project.entity";
 import { ProjectMember } from "./entities/project-member.entity";
 import { Task, TaskStatus } from "../task/entities/task.entity";
@@ -25,6 +26,7 @@ import {
 } from "./project-state-machine";
 import {
   businessRuleRejected,
+  coverAssetNotFound,
   forbiddenRole,
   forbiddenVisibility,
   notFound,
@@ -53,6 +55,7 @@ const UPDATABLE_PROJECT_FIELDS = [
   "endAt",
   "published",
   "publicVisible",
+  "coverAssetId",
 ] as const;
 
 @Injectable()
@@ -68,6 +71,10 @@ export class ProjectService {
     private readonly projectMemberRepo: Repository<ProjectMember>,
     @InjectRepository(Task)
     private readonly taskRepo: Repository<Task>,
+    // G57：`coverAssetId` 引用的 fileId 存在性校验复用
+    // `FilesService.assertFileExists()`，不自建重复校验逻辑（同
+    // `../landing/landing.service.ts` `heroAssetId` 一致处理手法）。
+    private readonly filesService: FilesService,
   ) {}
 
   // ---------------------------------------------------------------------
@@ -81,6 +88,10 @@ export class ProjectService {
       throw validationFailed("结束日期不能早于开始日期");
     }
 
+    if (dto.coverAssetId) {
+      await this.assertCoverAssetExists(dto.coverAssetId);
+    }
+
     const project = this.projectRepo.create({
       name: dto.name,
       goal: dto.goal ?? null,
@@ -91,6 +102,7 @@ export class ProjectService {
       status: "active",
       published: dto.published ?? false,
       publicVisible: dto.publicVisible ?? false,
+      coverAssetId: dto.coverAssetId ?? null,
       wrapupReportKnowledgeItemId: null,
     });
     const saved = await this.projectRepo.save(project);
@@ -157,6 +169,13 @@ export class ProjectService {
       if (nextEndAt.getTime() < nextStartAt.getTime()) {
         throw validationFailed("结束日期不能早于开始日期");
       }
+    }
+
+    // G57：`coverAssetId` 显式传 `undefined`＝不改动（白名单循环整体跳过），
+    // 传 `null`＝清空封面（不校验存在性，直接放行），传字符串＝必须是已存在
+    // 的 `uploaded_files.id`（同 `assertHeroAssetExists()` 一致处理）。
+    if (dto.coverAssetId !== undefined && dto.coverAssetId !== null) {
+      await this.assertCoverAssetExists(dto.coverAssetId);
     }
 
     const dtoRecord = dto as unknown as Record<string, unknown>;
@@ -291,6 +310,15 @@ export class ProjectService {
 
   private isDHPlus(roleCodes: RoleCode[]): boolean {
     return roleCodes.includes("DH") || roleCodes.includes("IC");
+  }
+
+  /** G57：`coverAssetId` 存在性校验，转译 `FilesService` 内部错误码为本模块专属 `COVER_ASSET_NOT_FOUND`（见 `./project-http-error.util.ts` 头注释）。 */
+  private async assertCoverAssetExists(coverAssetId: string): Promise<void> {
+    try {
+      await this.filesService.assertFileExists(coverAssetId);
+    } catch {
+      throw coverAssetNotFound();
+    }
   }
 
   /** 当前生效的 `project_leader` 角色任命所指向的项目 id 集合。 */

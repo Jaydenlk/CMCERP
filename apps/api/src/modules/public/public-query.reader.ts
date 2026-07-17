@@ -87,7 +87,7 @@ export class TypeOrmPublicProjectionReader implements PublicProjectionReader {
 
   async listWorks(page: number, pageSize: number) {
     const rows = (await this.dataSource.query(
-      `SELECT p."id" AS "id", p."name" AS "name", p."goal" AS "goal", p."department" AS "department", p."startAt" AS "startAt", p."endAt" AS "endAt", COUNT(*) OVER() AS "totalCount" FROM "projects" p WHERE p."published" = true AND p."publicVisible" = true ORDER BY p."startAt" DESC, p."id" DESC LIMIT $1 OFFSET $2`,
+      `SELECT p."id" AS "id", p."name" AS "name", p."goal" AS "goal", p."department" AS "department", p."startAt" AS "startAt", p."endAt" AS "endAt", p."coverAssetId" AS "coverAssetId", COUNT(*) OVER() AS "totalCount" FROM "projects" p WHERE p."published" = true AND p."publicVisible" = true ORDER BY p."startAt" DESC, p."id" DESC LIMIT $1 OFFSET $2`,
       [pageSize, (page - 1) * pageSize],
     )) as RawRow[];
     return {
@@ -98,9 +98,24 @@ export class TypeOrmPublicProjectionReader implements PublicProjectionReader {
         department: row.department as WorkPublicProjection["department"],
         startAt: dateOnly(row.startAt),
         endAt: dateOnly(row.endAt),
+        coverImageUrl: row.coverAssetId ? `/api/v1/public/works/${requiredString(row.id)}/cover` : null,
       })),
       total: Number(rows[0]?.totalCount ?? 0),
     };
+  }
+
+  // G57：`GET /public/works/:id/cover` 的唯一可见性判定入口——与 `listWorks()`
+  // 同一双条件（`published=true AND publicVisible=true`），只多按主键筛一行、
+  // 只取 `coverAssetId`。找不到行（作品不存在/未公开）或该行 `coverAssetId`
+  // 为空，均返回 `null`（调用方 `public.service.ts` 统一转 404，见
+  // `./public.constants.ts` 接口注释）。
+  async getWorkCoverFileId(workId: string): Promise<string | null> {
+    const rows = (await this.dataSource.query(
+      `SELECT p."coverAssetId" AS "coverAssetId" FROM "projects" p WHERE p."id" = $1 AND p."published" = true AND p."publicVisible" = true LIMIT 1`,
+      [workId],
+    )) as RawRow[];
+    const coverAssetId = rows[0]?.coverAssetId;
+    return coverAssetId ? requiredString(coverAssetId) : null;
   }
 
   private mapAnnouncement(row: RawRow): AnnouncementPublicProjection {

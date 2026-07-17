@@ -1,11 +1,13 @@
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve, join } from "node:path";
 import { DataSource } from "typeorm";
 import RedisMock from "ioredis-mock";
 import request from "supertest";
 import { Test } from "@nestjs/testing";
+import { getRepositoryToken } from "@nestjs/typeorm";
 import type { INestApplication } from "@nestjs/common";
 
 import { ALL_ENTITIES } from "../src/entities";
@@ -14,6 +16,19 @@ import { PublicController } from "../src/modules/public/public.controller";
 import { PublicRateLimiter } from "../src/modules/public/public-rate-limiter.service";
 import { TypeOrmPublicProjectionReader } from "../src/modules/public/public-query.reader";
 import { PublicService } from "../src/modules/public/public.service";
+// G57：`PublicService` 现注入真实 `FilesService` 读取作品封面字节——本文件是
+// PUB-1 唯一的"真实 PostgreSQL + 真实 SQL WHERE 条件"回归套件（见文件头
+// G40 注释），封面的可见性判定同样必须在这里用真 SQL 证明，不能只在
+// `public.spec.ts` 的脚本化 mock reader 里证明。`FilesService` 依赖的五个
+// 仓储直接绑定同一个真实 `dataSource`（同 `TypeOrmPublicProjectionReader`
+// 一致的真库接入方式），不额外起一个 Nest TypeOrmModule 连接池。
+import { FilesService } from "../src/modules/files/files.service";
+import { Member } from "../src/modules/org/entities/member.entity";
+import { RoleAssignment } from "../src/modules/org/entities/role-assignment.entity";
+import { UploadedFile } from "../src/modules/files/entities/uploaded-file.entity";
+import { BorrowRecord } from "../src/modules/equipment/entities/borrow-record.entity";
+import { TimetableSubmission } from "../src/modules/org/timetable/entities/timetable-submission.entity";
+import { validPngBuffer } from "../src/modules/files/test-support/sample-files";
 
 // G40（docs/14 台账）— 修复 AUDIT-PUB1.md 问题 #1：public.spec.ts 的 hidden-data
 // 断言（原 07/08/14 号用例）只驱动内存 mock `PublicTestReader`，其过滤逻辑写死在
@@ -68,6 +83,26 @@ async function buildApp(dataSource: DataSource): Promise<INestApplication> {
       { provide: PUBLIC_PROJECTION_READER, useExisting: TypeOrmPublicProjectionReader },
       { provide: PUBLIC_REDIS_CLIENT, useValue: redis },
       { provide: DataSource, useValue: dataSource },
+      // G57：真实 `FilesService`，五个依赖仓储直接绑定同一个真实 `dataSource`
+      // （见文件头导入处注释）。
+      FilesService,
+      { provide: getRepositoryToken(Member), useFactory: () => dataSource.getRepository(Member) },
+      {
+        provide: getRepositoryToken(RoleAssignment),
+        useFactory: () => dataSource.getRepository(RoleAssignment),
+      },
+      {
+        provide: getRepositoryToken(UploadedFile),
+        useFactory: () => dataSource.getRepository(UploadedFile),
+      },
+      {
+        provide: getRepositoryToken(BorrowRecord),
+        useFactory: () => dataSource.getRepository(BorrowRecord),
+      },
+      {
+        provide: getRepositoryToken(TimetableSubmission),
+        useFactory: () => dataSource.getRepository(TimetableSubmission),
+      },
     ],
   }).compile();
   const app = moduleRef.createNestApplication();
@@ -85,8 +120,13 @@ describe("Public projection reader (real PostgreSQL)", () => {
   let dataSource: DataSource;
   let database: string;
   let app: INestApplication;
+  // G57：独立临时磁盘目录，测试互不干扰、结束后清理（同
+  // `../src/modules/files/files.spec.ts` 一致处理手法）。
+  let uploadDir: string;
 
   beforeAll(async () => {
+    uploadDir = mkdtempSync(join(tmpdir(), "mediahub-g57-cover-test-"));
+    process.env.UPLOAD_DIR = uploadDir;
     database = `public_projection_${randomUUID().replaceAll("-", "")}`;
     admin = new DataSource({
       type: "postgres",
@@ -122,6 +162,8 @@ describe("Public projection reader (real PostgreSQL)", () => {
       await admin.query(`DROP DATABASE IF EXISTS ${quoteDatabase(database)}`);
       await admin.destroy();
     }
+    rmSync(uploadDir, { recursive: true, force: true });
+    delete process.env.UPLOAD_DIR;
   });
 
   beforeEach(async () => {
@@ -132,7 +174,7 @@ describe("Public projection reader (real PostgreSQL)", () => {
     await app.close();
     await dataSource.query(
       `TRUNCATE "announcement_publications", "announcement_revisions", "announcements",
-        "projects", "members" CASCADE`,
+        "projects", "uploaded_files", "members" CASCADE`,
     );
   });
 
@@ -208,14 +250,38 @@ describe("Public projection reader (real PostgreSQL)", () => {
     publicVisible: boolean;
     name: string;
     goal: string;
+    coverAssetId?: string | null;
   }): Promise<string> {
     const id = options.id ?? randomUUID();
     await dataSource.query(
       `INSERT INTO "projects" (
         "id", "name", "goal", "department", "startAt", "endAt", "status",
-        "published", "publicVisible"
-      ) VALUES ($1, $2, $3, 'photo', '2026-07-01', '2026-07-31', 'active', $4, $5)`,
-      [id, options.name, options.goal, options.published, options.publicVisible],
+        "published", "publicVisible", "coverAssetId"
+      ) VALUES ($1, $2, $3, 'photo', '2026-07-01', '2026-07-31', 'active', $4, $5, $6)`,
+      [
+        id,
+        options.name,
+        options.goal,
+        options.published,
+        options.publicVisible,
+        options.coverAssetId ?? null,
+      ],
+    );
+    return id;
+  }
+
+  // G57：真实上传文件——落一行 `uploaded_files` 记录 + 真实写盘字节（`UPLOAD_DIR`
+  // 指向 `beforeAll` 建的临时目录），供 `FilesService.readForTrustedPublicServing()`
+  // 真实读盘验证。
+  async function seedUploadedFile(uploaderMemberId: string): Promise<string> {
+    const id = randomUUID();
+    const content = validPngBuffer();
+    writeFileSync(join(uploadDir, id), content);
+    await dataSource.query(
+      `INSERT INTO "uploaded_files" (
+        "id", "objectKey", "originalName", "mimeType", "sizeBytes", "uploaderMemberId"
+      ) VALUES ($1, $2, 'cover.png', 'image/png', $3, $4)`,
+      [id, id, content.length, uploaderMemberId],
     );
     return id;
   }
@@ -370,7 +436,7 @@ describe("Public projection reader (real PostgreSQL)", () => {
     const res = await request(app.getHttpServer()).get("/api/v1/public/works").expect(200);
     expect(res.body.data).toHaveLength(1);
     expect(Object.keys(res.body.data[0]).sort()).toEqual(
-      ["id", "name", "goal", "department", "startAt", "endAt"].sort(),
+      ["id", "name", "goal", "department", "startAt", "endAt", "coverImageUrl"].sort(),
     );
     expect(res.body.data[0]).toEqual({
       id,
@@ -379,6 +445,7 @@ describe("Public projection reader (real PostgreSQL)", () => {
       department: "video",
       startAt: expectedStartAt,
       endAt: expectedEndAt,
+      coverImageUrl: null,
     });
   });
 
@@ -443,5 +510,96 @@ describe("Public projection reader (real PostgreSQL)", () => {
     const res = await request(app.getHttpServer()).get("/api/v1/public/works").expect(200);
     expect(res.body.meta.total).toBe(2);
     expect(res.body.data).toHaveLength(2);
+  });
+
+  // =========================================================================
+  // G57：作品封面（landing 作品墙"作品封面/片子截帧"）。
+  //
+  // mutation 自证说明（交付文档 DELIVERY-WORKS-COVER.md 逐句登记，此处仅点
+  // 出）：若有人删掉 `public-query.reader.ts` `getWorkCoverFileId()` SQL 的
+  // `published = true AND publicVisible = true` 条件，本文件第 11/12 条
+  // （未公开作品的封面必须 404，不得真返回图片字节）必红：会从 404 变成 200
+  // 并真的把隐藏作品的封面字节吐给匿名访客。
+  // =========================================================================
+
+  it("09 returns coverImageUrl pointing at the real cover route, and that route serves the exact uploaded bytes", async () => {
+    const memberId = await seedMember();
+    const coverFileId = await seedUploadedFile(memberId);
+    const id = await seedProject({
+      published: true,
+      publicVisible: true,
+      name: "Project With Cover",
+      goal: "goal",
+      coverAssetId: coverFileId,
+    });
+
+    const listRes = await request(app.getHttpServer()).get("/api/v1/public/works").expect(200);
+    expect(listRes.body.data).toEqual([
+      expect.objectContaining({ id, coverImageUrl: `/api/v1/public/works/${id}/cover` }),
+    ]);
+
+    const coverRes = await request(app.getHttpServer())
+      .get(`/api/v1/public/works/${id}/cover`)
+      .expect(200);
+    expect(coverRes.headers["content-type"]).toMatch(/^image\/png/);
+    expect(Buffer.from(coverRes.body).equals(validPngBuffer())).toBe(true);
+  });
+
+  it("10 returns coverImageUrl null and 404s the cover route when the work has no cover set", async () => {
+    const id = await seedProject({
+      published: true,
+      publicVisible: true,
+      name: "Project Without Cover",
+      goal: "goal",
+    });
+
+    const listRes = await request(app.getHttpServer()).get("/api/v1/public/works").expect(200);
+    expect(listRes.body.data[0].coverImageUrl).toBeNull();
+
+    const coverRes = await request(app.getHttpServer())
+      .get(`/api/v1/public/works/${id}/cover`)
+      .expect(404);
+    expect(coverRes.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("11 [SECURITY] never serves the cover bytes for a published=false project, even though coverAssetId is set (real SQL WHERE, real disk read)", async () => {
+    const memberId = await seedMember();
+    const coverFileId = await seedUploadedFile(memberId);
+    const id = await seedProject({
+      published: false,
+      publicVisible: true,
+      name: "HIDDEN Draft Project",
+      goal: "HIDDEN goal",
+      coverAssetId: coverFileId,
+    });
+
+    const res = await request(app.getHttpServer())
+      .get(`/api/v1/public/works/${id}/cover`)
+      .expect(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("12 [SECURITY] never serves the cover bytes for a publicVisible=false project, even though coverAssetId is set (real SQL WHERE, real disk read)", async () => {
+    const memberId = await seedMember();
+    const coverFileId = await seedUploadedFile(memberId);
+    const id = await seedProject({
+      published: true,
+      publicVisible: false,
+      name: "HIDDEN Project",
+      goal: "HIDDEN goal",
+      coverAssetId: coverFileId,
+    });
+
+    const res = await request(app.getHttpServer())
+      .get(`/api/v1/public/works/${id}/cover`)
+      .expect(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
+  });
+
+  it("13 returns 404 for the cover route on a nonexistent work id", async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/api/v1/public/works/${randomUUID()}/cover`)
+      .expect(404);
+    expect(res.body.error.code).toBe("NOT_FOUND");
   });
 });

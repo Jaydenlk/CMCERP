@@ -14,6 +14,7 @@ export function toProjectView(project: Project) {
     status: project.status,
     published: project.published,
     publicVisible: project.publicVisible,
+    coverAssetId: project.coverAssetId,
     wrapupReportKnowledgeItemId: project.wrapupReportKnowledgeItemId,
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,

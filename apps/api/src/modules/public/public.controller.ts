@@ -36,6 +36,8 @@ interface PublicResponse {
   status(code: number): PublicResponse;
   end(): void;
   json(body: object): void;
+  /** G57：`GET /public/works/:id/cover` 回原始图片字节，不走 `json()`/ETag 信封。 */
+  send(body: Buffer): void;
 }
 
 function etag(body: unknown): string {
@@ -118,6 +120,28 @@ export class PublicController {
     const pageSize = query.pageSize ?? 20;
     const result = await this.publicService.listWorks(page, pageSize);
     this.respond(req, res, { data: result.data, meta: { page, pageSize, total: result.total } });
+  }
+
+  // G57：作品封面字节投放。匿名、限流，可见性判定见 `public.service.ts`
+  // `getWorkCover()`/`public-query.reader.ts` `getWorkCoverFileId()`（与
+  // `works()` 同一 published+publicVisible 双条件，不新造规则）。不走
+  // `respond()`（那是给 JSON 信封+ETag 用的，图片字节走独立响应路径，同
+  // `../files/files.controller.ts` `download()` 一致处理）。
+  @Get("works/:id/cover")
+  @VisibilityScope("PUBLIC")
+  @ApiOperation({ operationId: "public_work_cover" })
+  @ApiNotFoundResponse({ type: AppErrorResponseDto })
+  async workCover(
+    @Req() req: PublicRequest,
+    @Res() res: PublicResponse,
+    @Param("id") id: string,
+  ): Promise<void> {
+    await this.enforceRateLimit(req, res);
+    const cover = await this.publicService.getWorkCover(id);
+    res.setHeader("Content-Type", cover.mimeType);
+    res.setHeader("Cache-Control", PUBLIC_CACHE_CONTROL);
+    res.status(HttpStatus.OK);
+    res.send(cover.content);
   }
 
   private async enforceRateLimit(req: PublicRequest, res: PublicResponse): Promise<void> {

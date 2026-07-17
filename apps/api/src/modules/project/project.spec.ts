@@ -33,12 +33,20 @@ import {
   FakeProjectRepo,
   FakeRoleAssignmentRepo,
   FakeTaskRepo,
+  makeFakeRepo,
 } from "./test-support/fake-project-db";
 
 import { VisibilityGuard } from "../privacy/guards/visibility.guard";
 import { JwtStrategy } from "../auth/strategies/jwt.strategy";
 import { TokenBlacklistService } from "../auth/token-blacklist.service";
 import { JWT_SECRET_TOKEN, REDIS_CLIENT } from "../auth/auth.constants";
+// G57：`ProjectService` 现注入真实 `FilesService`（`coverAssetId` fileId
+// 存在性校验逻辑本身就是本卡待验证的行为，不 mock，同
+// `../equipment/equipment.spec.ts` 一致处理手法）。
+import { FilesService } from "../files/files.service";
+import { UploadedFile } from "../files/entities/uploaded-file.entity";
+import { BorrowRecord } from "../equipment/entities/borrow-record.entity";
+import { TimetableSubmission } from "../org/timetable/entities/timetable-submission.entity";
 
 const TEST_JWT_SECRET = "project-spec-test-secret-not-for-production-32c";
 
@@ -66,6 +74,8 @@ async function buildTestHarness(): Promise<TestHarness> {
       VisibilityGuard,
       JwtStrategy,
       TokenBlacklistService,
+      // G57：真实 `FilesService`，见文件头注释"依赖方向"一节。
+      FilesService,
       { provide: JWT_SECRET_TOKEN, useValue: TEST_JWT_SECRET },
       { provide: REDIS_CLIENT, useValue: redis },
       // Member/RoleAssignment 复用同一对实例，供 `ProjectService` 与
@@ -75,6 +85,13 @@ async function buildTestHarness(): Promise<TestHarness> {
       { provide: getRepositoryToken(Project), useValue: new FakeProjectRepo(db) },
       { provide: getRepositoryToken(ProjectMember), useValue: new FakeProjectMemberRepo(db) },
       { provide: getRepositoryToken(Task), useValue: new FakeTaskRepo(db) },
+      // G57：`FilesService` 完整依赖面（见 `test-support/fake-project-db.ts` 头注释）。
+      { provide: getRepositoryToken(UploadedFile), useValue: makeFakeRepo(db.uploadedFiles) },
+      { provide: getRepositoryToken(BorrowRecord), useValue: makeFakeRepo(db.borrowRecords) },
+      {
+        provide: getRepositoryToken(TimetableSubmission),
+        useValue: makeFakeRepo(db.timetableSubmissions),
+      },
     ],
   }).compile();
 
@@ -135,11 +152,34 @@ function makeProject(overrides: Partial<Project> = {}): Project {
     startAt: new Date("2026-06-01"),
     endAt: new Date("2026-07-31"),
     status: "active",
+    published: false,
+    publicVisible: false,
+    coverAssetId: null,
     wrapupReportKnowledgeItemId: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
   } as Project;
+}
+
+/**
+ * G57：`coverAssetId` 场景固件——值现在必须是真实存在的 `uploaded_files.id`
+ * （`FilesService.assertFileExists()` 校验，见 `equipment.spec.ts`
+ * `makeUploadedFile()` 一致处理手法）。
+ */
+function makeUploadedFile(overrides: Partial<UploadedFile> = {}): UploadedFile {
+  return {
+    id: randomUUID(),
+    objectKey: randomUUID(),
+    originalName: "cover.jpg",
+    mimeType: "image/jpeg",
+    sizeBytes: 12345,
+    uploaderMemberId: randomUUID(),
+    entityType: null,
+    entityId: null,
+    createdAt: new Date(),
+    ...overrides,
+  } as UploadedFile;
 }
 
 function makeProjectMember(overrides: Partial<ProjectMember> = {}): ProjectMember {
@@ -247,6 +287,52 @@ describe("project 模块（《接口》§3.4 全部 7 端点）", () => {
         });
 
       expect(res.status).toBe(403);
+      expect(harness.db.projects).toHaveLength(0);
+    });
+
+    // G57：创建时可选带封面（对称于既有 published/publicVisible 创建即可选）。
+    it("[G57 正常] 创建项目时带上已存在的 coverAssetId 成功", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const uploadedCover = makeUploadedFile({ uploaderMemberId: deptHead.id });
+      harness.db.uploadedFiles.push(uploadedCover);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/projects")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          name: "带封面新建项目",
+          department: "photo",
+          startAt: "2026-09-01",
+          endAt: "2026-09-15",
+          coverAssetId: uploadedCover.id,
+        })
+        .expect(201);
+
+      expect(res.body.project.coverAssetId).toBe(uploadedCover.id);
+    });
+
+    it("[G57 异常] 创建项目时 coverAssetId 引用不存在的 fileId → 400 COVER_ASSET_NOT_FOUND，不建项目", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .post("/projects")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          name: "悬空封面新建项目",
+          department: "photo",
+          startAt: "2026-09-01",
+          endAt: "2026-09-15",
+          coverAssetId: randomUUID(),
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("COVER_ASSET_NOT_FOUND");
       expect(harness.db.projects).toHaveLength(0);
     });
   });
@@ -369,6 +455,81 @@ describe("project 模块（《接口》§3.4 全部 7 端点）", () => {
         .expect(200);
 
       expect(res.body.project.status).toBe("active");
+    });
+
+    // G57：管理端设作品封面（docs/17 台账，landing 作品墙"作品封面/片子截帧"）。
+    it("[G57 正常] 部长（DH+）用已存在的 fileId 设置封面成功", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const project = makeProject();
+      harness.db.projects.push(project);
+      const uploadedCover = makeUploadedFile({ uploaderMemberId: deptHead.id });
+      harness.db.uploadedFiles.push(uploadedCover);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/projects/${project.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ coverAssetId: uploadedCover.id })
+        .expect(200);
+
+      expect(res.body.project.coverAssetId).toBe(uploadedCover.id);
+    });
+
+    it("[G57 异常] 引用不存在的 fileId → 400 COVER_ASSET_NOT_FOUND", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const project = makeProject();
+      harness.db.projects.push(project);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/projects/${project.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ coverAssetId: randomUUID() });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("COVER_ASSET_NOT_FOUND");
+      expect(harness.db.projects.find((p) => p.id === project.id)?.coverAssetId).toBeNull();
+    });
+
+    it("[G57 正常] 传 null 清空已设置的封面，不校验存在性", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      harness.db.members.push(deptHead);
+      const uploadedCover = makeUploadedFile({ uploaderMemberId: deptHead.id });
+      harness.db.uploadedFiles.push(uploadedCover);
+      const project = makeProject({ coverAssetId: uploadedCover.id });
+      harness.db.projects.push(project);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/projects/${project.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ coverAssetId: null })
+        .expect(200);
+
+      expect(res.body.project.coverAssetId).toBeNull();
+    });
+
+    it("[G57 异常] 非 DH+（普通干事）设置封面 → 403 FORBIDDEN_ROLE（权限与既有 published/publicVisible PATCH 一致，未新造权限）", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff);
+      const project = makeProject();
+      harness.db.projects.push(project);
+      const uploadedCover = makeUploadedFile({ uploaderMemberId: staff.id });
+      harness.db.uploadedFiles.push(uploadedCover);
+
+      const token = await issueToken(harness.jwtService, staff.id);
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/projects/${project.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ coverAssetId: uploadedCover.id });
+
+      expect(res.status).toBe(403);
     });
   });
 
