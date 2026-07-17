@@ -92,7 +92,7 @@ export class DeleteKnowledgeItemAction implements BotAction<"high"> {
     const before = await this.knowledgeService.getItem(context.memberId, args.knowledgeItemId);
     this.preDeleteStatus.set(args.knowledgeItemId, before.publishStatus);
 
-    await this.knowledgeService.softDeleteItem(args.knowledgeItemId);
+    await this.knowledgeService.softDeleteItem(context.memberId, args.knowledgeItemId);
 
     // 出参《接口设计》§4.12："{ deleted: true, botActionLogId }"（
     // botActionLogId 由确认卡片流程外层补齐，同 publish_document 注释）；

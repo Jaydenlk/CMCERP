@@ -20,8 +20,16 @@
 // [8] delete_knowledge_item 执行：AUDIT-T32问题1回归——重要文档删除前为
 //     draft（从未送审）时，rollback() 绝不能把 publishStatus 伪造成
 //     published（越权绕过审核发布攻击路径）
+// [9] delete_knowledge_item 执行：AUDIT-G67回归——非创建人/非DH+的低权限
+//     成员删除他人已发布文档必须被拒绝（KnowledgeService.softDeleteItem()
+//     此前零权限校验的越权漏洞，见 knowledge.service.ts G67 修复注释）
+// [10] delete_knowledge_item 执行：G67正向对照——创建人本人删除自己创建
+//     的已发布文档必须被允许（证明权限校验未误伤合法路径）
+// [11] delete_knowledge_item 执行：G67正向对照——DH+删除他人创建的已发布
+//     文档必须被允许（isDHPlus 判据生效）
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
+import { HttpException, HttpStatus } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { getRepositoryToken } from "@nestjs/typeorm";
 
@@ -540,5 +548,143 @@ describe("T32 document-tools 执行能力测试（真实 KnowledgeService + fake
     expect(afterRollback?.publishStatus).toBe("draft");
     expect(afterRollback?.publishStatus).not.toBe("published");
     expect(afterRollback?.feishuDocId).toBe("doccn_attack_1"); // 飞书文档物理未变
+  });
+
+  // ---------------------------------------------------------------------
+  // [9] delete_knowledge_item 执行：AUDIT-G67 越权漏洞回归——CONFIRMED
+  // 高危漏洞：`KnowledgeService.softDeleteItem(id)` 此前签名只有 `id`，
+  // 函数体零权限校验；`execute()` 里前置的 `getItem()` 可见性门对
+  // `published` 文档人人放行（`canView()` published 分支恒 true），拦不住
+  // 删除。任意已登录成员（哪怕最低权限干事、非创建人）都能通过对话让
+  // 机器人删除任意已发布文档。本用例验证修复后：非创建人/非DH+的低权限
+  // 成员（staff/ST）删除他人创建的已发布文档必须被拒绝，且文档
+  // publishStatus 仍为 published（未被删成 draft）。
+  // ---------------------------------------------------------------------
+  it("[9] delete_knowledge_item 执行：G67越权修复回归——非创建人/非DH+低权限成员删除他人已发布文档必须被拒绝", async () => {
+    const harness = await buildHarness();
+    const creator = makeMember({ baseRole: "department_head" });
+    harness.db.members.push(creator);
+    const lowPrivMember = makeMember({ baseRole: "staff" });
+    harness.db.members.push(lowPrivMember);
+    const item = makeKnowledgeItem({
+      title: "他人创建的已发布SOP",
+      publishStatus: "published",
+      isImportant: false,
+      createdByMemberId: creator.id,
+      feishuDocId: "doccn_g67_1",
+    });
+    harness.db.knowledgeItems.push(item);
+
+    const log = await harness.orchestrator.submitHighRiskAction({
+      sessionId: "s1",
+      actionName: "delete_knowledge_item",
+      targetEntityId: item.id,
+      summary: `要删除《${item.title}》吗？删除后所有人将看不到`,
+    });
+
+    // 低权限成员（非创建人、非DH+）确认执行 → 必须被拒绝
+    // （HttpException 的顶层 .message 恒为 "Http Exception"，同
+    // `announcement-delivery-stats-real-integration.spec.ts` 既定断言模式
+    // ——用 getResponse().error.code 核对真正的错误码，而非 .message 文本）。
+    let caught: unknown;
+    try {
+      await handleConfirmationDecision(
+        harness.orchestrator,
+        harness.deleteKnowledgeItemAction as AnyBotAction,
+        log.id,
+        "confirm",
+        { sessionId: "s1", memberId: lowPrivMember.id, args: { knowledgeItemId: item.id } },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(HttpException);
+    const httpErr = caught as HttpException;
+    expect(httpErr.getStatus()).toBe(HttpStatus.FORBIDDEN);
+    expect((httpErr.getResponse() as { error: { code: string } }).error.code).toBe(
+      "FORBIDDEN_ROLE",
+    );
+
+    // 越权被拒后，文档必须仍是 published（没被删成 draft）——核心越权判据。
+    const persisted = harness.db.knowledgeItems.find((i) => i.id === item.id);
+    expect(persisted?.publishStatus).toBe("published");
+  });
+
+  // ---------------------------------------------------------------------
+  // [10] delete_knowledge_item 执行：G67正向对照——权限校验含 `isCreator`
+  // 分支，本用例证明未误伤合法路径：创建人本人（即使是最低权限干事）
+  // 删除自己创建的已发布文档必须被允许。
+  // ---------------------------------------------------------------------
+  it("[10] delete_knowledge_item 执行：G67正向对照——创建人本人（低权限干事）删除自己创建的已发布文档必须被允许", async () => {
+    const harness = await buildHarness();
+    const creator = makeMember({ baseRole: "staff" });
+    harness.db.members.push(creator);
+    const item = makeKnowledgeItem({
+      title: "创建人自删SOP",
+      publishStatus: "published",
+      isImportant: false,
+      createdByMemberId: creator.id,
+      feishuDocId: "doccn_g67_2",
+    });
+    harness.db.knowledgeItems.push(item);
+
+    const log = await harness.orchestrator.submitHighRiskAction({
+      sessionId: "s1",
+      actionName: "delete_knowledge_item",
+      targetEntityId: item.id,
+      summary: `要删除《${item.title}》吗？删除后所有人将看不到`,
+    });
+
+    const outcome = await handleConfirmationDecision(
+      harness.orchestrator,
+      harness.deleteKnowledgeItemAction as AnyBotAction,
+      log.id,
+      "confirm",
+      { sessionId: "s1", memberId: creator.id, args: { knowledgeItemId: item.id } },
+    );
+    expect(outcome.status).toBe("executed");
+
+    const persisted = harness.db.knowledgeItems.find((i) => i.id === item.id);
+    expect(persisted?.publishStatus).toBe("draft");
+  });
+
+  // ---------------------------------------------------------------------
+  // [11] delete_knowledge_item 执行：G67正向对照——DH+（部长/主席）删除
+  // 他人创建的已发布文档必须被允许（`isDHPlus` 判据生效，同 `updateItem()`
+  // 判据对齐）。
+  // ---------------------------------------------------------------------
+  it("[11] delete_knowledge_item 执行：G67正向对照——DH+删除他人创建的已发布文档必须被允许", async () => {
+    const harness = await buildHarness();
+    const creator = makeMember({ baseRole: "staff" });
+    harness.db.members.push(creator);
+    const dhMember = makeMember({ baseRole: "department_head" });
+    harness.db.members.push(dhMember);
+    const item = makeKnowledgeItem({
+      title: "干事创建-部长删除SOP",
+      publishStatus: "published",
+      isImportant: false,
+      createdByMemberId: creator.id,
+      feishuDocId: "doccn_g67_3",
+    });
+    harness.db.knowledgeItems.push(item);
+
+    const log = await harness.orchestrator.submitHighRiskAction({
+      sessionId: "s1",
+      actionName: "delete_knowledge_item",
+      targetEntityId: item.id,
+      summary: `要删除《${item.title}》吗？删除后所有人将看不到`,
+    });
+
+    const outcome = await handleConfirmationDecision(
+      harness.orchestrator,
+      harness.deleteKnowledgeItemAction as AnyBotAction,
+      log.id,
+      "confirm",
+      { sessionId: "s1", memberId: dhMember.id, args: { knowledgeItemId: item.id } },
+    );
+    expect(outcome.status).toBe("executed");
+
+    const persisted = harness.db.knowledgeItems.find((i) => i.id === item.id);
+    expect(persisted?.publishStatus).toBe("draft");
   });
 });
