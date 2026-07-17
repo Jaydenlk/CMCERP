@@ -310,6 +310,34 @@ describe("B. VisibilityGuard（请求期角色范围校验）", () => {
     await app.close();
   });
 
+  it(
+    "B4b GAP-C1-SA-badge 核查（docs/14 §4 台账）：bare 'DH+' 不因持有 +SA 叠加角色而放宽——" +
+      "真实主席（baseRole='chair'）已经在 B4 通过（映射 IC，rank 天然 ≥ DH，无需 +SA）；" +
+      "本用例针对台账里另一种情形——base role 不够 rank 但叠加了 +SA 的成员（如" +
+      "『staff+system_admin』技术管理员，roleCodes=['ST','+SA']）——确认其在纯 " +
+      "'DH+' token（不含 '|+SA'）上仍被拒绝，这是既有设计（《接口设计》§1.5 " +
+      "\"+SA 作用域限定系统配置\"，`role-assignment.entity.ts` 头部注释\"部长/主席/" +
+      "指导老师是 Member.baseRole 固定属性，禁止走本表\"），不是本卡要放宽的缺口——" +
+      "需要 SA 例外的端点必须显式声明 'DH+|+SA'（`privacy.controller.ts`/" +
+      "`equipment.controller.ts`/`bot-action-log.controller.ts` 已如此做）。",
+    async () => {
+      const { app, db } = await buildGuardHarness([GuardStubController]);
+      const staffWithSA = makeMember({ baseRole: "staff" });
+      db.members.push(staffWithSA);
+      db.roleAssignments.push(
+        makeRoleAssignment({ memberId: staffWithSA.id, roleType: "system_admin" }),
+      );
+      const guard = app.get(VisibilityGuard);
+
+      await expect(
+        guard.canActivate(
+          makeExecutionContext(GuardStubController, "deptHeadPlus", staffWithSA.id),
+        ),
+      ).rejects.toThrow();
+      await app.close();
+    },
+  );
+
   it("B5 +SA：仅持有 system_admin 叠加角色放行，DH 本身不放行", async () => {
     const { app, db } = await buildGuardHarness([GuardStubController]);
     const deptHead = makeMember({ baseRole: "department_head" });
