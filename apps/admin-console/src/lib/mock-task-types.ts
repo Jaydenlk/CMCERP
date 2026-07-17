@@ -55,3 +55,20 @@ export const PROGRESS_STAGE_ORDER: TaskProgressStage[] = [
   "fine_cut",
   "delivery",
 ];
+
+/** 状态 → Badge 语气色映射（波G 视觉收口抽到此处，此前 `tasks/page.tsx` 单文件
+    私有定义；`home/page.tsx`/`tasks/[id]/page.tsx` 增量复用同一份，三处以上
+    重复口径应收敛为共享定义——simplify 原则）。 */
+export const TASK_STATUS_TONE: Record<TaskStatus, "neutral" | "info" | "success" | "warning" | "danger"> = {
+  pending_dispatch: "warning",
+  dispatched_pending_accept: "info",
+  accepted_in_progress: "info",
+  pending_review: "warning",
+  completed: "success",
+  archived: "neutral",
+  rejected: "danger",
+  reassigned: "neutral",
+  timed_out: "danger",
+  cancelled: "neutral",
+  reworking: "danger",
+};

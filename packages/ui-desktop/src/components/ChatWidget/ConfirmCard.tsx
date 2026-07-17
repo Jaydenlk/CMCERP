@@ -30,9 +30,9 @@ export interface ConfirmCardProps {
 const CARD_BASE_STYLE: CSSProperties = {
   maxWidth: "84%",
   borderRadius: "var(--radius-lg, 10px)",
-  border: "1.5px solid var(--color-warning, #D97706)",
-  borderLeft: "4px solid var(--color-warning, #D97706)",
-  background: "var(--color-warning-bg, #FFFBEB)",
+  border: "1.5px solid var(--color-warning, #A5680C)",
+  borderLeft: "4px solid var(--color-warning, #A5680C)",
+  background: "var(--color-warning-bg, #F4E6C9)",
   padding: "14px 16px",
   display: "flex",
   flexDirection: "column",
@@ -63,14 +63,14 @@ export function ConfirmCard({ message, onConfirm, onCancel }: ConfirmCardProps):
               fontSize: 12,
               fontWeight: 700,
               letterSpacing: 0.4,
-              color: "var(--color-warning-strong, #92400E)",
+              color: "var(--color-warning-strong, #8A5A00)",
               textTransform: "uppercase",
             }}
           >
             需要你确认
           </span>
         </div>
-        <p style={{ margin: 0, fontSize: 14, lineHeight: 1.6, color: "var(--color-foreground, #020617)" }}>
+        <p style={{ margin: 0, fontSize: 14, lineHeight: 1.6, color: "var(--color-foreground, #201C16)" }}>
           {message.summary}
         </p>
         <div style={{ display: "flex", gap: 8, marginTop: 2 }}>
@@ -81,9 +81,9 @@ export function ConfirmCard({ message, onConfirm, onCancel }: ConfirmCardProps):
               minHeight: 36,
               padding: "0 16px",
               borderRadius: "var(--radius-md, 8px)",
-              border: "1px solid var(--color-warning, #D97706)",
-              background: "var(--color-warning, #D97706)",
-              color: "#FFFFFF",
+              border: "1px solid var(--color-warning, #A5680C)",
+              background: "var(--color-warning, #A5680C)",
+              color: "var(--color-on-primary, #FFFFFF)",
               fontSize: 13,
               fontWeight: 700,
               cursor: "pointer",
@@ -98,9 +98,9 @@ export function ConfirmCard({ message, onConfirm, onCancel }: ConfirmCardProps):
               minHeight: 36,
               padding: "0 16px",
               borderRadius: "var(--radius-md, 8px)",
-              border: "1px solid var(--color-border, #E2E8F0)",
-              background: "var(--color-card, #FFFFFF)",
-              color: "var(--color-foreground, #020617)",
+              border: "1px solid var(--color-border, #E5DACB)",
+              background: "var(--color-card, #FFFDF8)",
+              color: "var(--color-foreground, #201C16)",
               fontSize: 13,
               fontWeight: 600,
               cursor: "pointer",
@@ -125,8 +125,16 @@ function TerminalCard({
 }): ReactElement {
   const palette =
     tone === "success"
-      ? { bg: "#DCFCE7", border: "#15803D", fg: "#15803D" }
-      : { bg: "var(--color-muted, #E8ECF1)", border: "var(--color-muted-foreground, #64748B)", fg: "var(--color-muted-foreground, #64748B)" };
+      ? {
+          bg: "var(--color-success-bg, #E5F0E7)",
+          border: "var(--color-success, #2C7A4B)",
+          fg: "var(--color-success, #2C7A4B)",
+        }
+      : {
+          bg: "var(--color-muted, #EDE6DA)",
+          border: "var(--color-muted-foreground, #6B6053)",
+          fg: "var(--color-muted-foreground, #6B6053)",
+        };
 
   return (
     <div style={{ display: "flex", justifyContent: "flex-start" }}>
@@ -142,7 +150,7 @@ function TerminalCard({
           background: palette.bg,
           padding: "10px 14px",
           fontSize: 14,
-          color: "var(--color-foreground, #020617)",
+          color: "var(--color-foreground, #201C16)",
         }}
       >
         <span aria-hidden="true" style={{ color: palette.fg, fontWeight: 700 }}>

@@ -43,12 +43,13 @@
 .batchHint {
   padding: 10px 16px;
   border-radius: var(--radius-md);
-  background: #e0f2fe;
-  color: #0369a1;
+  background: var(--color-info-bg, #DCEBE6);
+  color: var(--color-info, #1F6F5C);
   font-size: 13px;
 }
 
 .taskNo {
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--color-muted-foreground);
 }

@@ -15,12 +15,12 @@ export function ChartEmptyState({ message }: ChartEmptyStateProps): React.ReactE
   return (
     <div
       style={{
-        border: "1px dashed var(--color-border, #E2E8F0)",
-        borderRadius: "var(--radius-lg, 10px)",
+        border: "1px dashed var(--color-border, #E5DACB)",
+        borderRadius: "var(--radius-lg, 14px)",
         padding: "48px 24px",
         textAlign: "center",
-        color: "var(--color-muted-foreground, #64748B)",
-        background: "var(--color-card, #FFFFFF)",
+        color: "var(--color-muted-foreground, #6B6053)",
+        background: "var(--color-card, #FFFDF8)",
       }}
     >
       {message}

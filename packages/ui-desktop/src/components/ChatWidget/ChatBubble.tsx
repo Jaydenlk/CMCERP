@@ -27,15 +27,18 @@ export function ChatBubble({ message }: ChatBubbleProps): ReactElement {
     justifyContent: isUser ? "flex-end" : "flex-start",
   };
 
+  // 旗舰页原型（工作台首页.dc.html botMsgsView）：用户气泡是深墨底
+  // `background:#201C16;color:#FBF7EF`，不是品牌朱红——朱红留给按钮/强调，
+  // 对话气泡走中性深墨，避免对话框看起来像一排红色按钮。
   const bubbleStyle: CSSProperties = {
     maxWidth: "72%",
     padding: "10px 14px",
     borderRadius: isUser
-      ? "var(--radius-lg, 10px) var(--radius-lg, 10px) 2px var(--radius-lg, 10px)"
-      : "var(--radius-lg, 10px) var(--radius-lg, 10px) var(--radius-lg, 10px) 2px",
-    background: isUser ? "var(--color-primary, #0F172A)" : "var(--color-card, #FFFFFF)",
-    color: isUser ? "var(--color-on-primary, #FFFFFF)" : "var(--color-foreground, #020617)",
-    border: isUser ? "1px solid transparent" : "1px solid var(--color-border, #E2E8F0)",
+      ? "var(--radius-lg, 14px) var(--radius-lg, 14px) 2px var(--radius-lg, 14px)"
+      : "var(--radius-lg, 14px) var(--radius-lg, 14px) var(--radius-lg, 14px) 2px",
+    background: isUser ? "var(--color-foreground, #201C16)" : "var(--color-card, #FFFDF8)",
+    color: isUser ? "var(--color-on-ink, #FBF7EF)" : "var(--color-foreground, #201C16)",
+    border: isUser ? "1px solid transparent" : "1px solid var(--color-border, #E5DACB)",
     fontSize: 14,
     lineHeight: 1.6,
     whiteSpace: "pre-wrap",
@@ -55,7 +58,7 @@ export function ChatBubble({ message }: ChatBubbleProps): ReactElement {
               height: 14,
               marginLeft: 2,
               verticalAlign: "text-bottom",
-              background: isUser ? "var(--color-on-primary, #FFFFFF)" : "var(--color-muted-foreground, #64748B)",
+              background: isUser ? "var(--color-on-ink, #FBF7EF)" : "var(--color-muted-foreground, #6B6053)",
               animation: "mediahub-chat-caret 0.9s steps(1) infinite",
             }}
           />

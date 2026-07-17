@@ -14,23 +14,24 @@ export interface ButtonProps {
 
 const VARIANT_STYLES: Record<ButtonVariant, React.CSSProperties> = {
   primary: {
-    background: "var(--color-primary, #0F172A)",
+    background: "var(--color-primary, #D8452B)",
     color: "var(--color-on-primary, #FFFFFF)",
     border: "1px solid transparent",
+    boxShadow: "var(--shadow-button-primary, 0 8px 20px rgba(216,69,43,0.28))",
   },
   secondary: {
-    background: "var(--color-card, #FFFFFF)",
-    color: "var(--color-foreground, #020617)",
-    border: "1px solid var(--color-border, #E2E8F0)",
+    background: "var(--color-card, #FFFDF8)",
+    color: "var(--color-foreground, #201C16)",
+    border: "1px solid var(--color-border, #E5DACB)",
   },
   danger: {
-    background: "var(--color-destructive-bg, #FEF2F2)",
-    color: "var(--color-destructive, #DC2626)",
-    border: "1px solid var(--color-destructive, #DC2626)",
+    background: "var(--color-card, #FFFDF8)",
+    color: "var(--color-destructive, #C0392B)",
+    border: "1px solid var(--color-destructive, #C0392B)",
   },
   ghost: {
     background: "transparent",
-    color: "var(--color-accent, #0369A1)",
+    color: "var(--color-accent, #D8452B)",
     border: "1px solid transparent",
   },
 };
@@ -51,13 +52,15 @@ export function Button({
       title={title}
       style={{
         ...VARIANT_STYLES[variant],
-        padding: "8px 16px",
-        borderRadius: "var(--radius-md, 8px)",
+        padding: "9px 17px",
+        borderRadius: "var(--radius-md, 10px)",
+        fontFamily: "var(--font-sans, inherit)",
         fontSize: 13,
-        fontWeight: 600,
+        fontWeight: 700,
         opacity: disabled ? 0.45 : 1,
         cursor: disabled ? "not-allowed" : "pointer",
-        minHeight: 36,
+        minHeight: 38,
+        boxShadow: disabled ? "none" : VARIANT_STYLES[variant].boxShadow,
       }}
     >
       {children}

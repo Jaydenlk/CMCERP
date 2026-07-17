@@ -15,6 +15,7 @@ import type { MockTask } from "../../../lib/mock-task-data";
 import {
   TASK_PRIORITY_LABEL,
   TASK_STATUS_LABEL,
+  TASK_STATUS_TONE,
   type TaskPriority,
   type TaskStatus,
 } from "../../../lib/mock-task-types";
@@ -37,20 +38,6 @@ const PRIORITY_OPTIONS: { value: TaskPriority | ""; label: string }[] = [
   { value: "medium", label: "中" },
   { value: "low", label: "低" },
 ];
-
-const STATUS_TONE: Record<TaskStatus, "neutral" | "info" | "success" | "warning" | "danger"> = {
-  pending_dispatch: "warning",
-  dispatched_pending_accept: "info",
-  accepted_in_progress: "info",
-  pending_review: "warning",
-  completed: "success",
-  archived: "neutral",
-  rejected: "danger",
-  reassigned: "neutral",
-  timed_out: "danger",
-  cancelled: "neutral",
-  reworking: "danger",
-};
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
@@ -96,7 +83,7 @@ export default function TasksListPage(): React.ReactElement {
         key: "status",
         header: "状态",
         width: "140px",
-        render: (t) => <Badge tone={STATUS_TONE[t.status]}>{TASK_STATUS_LABEL[t.status]}</Badge>,
+        render: (t) => <Badge tone={TASK_STATUS_TONE[t.status]}>{TASK_STATUS_LABEL[t.status]}</Badge>,
       },
       { key: "priority", header: "优先级", width: "90px", render: (t) => TASK_PRIORITY_LABEL[t.priority] },
       { key: "deadline", header: "交付截止", width: "110px", render: (t) => formatDate(t.deliverableDeadline) },

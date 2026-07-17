@@ -5,7 +5,10 @@
 // 收敛此前多页面重复手写的 summaryCard 结构）；其余组件随后续业务前端任务
 // （T38/T41 等）继续增量生成。
 export { Nav } from "./components/Nav.js";
-export type { NavItem, NavProps } from "./components/Nav.js";
+export type { NavProps } from "./components/Nav.js";
+// 波G 视觉收口新增：拆分自 Nav 的左侧竖排导航（见 Sidebar.tsx 头注释）。
+export { Sidebar } from "./components/Sidebar.js";
+export type { SidebarItem, SidebarProps } from "./components/Sidebar.js";
 export { Layout } from "./components/Layout.js";
 export type { LayoutProps } from "./components/Layout.js";
 export { Table } from "./components/Table.js";

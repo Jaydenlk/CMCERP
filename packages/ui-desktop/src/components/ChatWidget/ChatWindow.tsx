@@ -33,29 +33,43 @@ export function ChatWindow({ chat, onClose }: ChatWindowProps): ReactElement {
   const containerStyle: CSSProperties = {
     display: "flex",
     flexDirection: "column",
-    width: 380,
-    height: 520,
-    background: "var(--color-card, #FFFFFF)",
-    border: "1px solid var(--color-border, #E2E8F0)",
+    width: 384,
+    height: 560,
+    maxHeight: "calc(100vh - 120px)",
+    background: "var(--color-card, #FFFDF8)",
+    border: "1px solid var(--color-border, #E5DACB)",
     borderRadius: "var(--radius-xl, 16px)",
-    boxShadow: "0 12px 32px rgba(15, 23, 42, 0.18)",
+    boxShadow: "var(--shadow-elevated, 0 20px 48px rgba(32,28,22,0.22))",
     overflow: "hidden",
   };
 
+  // 旗舰页原型（工作台首页.dc.html botOpen 面板）：标题栏是暖纸底 `#F4EEE4` +
+  // 深墨文字，不是纯红实心条——红色只出现在悬浮启动按钮（ChatLauncher）与
+  // logo 标记本身，标题栏保持与卡片一致的纸感基调。
   return (
     <div style={containerStyle} role="dialog" aria-label="MediaHub 助手对话窗">
       <header
         style={{
           display: "flex",
           alignItems: "center",
-          justifyContent: "space-between",
-          padding: "12px 16px",
-          borderBottom: "1px solid var(--color-border, #E2E8F0)",
-          background: "var(--color-primary, #0F172A)",
-          color: "var(--color-on-primary, #FFFFFF)",
+          gap: 10,
+          padding: "13px 15px",
+          borderBottom: "1px solid var(--color-border, #E5DACB)",
+          background: "var(--color-background, #F4EEE4)",
+          color: "var(--color-foreground, #201C16)",
         }}
       >
-        <span style={{ fontSize: 14, fontWeight: 700 }}>MediaHub 助手</span>
+        <span
+          aria-hidden="true"
+          style={{
+            width: 30,
+            height: 30,
+            flex: "none",
+            borderRadius: "var(--radius-md, 10px)",
+            background: "var(--color-primary, #D8452B)",
+          }}
+        />
+        <span style={{ flex: 1, fontSize: 14, fontWeight: 700 }}>MediaHub 助手</span>
         {onClose ? (
           <button
             type="button"
@@ -64,7 +78,7 @@ export function ChatWindow({ chat, onClose }: ChatWindowProps): ReactElement {
             style={{
               border: "none",
               background: "transparent",
-              color: "var(--color-on-primary, #FFFFFF)",
+              color: "var(--color-muted-foreground, #6B6053)",
               fontSize: 16,
               cursor: "pointer",
               lineHeight: 1,
@@ -85,7 +99,7 @@ export function ChatWindow({ chat, onClose }: ChatWindowProps): ReactElement {
           display: "flex",
           flexDirection: "column",
           gap: 10,
-          background: "var(--color-background, #F8FAFC)",
+          background: "var(--color-background, #F4EEE4)",
         }}
       >
         {messages.map((message) =>
@@ -108,7 +122,7 @@ export function ChatWindow({ chat, onClose }: ChatWindowProps): ReactElement {
           alignItems: "flex-end",
           gap: 8,
           padding: 12,
-          borderTop: "1px solid var(--color-border, #E2E8F0)",
+          borderTop: "1px solid var(--color-border, #E5DACB)",
         }}
       >
         <textarea
@@ -121,12 +135,12 @@ export function ChatWindow({ chat, onClose }: ChatWindowProps): ReactElement {
           style={{
             flex: 1,
             resize: "none",
-            border: "1px solid var(--color-border, #E2E8F0)",
+            border: "1px solid var(--color-border, #E5DACB)",
             borderRadius: "var(--radius-md, 8px)",
             padding: "8px 10px",
             fontSize: 13,
             fontFamily: "inherit",
-            color: "var(--color-foreground, #020617)",
+            color: "var(--color-foreground, #201C16)",
           }}
         />
         <button
@@ -138,7 +152,7 @@ export function ChatWindow({ chat, onClose }: ChatWindowProps): ReactElement {
             padding: "0 16px",
             borderRadius: "var(--radius-md, 8px)",
             border: "1px solid transparent",
-            background: "var(--color-primary, #0F172A)",
+            background: "var(--color-primary, #D8452B)",
             color: "var(--color-on-primary, #FFFFFF)",
             fontSize: 13,
             fontWeight: 700,

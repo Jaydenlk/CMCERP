@@ -73,8 +73,8 @@
 .messageBanner {
   padding: 10px 16px;
   border-radius: var(--radius-md);
-  background: #dcfce7;
-  color: #15803d;
+  background: var(--color-success-bg, #E5F0E7);
+  color: var(--color-success, #2C7A4B);
   font-size: 13px;
 }
 

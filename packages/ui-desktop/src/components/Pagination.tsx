@@ -20,7 +20,7 @@ export function Pagination({ page, pageSize, total, onPageChange }: PaginationPr
         justifyContent: "space-between",
         padding: "12px 4px",
         fontSize: 13,
-        color: "var(--color-muted-foreground, #64748B)",
+        color: "var(--color-muted-foreground, #6B6053)",
       }}
     >
       <span>
@@ -33,9 +33,9 @@ export function Pagination({ page, pageSize, total, onPageChange }: PaginationPr
           onClick={() => onPageChange(page - 1)}
           style={{
             padding: "6px 12px",
-            borderRadius: "var(--radius-sm, 6px)",
-            border: "1px solid var(--color-border, #E2E8F0)",
-            background: "var(--color-card, #FFFFFF)",
+            borderRadius: "var(--radius-sm, 8px)",
+            border: "1px solid var(--color-border, #E5DACB)",
+            background: "var(--color-card, #FFFDF8)",
             opacity: page <= 1 ? 0.45 : 1,
             cursor: page <= 1 ? "not-allowed" : "pointer",
           }}
@@ -48,9 +48,9 @@ export function Pagination({ page, pageSize, total, onPageChange }: PaginationPr
           onClick={() => onPageChange(page + 1)}
           style={{
             padding: "6px 12px",
-            borderRadius: "var(--radius-sm, 6px)",
-            border: "1px solid var(--color-border, #E2E8F0)",
-            background: "var(--color-card, #FFFFFF)",
+            borderRadius: "var(--radius-sm, 8px)",
+            border: "1px solid var(--color-border, #E5DACB)",
+            background: "var(--color-card, #FFFDF8)",
             opacity: page >= totalPages ? 0.45 : 1,
             cursor: page >= totalPages ? "not-allowed" : "pointer",
           }}

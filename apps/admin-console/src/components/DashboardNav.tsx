@@ -1,9 +1,10 @@
 "use client";
 
-// 应用侧导航包装层 — 负责"退出登录"这一 app 专属副作用（清 mock Cookie +
-// 跳回登录页）与"当前路由高亮"计算，实际展示逻辑全部委托给
-// `packages/ui-desktop` 的 `Nav`（红线：桌面端组件只能来自
-// `packages/ui-desktop`，本文件不重复实现导航 UI）。
+// 应用侧导航包装层 — 负责"当前路由高亮"计算（`usePathname`），实际展示逻辑
+// 全部委托给 `packages/ui-desktop` 的 `Sidebar`（红线：桌面端组件只能来自
+// `packages/ui-desktop`，本文件不重复实现导航 UI）。"退出登录"副作用拆到
+// 同目录 `DashboardTopbar.tsx`（波G 视觉收口把顶栏/侧栏拆成两个独立组件，
+// 见 `packages/ui-desktop/src/components/Sidebar.tsx` 头注释）。
 //
 // T14 增量：首次传入非空 `items`（任务列表/审批看板），呼应 Nav.tsx 头部注释
 // "具体导航项由 T14/T21/... 业务页面任务落地时增量传入"。
@@ -29,26 +30,152 @@
 // 重叠，沿用同一"最长匹配前缀"高亮规则无需额外处理；`/recruitment/applications`
 // 与 `/recruitment/invite-codes` 共享 `/recruitment` 之下的两个子路径，
 // 两者互不为对方前缀，不产生二义匹配。追加在数组末尾，不打乱既有 10 项顺序。
+//
+// 【波G 视觉收口】旗舰页原型（`工作台首页.dc.html`/`任务详情.dc.html`）的
+// 导航是"左侧竖排图标+文字，末两项归入『管理 / 配置』分组"骨架，替换此前
+// 顶部横排纯文字导航；本次追加"首页"项（此前顶部导航条不含首页——旗舰页
+// 原型左侧栏首位固定是"首页"）+ 每项图标（纯装饰 SVG，无业务语义，照抄
+// 原型线性图标，`借还审批` 原型无对应图标，取"接力交接"原型的双向箭头图标
+// 作类比替代，语义仍是"设备的一来一回"）。R9 查询层/权限判断不受影响——
+// 图标/分组纯视觉标注，`href`/高亮计算逻辑与此前完全一致。
 import { usePathname } from "next/navigation";
-import { Nav, type NavItem } from "@mediahub/ui-desktop";
+import { Sidebar, type SidebarItem } from "@mediahub/ui-desktop";
 
-export interface DashboardNavProps {
-  memberName: string;
-  roleLabel: string;
+function Icon({ children }: { children: React.ReactNode }): React.ReactElement {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      {children}
+    </svg>
+  );
 }
 
-const NAV_ITEMS: Omit<NavItem, "active">[] = [
-  { label: "任务", href: "/tasks" },
-  { label: "审批看板", href: "/approvals" },
-  { label: "设备台账", href: "/equipment" },
-  { label: "借还审批", href: "/equipment/borrow-records" },
-  { label: "项目看板", href: "/projects" },
-  { label: "贡献度", href: "/contribution" },
-  { label: "知识库", href: "/knowledge" },
-  { label: "数据看板", href: "/dashboard" },
-  { label: "排班表", href: "/schedule" },
-  { label: "通知规则", href: "/notification-rules" },
-  { label: "招新管理", href: "/recruitment/applications" },
+const NAV_ITEMS: Array<Omit<SidebarItem, "active">> = [
+  {
+    label: "首页",
+    href: "/home",
+    icon: (
+      <Icon>
+        <path d="M3 10.5 12 3l9 7.5" />
+        <path d="M5.5 9.5V20h13V9.5" />
+      </Icon>
+    ),
+  },
+  {
+    label: "任务",
+    href: "/tasks",
+    icon: (
+      <Icon>
+        <rect x="6" y="4.5" width="12" height="16" rx="2" />
+        <path d="M9.5 4.5V3.5h5v1" />
+        <path d="M9 10h6M9 13.5h4" />
+      </Icon>
+    ),
+  },
+  {
+    label: "审批看板",
+    href: "/approvals",
+    icon: (
+      <Icon>
+        <circle cx="12" cy="12" r="8.5" />
+        <path d="M8.5 12.2l2.4 2.4 4.6-5" />
+      </Icon>
+    ),
+  },
+  {
+    label: "设备台账",
+    href: "/equipment",
+    icon: (
+      <Icon>
+        <rect x="3" y="7.5" width="18" height="12" rx="2.5" />
+        <circle cx="12" cy="13.5" r="3.3" />
+        <path d="M8.5 7.5 10 5h4l1.5 2.5" />
+      </Icon>
+    ),
+  },
+  {
+    label: "借还审批",
+    href: "/equipment/borrow-records",
+    icon: (
+      <Icon>
+        <path d="M4 9h11M12 6l3 3-3 3" />
+        <path d="M20 15H9M12 18l-3-3 3-3" />
+      </Icon>
+    ),
+  },
+  {
+    label: "项目看板",
+    href: "/projects",
+    icon: (
+      <Icon>
+        <path d="M12 3.5 21 8l-9 4.5L3 8l9-4.5Z" />
+        <path d="M3.5 12.5 12 17l8.5-4.5" />
+      </Icon>
+    ),
+  },
+  {
+    label: "贡献度",
+    href: "/contribution",
+    icon: (
+      <Icon>
+        <path d="M12 3.8l2.5 5.1 5.6.8-4 3.9.9 5.6L12 16.6 7 19.2l.9-5.6-4-3.9 5.6-.8L12 3.8Z" />
+      </Icon>
+    ),
+  },
+  {
+    label: "知识库",
+    href: "/knowledge",
+    icon: (
+      <Icon>
+        <path d="M6 4.5h9a2 2 0 0 1 2 2v13H8a2 2 0 0 0-2 2v-17Z" />
+        <path d="M6 19.5a2 2 0 0 1 2-2h9" />
+      </Icon>
+    ),
+  },
+  {
+    label: "数据看板",
+    href: "/dashboard",
+    icon: (
+      <Icon>
+        <path d="M4 20h16" />
+        <rect x="5.5" y="11" width="3" height="6" rx="1" />
+        <rect x="10.5" y="7" width="3" height="10" rx="1" />
+        <rect x="15.5" y="13" width="3" height="4" rx="1" />
+      </Icon>
+    ),
+  },
+  {
+    label: "排班表",
+    href: "/schedule",
+    icon: (
+      <Icon>
+        <rect x="4" y="5.5" width="16" height="14" rx="2" />
+        <path d="M4 9.5h16M9 4v3M15 4v3" />
+      </Icon>
+    ),
+  },
+  {
+    label: "通知规则",
+    href: "/notification-rules",
+    group: "管理 / 配置",
+    icon: (
+      <Icon>
+        <path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 4.5 1.8 5.5 1.8 5.5H4.7s1.8-1 1.8-5.5Z" />
+        <path d="M10 18.5a2 2 0 0 0 4 0" />
+      </Icon>
+    ),
+  },
+  {
+    label: "招新管理",
+    href: "/recruitment/applications",
+    group: "管理 / 配置",
+    icon: (
+      <Icon>
+        <circle cx="9.5" cy="8" r="3.3" />
+        <path d="M4 20c0-3.3 2.6-5.8 5.5-5.8 1 0 1.9.3 2.7.7" />
+        <path d="M17 14.5v5M14.5 17h5" />
+      </Icon>
+    ),
+  },
 ];
 
 function computeActiveHref(pathname: string): string | null {
@@ -58,21 +185,14 @@ function computeActiveHref(pathname: string): string | null {
   return matches.reduce((longest, item) => (item.href.length > longest.href.length ? item : longest)).href;
 }
 
-export function DashboardNav({ memberName, roleLabel }: DashboardNavProps): React.ReactElement {
+export function DashboardNav(): React.ReactElement {
   const pathname = usePathname();
   const activeHref = computeActiveHref(pathname);
 
-  async function handleLogout(): Promise<void> {
-    await fetch("/api/auth/logout", { method: "POST" });
-    window.location.href = "/login";
-  }
-
-  const items: NavItem[] = NAV_ITEMS.map((item) => ({
+  const items: SidebarItem[] = NAV_ITEMS.map((item) => ({
     ...item,
     active: item.href === activeHref,
   }));
 
-  return (
-    <Nav memberName={memberName} roleLabel={roleLabel} items={items} onLogout={() => void handleLogout()} />
-  );
+  return <Sidebar items={items} />;
 }

@@ -154,7 +154,7 @@
 .label {
   font-size: 13px;
   font-weight: 500;
-  color: #334155;
+  color: var(--color-foreground, #201C16);
 }
 
 .required::after {
@@ -250,7 +250,7 @@
 }
 
 .codeStatusValid {
-  color: #059669;
+  color: var(--color-success, #2C7A4B);
 }
 
 .codeStatusInvalid {

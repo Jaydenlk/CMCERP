@@ -71,12 +71,13 @@
 }
 
 .errorText {
-  color: var(--color-destructive, #dc2626);
+  color: var(--color-destructive, #C0392B);
   font-size: 13px;
   margin: 0;
 }
 
 .codeValue {
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
@@ -98,11 +99,11 @@
 }
 
 .actionLink {
-  color: var(--color-accent, #0369a1);
+  color: var(--color-accent, #D8452B);
 }
 
 .actionLinkDanger {
-  color: var(--color-destructive, #dc2626);
+  color: var(--color-destructive, #C0392B);
 }
 
 .actionLinkDanger:disabled {
@@ -140,19 +141,19 @@
 }
 
 .messageBanner[data-tone="success"] {
-  background: #dcfce7;
-  color: #15803d;
+  background: var(--color-success-bg, #E5F0E7);
+  color: var(--color-success, #2C7A4B);
 }
 
 .messageBanner[data-tone="error"] {
-  background: var(--color-destructive-bg, #fef2f2);
-  color: var(--color-destructive, #dc2626);
+  background: var(--color-destructive-bg, #F3DDD7);
+  color: var(--color-destructive, #C0392B);
 }
 
 .section {
   padding: var(--space-4);
   border-radius: var(--radius-lg);
-  background: var(--color-muted, #e8ecf1);
+  background: var(--color-muted, #EDE6DA);
 }
 
 .boundaryHint {

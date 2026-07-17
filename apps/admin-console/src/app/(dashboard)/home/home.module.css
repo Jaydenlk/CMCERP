@@ -1,24 +1,369 @@
+/* 工作台首页 — 照 `工作台首页.dc.html` 原型收口（头部欢迎区 + 双栏卡片布局）。 */
+
 .container {
-  background: var(--color-card);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
-  padding: var(--space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.headerRow {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
 }
 
 .title {
-  font-size: 22px;
-  font-weight: 700;
-  margin: 0 0 var(--space-2);
+  font-size: 27px;
+  font-weight: 900;
+  line-height: 1.2;
+  margin: 0;
+  color: var(--color-foreground);
 }
 
 .subtitle {
-  font-size: 14px;
+  font-size: 13.5px;
+  line-height: 1.5;
   color: var(--color-muted-foreground);
-  margin: 0 0 var(--space-4);
+  margin: 6px 0 0;
 }
 
-.hint {
-  font-size: 13px;
+.layout {
+  display: flex;
+  gap: var(--space-5);
+  align-items: flex-start;
+}
+
+.mainCol {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.sideCol {
+  width: 340px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.card {
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.cardHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.cardHeaderNoBorder {
+  padding: 15px 18px 4px;
+  font-size: 15px;
+  font-weight: 900;
+  font-family: var(--font-display);
+  color: var(--color-foreground);
+}
+
+.cardTitle {
+  font-size: 15px;
+  font-weight: 900;
+  font-family: var(--font-display);
+  color: var(--color-foreground);
+}
+
+.cardHeaderHint {
+  font-size: 11px;
+  font-family: var(--font-mono);
   color: var(--color-muted-foreground);
+}
+
+.cardHeaderLink {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-muted-foreground);
+  text-decoration: none;
+}
+
+.cardHeaderLink:hover {
+  color: var(--color-primary);
+}
+
+.inlineLink {
+  color: var(--color-primary);
+  font-weight: 700;
+}
+
+.emptyHint {
+  padding: 16px 18px 18px;
   margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-muted-foreground);
+}
+
+.todoCard .emptyHint {
+  padding: 12px 18px 18px;
+}
+
+/* 今日待办 */
+.todoList {
+  display: flex;
+  flex-direction: column;
+}
+
+.todoRow {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--color-border);
+  text-decoration: none;
+  color: inherit;
+}
+
+.todoRow:last-child {
+  border-bottom: none;
+}
+
+.todoRow:hover {
+  background: var(--color-background);
+}
+
+.todoIcon {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-numeric);
+  font-weight: 800;
+  font-size: 16px;
+}
+
+.todoIcon_warning {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.todoIcon_danger {
+  background: var(--color-destructive-bg);
+  color: var(--color-destructive);
+}
+
+.todoText {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-foreground);
+}
+
+.todoAction {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex: none;
+}
+
+/* 我的任务 */
+.taskList {
+  display: flex;
+  flex-direction: column;
+}
+
+.taskRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--color-border);
+  text-decoration: none;
+  color: inherit;
+}
+
+.taskRow:last-child {
+  border-bottom: none;
+}
+
+.taskRow:hover {
+  background: var(--color-background);
+}
+
+.taskRowMain {
+  flex: 1;
+  min-width: 0;
+}
+
+.taskRowBadges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.taskNo {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+}
+
+.taskTitle {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-foreground);
+  margin-top: 7px;
+}
+
+.taskMeta {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+  margin-top: 2px;
+}
+
+.chevron {
+  color: var(--color-muted-foreground);
+  font-size: 20px;
+  flex: none;
+}
+
+/* 快捷入口 */
+.quickGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 12px 18px 18px;
+}
+
+.quickTile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 14px 13px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-background);
+  color: var(--color-foreground);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.quickTile:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+/* 我的贡献 */
+.contribBlock {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.contribRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 11px;
+}
+
+.contribScore {
+  font-family: var(--font-numeric);
+  font-size: 36px;
+  font-weight: 800;
+  line-height: 0.9;
+  color: var(--color-foreground);
+}
+
+.contribUnit {
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+  padding-bottom: 4px;
+}
+
+.contribEntries {
+  margin-left: auto;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  background: var(--color-info-bg);
+  color: var(--color-info);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* 本周日程 */
+.scheduleList {
+  padding: 6px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.scheduleRow {
+  padding: 7px 0;
+}
+
+.scheduleTime {
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--color-info-bg);
+  color: var(--color-info);
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+}
+
+/* 最新动态 */
+.feedList {
+  padding: 6px 18px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.feedRow {
+  display: flex;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.feedRow:last-child {
+  border-bottom: none;
+}
+
+.feedDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-info);
+  margin-top: 5px;
+  flex: none;
+}
+
+.feedBody {
+  flex: 1;
+  min-width: 0;
+}
+
+.feedText {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--color-foreground);
+}
+
+.feedTime {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+  margin-top: 2px;
 }

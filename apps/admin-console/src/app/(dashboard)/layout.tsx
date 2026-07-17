@@ -10,6 +10,7 @@
 // 未接线路由依赖，见 docs/23 §3），仅本文件切换消费源。
 import { ChatLauncher, Layout } from "@mediahub/ui-desktop";
 import { DashboardNav } from "../../components/DashboardNav";
+import { DashboardTopbar } from "../../components/DashboardTopbar";
 import { readRealCurrentUser, realRoleLabelOf } from "../../lib/real-session";
 
 // T33 增量：系统级 ChatBot 悬浮入口（PRD §4.8"总入口"）挂载在受保护路由的顶层
@@ -25,7 +26,10 @@ export default async function DashboardLayout({
   const roleLabel = user ? realRoleLabelOf(user.member.baseRole) : "";
 
   return (
-    <Layout nav={<DashboardNav memberName={memberName} roleLabel={roleLabel} />}>
+    <Layout
+      nav={<DashboardTopbar memberName={memberName} roleLabel={roleLabel} />}
+      sidebar={<DashboardNav />}
+    >
       {children}
       <ChatLauncher />
     </Layout>
