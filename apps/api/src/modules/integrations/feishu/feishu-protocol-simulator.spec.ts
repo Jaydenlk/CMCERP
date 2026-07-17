@@ -2031,7 +2031,12 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         parent_node_token: "folder-node",
         node_type: "origin",
         obj_type: "docx",
-        title: "Knowledge A",
+        // G47：Wiki create 端点没有服务端幂等键，也不携带任何 ERP 业务字段
+        // 可回读——`title` 是唯一可由客户端写入、后续又能被 `listAllChildren`
+        // 读回的字段，故把稳定业务键（`KnowledgeItem.id`）编码进标题，
+        // 崩溃恢复时按业务键精确匹配，避免同名节点误绑定（见
+        // `feishu-write.processor.ts` `encodeFeishuNodeTitle()`）。
+        title: "Knowledge A #erp-kb-id:knowledge-a",
       });
       sendJson(response, 200, {
         code: 0,
