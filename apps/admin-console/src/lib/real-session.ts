@@ -118,6 +118,32 @@ export async function forwardRealApiResponseBody(response: Response): Promise<un
   return response.json().catch(() => ({}));
 }
 
+/**
+ * 【G56 landing 图片上传接线新增】route.ts 薄代理专用 fetch 封装的
+ * multipart/form-data 版本——`POST /files`（真实 `files.controller.ts`
+ * `FileInterceptor("file")`）需要 multipart 请求体，不能走 `fetchRealApi()`：
+ * 那个函数对"body 存在且未显式设置 Content-Type"的请求硬编码补
+ * `application/json`，会把 multipart 请求体错误标注成 JSON、破坏 boundary
+ * 解析。这里反过来——完全不设置 Content-Type，交给 `fetch()`/undici 自己
+ * 根据 `FormData` body 计算 `multipart/form-data; boundary=...`，手动设置
+ * 反而会覆盖掉正确的 boundary。鉴权/401 处理与 `fetchRealApi()` 同一逻辑，
+ * 因两者 Content-Type 分支互斥、参数化会污染 27+ 处既有 `fetchRealApi()`
+ * 调用方的简单心智模型，故拆成独立函数而非给 `fetchRealApi()` 加开关参数。
+ */
+export async function fetchRealApiMultipart(path: string, formData: FormData): Promise<Response> {
+  const token = await readRealJwt();
+  if (!token) {
+    throw new RealApiError(401, "UNAUTHENTICATED", "登录状态过期了，重新登录一下");
+  }
+
+  return fetch(`${apiInternalBaseUrl()}${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: formData,
+    cache: "no-store",
+  });
+}
+
 // ---------------------------------------------------------------------
 // 【B-AUTH 接线新增】Server Component 直读"当前真实登录成员"——
 // `(dashboard)/layout.tsx`、`home/page.tsx` 此前用 `readMockSession()`
