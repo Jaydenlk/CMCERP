@@ -909,6 +909,32 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     return { roundCount, escalated };
   }
 
+  /**
+   * 安全修复（B→A 跨用户委托注入，2026-07-18，见 `DELIVERY-G50-B2A.md`，
+   * G50 委托注入修复补审 sol+sonnet CONFIRMED 的漏网向量 + 次要发现）。
+   *
+   * ① `contentType==='forwarded_message'` 整条排除：该值专用于标记"非本
+   * 会话参与者自己当场所述、由系统转发的外部内容"（目前唯一写入点是
+   * `delegation-orchestrator.service.ts.handleTargetResponse()`，把委托
+   * 目标 B 的回复转述进发起人 A 的 direct 会话）——这类内容绝不能作为
+   * `role:'assistant'`（GLM 会当成自己已确认的历史事实/自身承诺，可信度
+   * 最高）或 `role:'user'`（当前对话者的直接指令）送进 GLM messages 数组，
+   * 二者都会被赋予远高于"外部第三方转述"应有的可信度，构成跨用户提示词
+   * 注入的结构性温床。整条排除而非改頭换面塞给某个角色——`ChatMessage`
+   * 的 `ChatRole` 只有 `system`/`user`/`assistant` 三值，`system` 语义上
+   * 通常比 `assistant` 更具指令权威，包装成 system 角色风险更大，不是
+   * 更安全的选择。消息本身仍落库（`appendMessage` 侧不变，不受本方法影响），
+   * 不是简单丢弃——A 已经、且始终会经 `buildDelegationConfirmCard`/
+   * `buildDelegationCompletedCard` 卡片收到委托结果，本过滤只影响是否回灌
+   * 进 LLM 上下文。
+   *
+   * ② fail-closed 白名单：此前 `m.sender === "user" ? "user" : "assistant"`
+   * 对任何非 `"user"` 的 `sender` 一律升格为可信 `"assistant"`（fail-open）
+   * ——`sender` 目前 DB 枚举只有 `"user"`/`"bot"` 两值，本条尚未被实际触发
+   * 过，但一旦未来新增 sender 类型却忘记同步改这里，会静默继承最高信任
+   * 级别。改为显式白名单：只有已知的 `"user"`/`"bot"` 才映射角色，未知值
+   * 一律排除（不进 GLM 上下文），不默认给可信角色。
+   */
   private async loadRecentHistory(sessionId: string): Promise<ChatMessage[]> {
     const messages = await this.messageRepo.find({
       where: { sessionId },
@@ -916,6 +942,8 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     });
     return messages
       .filter((m) => m.rawText !== null)
+      .filter((m) => m.contentType !== "forwarded_message")
+      .filter((m) => m.sender === "user" || m.sender === "bot")
       .map((m) => ({
         role: m.sender === "user" ? ("user" as const) : ("assistant" as const),
         content: m.rawText ?? "",

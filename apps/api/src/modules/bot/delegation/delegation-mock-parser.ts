@@ -107,29 +107,60 @@ const TIME_EXPRESSION_PATTERN =
 const DECLINE_PATTERN = /(不.{0,2}方便|没空|不行|拒绝|改天吧|算了)/;
 
 /**
+ * B（委托目标）回应原文写入 `summary` 时的长度上限（安全修复，B→A 跨用户
+ * 委托注入，2026-07-18，见 `DELIVERY-G50-B2A.md`；对称于上方
+ * `MAX_PURPOSE_TEXT_LENGTH` 已有先例，同一 200 字符值）。此前
+ * `parseDelegationTargetResponse()` 把 `text.trim()`（B 的完整原文，B 完全
+ * 可控）原样拼进 `summary`（`对方回应：${trimmed}`），无长度限制——`summary`
+ * 经 `delegation-orchestrator.service.ts.handleTargetResponse()` 写入发起人
+ * A 的 direct 会话，任意长度的 B 原文都会被逐字送入 A 的 bot 消息历史。
+ * 上限本身同样不是结构性防线（结构性防线是写入侧的
+ * `contentType:'forwarded_message'` 标记 + 读侧 `loadRecentHistory()` 排除，
+ * 见 `delegation-orchestrator.service.ts`/`orchestrator.service.ts` 对应
+ * 注释），只是压低单条 B 回应能塞进 `summary`/`Delegation.collectedContext`
+ * 的文本预算（纵深防御第二层）。
+ */
+export const MAX_TARGET_RESPONSE_LENGTH = 200;
+
+/** 截断标记——显式可见，不静默截断（同 `PURPOSE_TEXT_TRUNCATION_SUFFIX` 约定）。 */
+const TARGET_RESPONSE_TRUNCATION_SUFFIX = "……（原文过长，已截断）";
+
+function truncateTargetResponse(raw: string): string {
+  if (raw.length <= MAX_TARGET_RESPONSE_LENGTH) {
+    return raw;
+  }
+  return `${raw.slice(0, MAX_TARGET_RESPONSE_LENGTH)}${TARGET_RESPONSE_TRUNCATION_SUFFIX}`;
+}
+
+/**
  * 解析目标人 A 在委托会话中的自然语言回应（docs/09 §3.3 步骤③、D4）。
  * 命中时间表达式或明确拒绝 → `resolved:true`（事由有了明确结论，无论是
  * "同意+具体时间"还是"拒绝"，都应推进到回报发起人一步，不应对着"拒绝"
  * 死循环追问）；否则 → `resolved:false`，返回追问文案供 bot 继续问 A。
+ *
+ * 注：模式匹配（`DECLINE_PATTERN`/`TIME_EXPRESSION_PATTERN`）在完整的
+ * `trimmed` 上进行（避免截断误伤离句尾较远的关键词），只在拼进 `summary`
+ * 展示文本时才应用 `truncateTargetResponse()` 长度上限。
  */
 export function parseDelegationTargetResponse(
   text: string,
   purposeText: string,
 ): DelegationResponseParseResult {
   const trimmed = text.trim();
+  const displayText = truncateTargetResponse(trimmed);
 
   if (DECLINE_PATTERN.test(trimmed)) {
-    return { resolved: true, summary: `对方回应：${trimmed}（婉拒/不方便）` };
+    return { resolved: true, summary: `对方回应：${displayText}（婉拒/不方便）` };
   }
 
   const timeMatch = trimmed.match(TIME_EXPRESSION_PATTERN);
   if (timeMatch) {
-    return { resolved: true, summary: `对方回应：${trimmed}（已给出时间：${timeMatch[0]}）` };
+    return { resolved: true, summary: `对方回应：${displayText}（已给出时间：${timeMatch[0]}）` };
   }
 
   return {
     resolved: false,
-    summary: `对方回应：${trimmed}（尚未给出明确时间，需追问）`,
+    summary: `对方回应：${displayText}（尚未给出明确时间，需追问）`,
     followUpQuestion: `关于"${purposeText}"，你具体几时方便呢？`,
   };
 }

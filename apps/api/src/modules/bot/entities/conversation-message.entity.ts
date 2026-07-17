@@ -17,6 +17,16 @@ import { ConversationSession } from "./conversation-session.entity";
 
 export type ConversationMessageSender = "user" | "bot";
 
+/**
+ * `forwarded_message`（安全修复复用，B→A 跨用户委托注入，2026-07-18，见
+ * `DELIVERY-G50-B2A.md`）：此前该枚举值只声明未被任何代码写入过，本次修复
+ * 复用它标记"非本会话参与者自己当场所述、由系统转发的外部内容"（唯一写入
+ * 点：`delegation-orchestrator.service.ts.handleTargetResponse()`，把委托
+ * 目标 B 的回复转述进发起人 A 的 direct 会话）。`bot/orchestrator/
+ * orchestrator.service.ts.loadRecentHistory()` 据此把这类消息整条排除，
+ * 不送入 GLM 上下文——不新增 DB 枚举值/不需要新迁移（`1783180000000
+ * -create-bot-tables.ts` 建表 SQL 早已包含 `'forwarded_message'`）。
+ */
 export type ConversationMessageContentType =
   | "text"
   | "image"
