@@ -111,6 +111,7 @@ function makeKnowledgeItem(overrides: Partial<KnowledgeItem> = {}): KnowledgeIte
     category: null,
     tags: null,
     feishuDocId: "doccn_seed",
+    feishuNodeCreationStartedAt: null,
     contentSummary: null,
     publishStatus: "published",
     isImportant: false,

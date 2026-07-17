@@ -24,6 +24,19 @@ export type KnowledgeBindingRepository = Pick<
   "findOneBy" | "save"
 >;
 
+/**
+ * G47：判断给定 Wiki 节点是否就是"上次崩溃前那次调用真实创建"的节点。
+ * 只按 `title` + `objectType==="docx"` 匹配——这是 docs/20:26/36 官方缓解方案
+ * 精度上限内可用的唯一存在性探测手段（Wiki v2 create 端点官方未提供
+ * 幂等键，节点也不携带任何 ERP 业务键可回读）。
+ */
+function isMatchingRecoveredNode(
+  node: { readonly title?: string; readonly objectType: string },
+  expectedTitle: string,
+): boolean {
+  return node.objectType === "docx" && node.title === expectedTitle;
+}
+
 // 波P③容器资源预算：`concurrency: 2`——单机 2C 服务器（docs/14 §4 G27/波P
 // 拍板基准），飞书 Docx 写入是 I/O 密集型外呼（HTTP 调用飞书开放平台），
 // 不占满 CPU；`limiter`（1 job/秒，见 `FEISHU_WRITE_RATE_LIMIT`）已是更严格
@@ -68,19 +81,46 @@ export class FeishuWriteProcessor extends WorkerHost {
       throw new Error("Configured Feishu task folder is outside the configured Wiki space");
     }
 
-    const node = await wiki.createNode({
-      spaceId: config.wikiSpaceId,
-      parentNodeToken: config.taskFolderNodeToken,
-      nodeType: "origin",
-      objectType: "docx",
-      title: data.title,
-    });
-    if (node.objectType !== "docx") {
-      throw new Error("Feishu Wiki node did not create a Docx object");
+    // G47 幂等编排（docs/20:26 VERIFIED 官方缓解方案：Wiki create 节点端点
+    // 未声明幂等键 → 先查存在性、再串行创建）。`feishuNodeCreationStartedAt`
+    // 非空说明上一次执行已经落过"即将外呼"标记但本次重跑时 `feishuDocId`
+    // 仍为空——外呼真实结果未知（可能已成功但崩溃在持久化之前，也可能从未
+    // 真正发出）。此时先用 `listAllChildren`（docs/20:27 VERIFIED 只读端点）
+    // 核对父目录下是否已存在上次调用真实创建的节点，命中则直接绑定，
+    // 不二次调用 `createNode()`，从根上消灭崩溃窗口内的孤儿节点。
+    let objectToken: string;
+    const recoveredNode = item.feishuNodeCreationStartedAt
+      ? (await wiki.listAllChildren({
+          spaceId: config.wikiSpaceId,
+          parentNodeToken: config.taskFolderNodeToken,
+        })).find((node) => isMatchingRecoveredNode(node, data.title))
+      : undefined;
+
+    if (recoveredNode) {
+      objectToken = recoveredNode.objectToken;
+    } else {
+      // 两阶段提交第一阶段：外呼之前先落本地标记（durable、先于外部调用）。
+      // 若本次执行在外呼发出前就崩溃，下次重跑会命中上面的存在性核对分支，
+      // `listAllChildren` 查不到匹配节点（飞书侧确实未收到请求），安全地
+      // 落到这里重新创建，不产生任何风险。
+      item.feishuNodeCreationStartedAt = new Date();
+      await this.knowledgeItems.save(item);
+
+      const node = await wiki.createNode({
+        spaceId: config.wikiSpaceId,
+        parentNodeToken: config.taskFolderNodeToken,
+        nodeType: "origin",
+        objectType: "docx",
+        title: data.title,
+      });
+      if (node.objectType !== "docx") {
+        throw new Error("Feishu Wiki node did not create a Docx object");
+      }
+      objectToken = node.objectToken;
     }
 
     if (data.blocks.length > 0) {
-      const document = await docx.getDocument(node.objectToken);
+      const document = await docx.getDocument(objectToken);
       await docx.createTextChildren({
         documentId: document.documentId,
         revisionId: document.revisionId,
@@ -89,8 +129,8 @@ export class FeishuWriteProcessor extends WorkerHost {
       });
     }
 
-    item.feishuDocId = node.objectToken;
+    item.feishuDocId = objectToken;
     await this.knowledgeItems.save(item);
-    return { feishuDocId: node.objectToken };
+    return { feishuDocId: objectToken };
   }
 }

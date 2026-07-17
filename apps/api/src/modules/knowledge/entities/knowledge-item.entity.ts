@@ -63,6 +63,18 @@ export class KnowledgeItem {
   @Column({ type: "varchar", length: 100, nullable: true })
   feishuDocId!: string | null;
 
+  /**
+   * G47 幂等标记：`../queue/feishu-write.processor.ts` 在调用
+   * `FeishuWikiClient.createNode()`（飞书 Wiki v2 create 节点端点官方未声明
+   * 幂等键，见《文档20》第26行 VERIFIED 结论）**之前**落此时间戳（两阶段提交
+   * 第一阶段）。worker 崩溃重放时，若本字段非空但 `feishuDocId` 仍为空，说明
+   * 上一次执行"可能已经真实调用过飞书"但结果未知，processor 据此触发
+   * `listAllChildren()` 存在性核对而非盲目重建，避免崩溃窗口内产生孤儿 Wiki
+   * 节点。`feishuDocId` 一旦写入即short-circuit（本字段随之不再被读取）。
+   */
+  @Column({ type: "timestamptz", nullable: true })
+  feishuNodeCreationStartedAt!: Date | null;
+
   /** 系统侧摘要，正文以飞书文档为准，不在系统内重复存全文（《数据模型》§9.1）。 */
   @Column({ type: "text", nullable: true })
   contentSummary!: string | null;
