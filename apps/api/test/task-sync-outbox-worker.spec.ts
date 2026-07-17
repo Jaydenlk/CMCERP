@@ -1047,6 +1047,13 @@ describe("TaskSync durable Outbox worker (real PostgreSQL, Redis and HTTP)", () 
       );
       if (repaired) {
         repairedCount += 1;
+        // G55-B：worker 处于 pause(true)（不 drain）但 concurrency:2 的 autorun
+        // poll loop 仍可能在 recovery.runOnce() 刚把 job 灌入队列的同一时刻抢先
+        // moveToActive，导致此处immediate读到"active"而非稳定态"waiting"——纯
+        // 观测竞态，非产品逻辑问题。用 waitFor 等到目标态稳定出现再断言，退出
+        // 条件仍是断言本身的目标值"waiting"，超时即 throw（fail），不放宽为
+        // "非active即可"、不改期望值。
+        await waitFor(async () => (await repaired.getState()) === "waiting");
         expect(await repaired.getState()).toBe("waiting");
       }
     }
