@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 import { DataSource, QueryFailedError, type QueryRunner } from "typeorm";
 import { AddTaskSyncIncidentNotificationRule1783330000000 } from "../src/migrations/1783330000000-add-task-sync-incident-notification-rule";
 
+const TARGET_MIGRATION_TIMESTAMP = 1783330000000;
+
 function databaseUrl(): string {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
   const raw = readFileSync(resolve(__dirname, "../../../.env"), "utf8");
@@ -71,6 +73,36 @@ function textValues(rows: unknown, key: string): string[] {
   });
 }
 
+function migrationTimestamp(migration: DataSource["migrations"][number]): number {
+  const name = migration.name ?? migration.constructor.name;
+  const timestamp = Number.parseInt(name.slice(-13), 10);
+  if (!Number.isSafeInteger(timestamp)) {
+    throw new Error(`Migration ${name} does not end with a timestamp`);
+  }
+  return timestamp;
+}
+
+function retainMigrationsThrough(
+  dataSource: DataSource,
+  targetTimestamp: number,
+): void {
+  const historicalChain = dataSource.migrations.filter(
+    (migration) => migrationTimestamp(migration) <= targetTimestamp,
+  );
+  if (
+    !historicalChain.some(
+      (migration) => migrationTimestamp(migration) === targetTimestamp,
+    )
+  ) {
+    throw new Error(`Target migration ${targetTimestamp} was not discovered`);
+  }
+  dataSource.migrations.splice(
+    0,
+    dataSource.migrations.length,
+    ...historicalChain,
+  );
+}
+
 describe("TaskSync incident notification migration (real PostgreSQL historical chain)", () => {
   jest.setTimeout(120_000);
 
@@ -95,6 +127,7 @@ describe("TaskSync incident notification migration (real PostgreSQL historical c
       logging: false,
     });
     await database.initialize();
+    retainMigrationsThrough(database, TARGET_MIGRATION_TIMESTAMP);
     await database.runMigrations({ transaction: "all" });
     runner = database.createQueryRunner();
     await runner.connect();

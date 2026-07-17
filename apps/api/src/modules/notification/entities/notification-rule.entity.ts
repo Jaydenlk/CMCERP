@@ -38,7 +38,8 @@ export type NotificationTriggerEvent =
   | "duty_shift"
   | "daily_digest"
   | "remind_report_to_requester"
-  | "task_sync_incident";
+  | "task_sync_incident"
+  | "task_sync_report";
 
 export const NOTIFICATION_TRIGGER_EVENTS: readonly NotificationTriggerEvent[] = [
   "task_dispatched",
@@ -56,6 +57,7 @@ export const NOTIFICATION_TRIGGER_EVENTS: readonly NotificationTriggerEvent[] = 
   "daily_digest",
   "remind_report_to_requester",
   "task_sync_incident",
+  "task_sync_report",
 ];
 
 /**

@@ -6,6 +6,7 @@ import { DataSource, QueryFailedError, type QueryRunner } from "typeorm";
 import { ALL_ENTITIES } from "../src/entities";
 import { TaskSyncOutboxExecutionError } from "../src/modules/task-sync/task-sync-outbox-contracts";
 import { TaskSyncOutboxStore } from "../src/modules/task-sync/task-sync-outbox.store";
+import { seedInitialTaskSyncCandidateRun } from "../test-support/task-sync-reconciliation-fixture";
 
 interface SeededOutbox {
   readonly taskId: string;
@@ -183,10 +184,7 @@ describe("TaskSyncOutboxStore (real PostgreSQL)", () => {
       `INSERT INTO "task_sync_bindings" ("id", "taskId") VALUES ($1, $2)`,
       [bindingId, taskId],
     );
-    await dataSource.query(
-      `INSERT INTO "sync_runs" ("id", "bindingId", "scope", "source") VALUES ($1, $2, 'full', 'system')`,
-      [runId, bindingId],
-    );
+    await seedInitialTaskSyncCandidateRun(dataSource, { bindingId, runId });
     await dataSource.query(
       `INSERT INTO "sync_outbox" (
         "id", "bindingId", "runId", "generation", "desiredPatch", "operation",

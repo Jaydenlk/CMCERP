@@ -30,6 +30,7 @@ import { TaskSyncIncidentRecipientsService } from "../src/modules/task-sync/task
 import { TaskSyncIncidentService } from "../src/modules/task-sync/task-sync-incident.service";
 import { TaskSyncOutboxStore } from "../src/modules/task-sync/task-sync-outbox.store";
 import { TaskSyncTerminalFailureSinkService } from "../src/modules/task-sync/task-sync-terminal-failure.sink";
+import { seedInitialTaskSyncCandidateRun } from "../test-support/task-sync-reconciliation-fixture";
 
 function databaseUrl(): string {
   if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
@@ -334,11 +335,7 @@ describe("TaskSyncIncidentService (real PostgreSQL + local HTTP)", () => {
       `INSERT INTO "task_sync_bindings" ("id", "taskId") VALUES ($1, $2)`,
       [bindingId, taskId],
     );
-    await dataSource.query(
-      `INSERT INTO "sync_runs" ("id", "bindingId", "scope", "source")
-       VALUES ($1, $2, 'full', 'system')`,
-      [runId, bindingId],
-    );
+    await seedInitialTaskSyncCandidateRun(dataSource, { bindingId, runId });
     await dataSource.query(
       `INSERT INTO "sync_outbox" (
         "id", "bindingId", "runId", "generation", "desiredPatch", "operation",

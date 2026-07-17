@@ -160,6 +160,9 @@ function extractTextContent(content: string): string | undefined {
 export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(FeishuEventSubscriber.name);
   private wsClient: WSClient | undefined;
+  private shuttingDown = false;
+  private wsReadyPromise: Promise<void> | undefined;
+  private resolveWsReady: (() => void) | undefined;
 
   constructor(
     private readonly adapter: FeishuAdapter,
@@ -180,11 +183,25 @@ export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
     this.start(appId, appSecret);
   }
 
-  onModuleDestroy(): void {
-    this.wsClient?.close();
+  async onModuleDestroy(): Promise<void> {
+    this.shuttingDown = true;
+    const wsClient = this.wsClient;
+    if (!wsClient) {
+      return;
+    }
+    wsClient.close({ force: true });
+    await this.wsReadyPromise;
+    wsClient.close({ force: true });
+    this.wsClient = undefined;
+    this.wsReadyPromise = undefined;
+    this.resolveWsReady = undefined;
   }
 
   private start(appId: string, appSecret: string): void {
+    this.shuttingDown = false;
+    this.wsReadyPromise = new Promise<void>((resolve) => {
+      this.resolveWsReady = resolve;
+    });
     // 对齐官方长连接示例（README.zh.md:625-648）与用户确认跑通的参照实现
     // （PrismV3 `_start_ws_listener()`）：`EventDispatcher` 不传
     // `encryptKey`/`verificationToken`——长连接模式下 SDK 自带的逐事件签名
@@ -208,7 +225,18 @@ export class FeishuEventSubscriber implements OnModuleInit, OnModuleDestroy {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
 
-    this.wsClient = new WSClient({ appId, appSecret });
+    this.wsClient = new WSClient({
+      appId,
+      appSecret,
+      onReady: () => {
+        this.resolveWsReady?.();
+        if (this.shuttingDown) {
+          this.wsClient?.close({ force: true });
+          this.wsClient = undefined;
+        }
+      },
+      onError: () => this.resolveWsReady?.(),
+    });
     this.wsClient.start({ eventDispatcher: dispatcher }).catch((error: unknown) => {
       this.logger.error(
         `[feishu] 长连接启动失败: ${error instanceof Error ? error.message : String(error)}`,

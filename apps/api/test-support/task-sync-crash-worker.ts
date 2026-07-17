@@ -14,6 +14,10 @@ import {
   TASK_SYNC_TERMINAL_FAILURE_SINK,
   type TaskSyncTerminalFailureSink,
 } from "../src/modules/task-sync/task-sync-terminal-failure.sink";
+import {
+  TASK_SYNC_SUCCESS_SINK,
+  type TaskSyncSuccessSink,
+} from "../src/modules/task-sync/task-sync-success.sink";
 
 class CrashWorkerTerminalFailureSink implements TaskSyncTerminalFailureSink {
   reportTerminalFailure(): Promise<void> {
@@ -21,6 +25,16 @@ class CrashWorkerTerminalFailureSink implements TaskSyncTerminalFailureSink {
   }
 
   reconcileMissedTerminalFailures(): Promise<number> {
+    return Promise.resolve(0);
+  }
+}
+
+class CrashWorkerSuccessSink implements TaskSyncSuccessSink {
+  reportSuccessfulSettlement(): Promise<void> {
+    throw new Error("Crash worker must not reach successful settlement reporting");
+  }
+
+  reconcileMissedSuccessfulRuns(): Promise<number> {
     return Promise.resolve(0);
   }
 }
@@ -105,6 +119,10 @@ async function main(): Promise<void> {
         terminalFailureSinkProvider: {
           provide: TASK_SYNC_TERMINAL_FAILURE_SINK,
           useValue: new CrashWorkerTerminalFailureSink(),
+        },
+        successSinkProvider: {
+          provide: TASK_SYNC_SUCCESS_SINK,
+          useValue: new CrashWorkerSuccessSink(),
         },
       }),
     ],
