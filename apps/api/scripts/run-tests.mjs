@@ -241,6 +241,26 @@ if (callerSuppliedTestPathPattern) {
   // 的进程终止时机（jest-cli `readResultsAndExit()`：`code` 由
   // `result.success` 在调用 forceExit 前已经算好），不影响任何测试的
   // pass/fail 判定、不掩盖任何真实断言失败，纯粹是"结果已定、别再挂着"。
+  //
+  // TODO(G64 跟进)：`test-support/safe-testing-module.ts` 的
+  // `createSafeTestingModule()` 已经把上面 4 个 spec 里的 health.spec.ts /
+  // task-sync-command-port.spec.ts / c4-file-binding.spec.ts /
+  // privacy-sweep.spec.ts，以及另外两个直接冷启动 `TaskSyncModule`（经
+  // `NotificationModule`→`ImGatewayModule` 间接拿到同一个
+  // `FeishuEventSubscriber`）的 task-sync-reconciliation.integration.spec.ts /
+  // task-sync-run-finalizer.integration.spec.ts，共 6 个泄漏源改成
+  // `overrideProvider` 成 noop（单文件 `timeout 90 --runInBand` 验证 EXIT=0，
+  // 且真实飞书 WS SDK 日志从有到无，证据见 wt/g64/DELIVERY-G64.md）。
+  // 但 `G55_INTEGRATION_SPECS`（上方清单）里还有至少 3 个同样真启
+  // `AppModule`、同样未 override 的 spec 未纳入本轮修复范围：
+  //   - src/modules/bot/delegation/delegation-cross-user-injection.spec.ts
+  //   - src/modules/task-sync/task-sync-worker-app-wiring-closed.spec.ts
+  //   - src/modules/task-sync/task-sync-worker-app-wiring-enabled.spec.ts
+  // 这三个文件仍是裸 `Test.createTestingModule({ imports: [AppModule] })`，
+  // 理论上仍会触发同一个 WSClient 残留句柄。在它们也切换到
+  // `createSafeTestingModule()` 并做同等单文件验证之前，**不要去掉
+  // --forceExit**——现在去掉大概率会让整段集成跑重新挂起（未验证，因为
+  // 验证需要跑完整集成段，G64 任务范围明确排除了这个会卡很久的全量跑）。
   await runLeaf([`${TEST_PATH_PATTERNS_FLAG}=${G55_INTEGRATION_REGEX}`, "--runInBand", "--forceExit"]);
 } else {
   // —— 全量回归编排（父进程）：spawn 自身两段，合并 "Tests:" 汇总后统一输出。 ——
