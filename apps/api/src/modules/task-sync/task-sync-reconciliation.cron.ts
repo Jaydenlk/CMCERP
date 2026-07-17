@@ -32,8 +32,44 @@
 // `TaskSyncReconciliationBatchService.runFullReconciliation()`
 // 内部（PostgreSQL advisory lock，见该文件头部注释），本选项是免费的第二
 // 层防线，不是本卡 mutation 测试要验证的对象。
+//
+// S5 审计返修（"零外呼默认关"门禁，见 DELIVERY-S5-GATING.md）：
+// `runFullReconciliation()` 内部 `sweepActiveBindings()` 对每个 active
+// binding 都经 `TaskSyncService.reconcileBinding()` → 唯一调用者
+// `TaskSyncObservationService.observe()` 真调飞书
+// `docx.readDocumentBody()`/`bitable.getRecord()`（GET），批次收尾又无
+// 条件 `notifyAdmins()` 走真 `NotificationService` 发飞书卡片——全仓
+// grep 确认 `runFullReconciliation`/`reconcileBinding`/`observe` 三者
+// 在生产代码里都只有唯一调用者，链路严格是
+// `handleCron()` → `runFullReconciliation()` → `runLocked()` →
+// `sweepActiveBindings()` → `reconcileOneBinding()` →
+// `taskSyncService.reconcileBinding()` → `observations.observe()`（外加
+// `runLocked()` 结尾同级的 `notifyAdmins()`）。因此把门禁卡在本方法
+// 最前面、未启用直接 `return`，等价于同时保证三者零调用，不需要在
+// `TaskSyncReconciliationBatchService` 内部另开一道门禁（该服务的
+// advisory lock/防重入/sweep 逻辑已审计判定 correct，不在本次改动
+// 范围，本次只加这一层入口级 gating）。
+//
+// 开关选择：复用 S6 生产 composition 已有的 `TASK_SYNC_WORKER_ENABLED`
+// （`resolveTaskSyncWorkerEnabled()`，见 `config/external-integrations.ts`
+// 该函数头部注释），未新增独立开关。理由：(1) 该开关默认关闭且**刻意
+// 未登记进 `.env.example`**（`.env.example` 的 `TASK_SYNC_*` 条目只有
+// `TASK_SYNC_TIMEZONE`/`TASK_SYNC_CRON`/`TASK_SYNC_OUTBOX_*` 几项，独缺
+// 这一个）——这个"默认关、连模板文件都不给"的既定姿态与本卡"默认零
+// 飞书外呼"的硬要求完全同构，复用即继承这条已验证过的纪律，不需要为
+// 新开关重新审一遍同样的默认值/校验风格。(2) 语义上，对账 cron 产出的
+// `sync_outbox` 行最终要靠同一个 `TASK_SYNC_WORKER_ENABLED` 打开的
+// `TaskSyncWorkerModule` 才会被真正处理并写回飞书（见
+// `task-sync-worker-production.composition.ts`）——worker 关闭时对账
+// 照常跑，只会不断读飞书、把 `sync_outbox` 行堆积在没有消费者的队列
+// 里，价值有限；把整条 task-sync 特性收在同一个开关下，符合"未联调前
+// 整个特性都不碰真飞书"的系统铁律，也避免运维需要记两个默认关闭的
+// 开关才能确认"今晚零外呼"。若未来对账与 worker 需要独立启停（例如
+// 只想跑对账报表、不想真写回），届时再拆分为独立
+// `TASK_SYNC_RECONCILIATION_ENABLED` 不迟，当前没有这个需求。
 import { Injectable, Logger } from "@nestjs/common";
 import { Cron, CronExpression } from "@nestjs/schedule";
+import { resolveTaskSyncWorkerEnabled } from "../../config/external-integrations";
 import { TaskSyncReconciliationBatchService } from "./task-sync-reconciliation-batch.service";
 
 @Injectable()
@@ -50,6 +86,13 @@ export class TaskSyncReconciliationCron {
     waitForCompletion: true,
   })
   async handleCron(): Promise<void> {
+    if (!resolveTaskSyncWorkerEnabled()) {
+      this.logger.debug(
+        "[task-sync] 03:00 对账 cron 触发但 TASK_SYNC_WORKER_ENABLED 未开启，" +
+          "本轮跳过（零飞书外呼：不 observe、不 reconcileBinding、不 notifyAdmins）",
+      );
+      return;
+    }
     const result = await this.batch.runFullReconciliation({ source: "cron" });
     if (result.skipped) {
       this.logger.warn(
