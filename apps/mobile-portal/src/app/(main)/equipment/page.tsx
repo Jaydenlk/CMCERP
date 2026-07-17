@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactElement } from "react";
 import { useRouter } from "next/navigation";
-import { BigButton, Card, colors, spacing, typography } from "@mediahub/ui-mobile";
+import { BigButton, Card, colors, radius, spacing, typography } from "@mediahub/ui-mobile";
 import { readSession } from "../../../lib/session";
 import {
   EquipmentApiError,
@@ -283,10 +283,10 @@ function SuccessBanner({
         alignItems: "center",
         justifyContent: "space-between",
         gap: spacing.sm,
-        backgroundColor: "#E7F6EE",
+        backgroundColor: colors.successSurface,
         border: `1px solid ${colors.success}55`,
         color: colors.foreground,
-        borderRadius: 12,
+        borderRadius: radius.md,
         padding: `${spacing.sm}px ${spacing.md}px`,
         fontSize: typography.size.sm,
       }}

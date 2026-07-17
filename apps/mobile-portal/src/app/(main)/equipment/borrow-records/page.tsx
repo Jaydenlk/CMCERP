@@ -15,12 +15,12 @@ import { BORROW_RECORD_STATUS_LABEL, type BorrowRecordStatus } from "../../../..
 import { EquipmentPageShell, ErrorBanner, TonePill } from "../_shared";
 
 const STATUS_TONE: Record<BorrowRecordStatus, { bg: string; fg: string }> = {
-  pending_approval: { bg: "#FFF3E0", fg: colors.warning },
-  approved: { bg: "#E3F2FD", fg: colors.primary },
-  picked_up: { bg: "#E7F6EE", fg: colors.success },
+  pending_approval: { bg: colors.warningSurface, fg: colors.warning },
+  approved: { bg: colors.infoSurface, fg: colors.info },
+  picked_up: { bg: colors.successSurface, fg: colors.success },
   returned: { bg: colors.mutedSurface, fg: colors.muted },
-  overdue: { bg: "#FDECEC", fg: colors.danger },
-  rejected: { bg: "#FDECEC", fg: colors.danger },
+  overdue: { bg: colors.dangerSurface, fg: colors.danger },
+  rejected: { bg: colors.dangerSurface, fg: colors.danger },
 };
 
 /**

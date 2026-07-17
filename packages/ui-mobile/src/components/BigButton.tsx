@@ -28,7 +28,7 @@ const VARIANT_STYLE: Record<
   primary: { bg: colors.primary, fg: colors.onPrimary, border: colors.primary, elevated: true },
   secondary: {
     bg: colors.surface,
-    fg: colors.primaryDark,
+    fg: colors.muted,
     border: colors.border,
     elevated: false,
   },

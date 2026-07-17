@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { useRouter } from "next/navigation";
-import { Card, TaskCard, colors, spacing, typography } from "@mediahub/ui-mobile";
+import { Card, TaskCard, colors, radius, spacing, typography } from "@mediahub/ui-mobile";
 import type { TaskCardData, TaskCardStatus } from "@mediahub/ui-mobile";
 import { readSession } from "../../../lib/session";
 import { fetchMyTasks, TaskApiError } from "../../../lib/task-api-client";
@@ -133,7 +133,7 @@ function FilterTabs({
               flex: 1,
               minHeight: 44,
               border: `1.5px solid ${isActive ? colors.primary : colors.border}`,
-              borderRadius: 999,
+              borderRadius: radius.pill,
               backgroundColor: isActive ? colors.primary : colors.surface,
               color: isActive ? colors.onPrimary : colors.foreground,
               fontSize: typography.size.sm,
@@ -165,7 +165,17 @@ function PageShell({ children }: { children: React.ReactNode }): ReactElement {
         marginRight: "auto",
       }}
     >
-      <h1 style={{ margin: 0, fontSize: typography.size.xl, color: colors.foreground }}>我的任务</h1>
+      <h1
+        style={{
+          margin: 0,
+          fontSize: typography.size.xl,
+          fontWeight: typography.weight.bold,
+          fontFamily: typography.fontFamilyDisplay,
+          color: colors.foreground,
+        }}
+      >
+        我的任务
+      </h1>
       {children}
     </main>
   );
@@ -176,10 +186,10 @@ function Banner({ children }: { children: React.ReactNode }): ReactElement {
     <div
       role="alert"
       style={{
-        backgroundColor: "#FDECEC",
+        backgroundColor: colors.dangerSurface,
         border: `1px solid ${colors.danger}55`,
         color: colors.foreground,
-        borderRadius: 12,
+        borderRadius: radius.md,
         padding: `${spacing.sm}px ${spacing.md}px`,
         fontSize: typography.size.sm,
       }}

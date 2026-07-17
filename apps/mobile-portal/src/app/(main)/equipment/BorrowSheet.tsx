@@ -141,7 +141,7 @@ export function BorrowSheet({ equipment, onClose, onSuccess }: BorrowSheetProps)
                   padding: `0 ${spacing.md}px`,
                   borderRadius: radius.md,
                   border: `1.5px solid ${isActive ? colors.success : colors.border}`,
-                  backgroundColor: isActive ? "#E7F6EE" : colors.surface,
+                  backgroundColor: isActive ? colors.successSurface : colors.surface,
                   color: isActive ? colors.success : colors.foreground,
                   fontSize: typography.size.md,
                   fontWeight: isActive ? typography.weight.semibold : typography.weight.regular,

@@ -7,10 +7,10 @@ import type { CSSProperties, ReactElement, ReactNode } from "react";
 import { colors, radius, spacing, typography } from "@mediahub/ui-mobile";
 import { EQUIPMENT_TIER_LABEL, type EquipmentTier } from "../../../lib/mock-equipment-types";
 
-/** 设备分级的色调映射（tone 的唯一来源），供 TierBadge 与高价值申请页头部共用。 */
+/** 设备分级的色调映射（tone 的唯一来源）。 */
 export const EQUIPMENT_TIER_TONE: Record<EquipmentTier, { bg: string; fg: string; accent: string }> = {
-  low_value: { bg: "#E7F6EE", fg: colors.success, accent: colors.success },
-  high_value: { bg: "#FFF3E0", fg: colors.warning, accent: colors.warning },
+  low_value: { bg: colors.successSurface, fg: colors.success, accent: colors.success },
+  high_value: { bg: colors.warningSurface, fg: colors.warning, accent: colors.warning },
 };
 
 const TIER_FLOW_LABEL: Record<EquipmentTier, string> = {
@@ -88,7 +88,17 @@ export function EquipmentPageShell({
         minHeight: tint ? "100dvh" : undefined,
       }}
     >
-      <h1 style={{ margin: 0, fontSize: typography.size.xl, color: colors.foreground }}>{title}</h1>
+      <h1
+        style={{
+          margin: 0,
+          fontSize: typography.size.xl,
+          fontWeight: typography.weight.bold,
+          fontFamily: typography.fontFamilyDisplay,
+          color: colors.foreground,
+        }}
+      >
+        {title}
+      </h1>
       {children}
     </main>
   );
@@ -99,7 +109,7 @@ export function ErrorBanner({ children }: { children: ReactNode }): ReactElement
     <div
       role="alert"
       style={{
-        backgroundColor: "#FDECEC",
+        backgroundColor: colors.dangerSurface,
         border: `1px solid ${colors.danger}55`,
         color: colors.foreground,
         borderRadius: radius.md,
