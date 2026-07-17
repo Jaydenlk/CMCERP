@@ -5,6 +5,8 @@ import {
   resolveNotificationFeishuDeliveryConfig,
   resolveNotificationDeliveryRuntimeConfig,
   resolveTaskSyncWorkerConfig,
+  resolveTaskSyncWorkerEnabled,
+  TASK_SYNC_WORKER_ENABLED_ENV,
 } from "./external-integrations";
 
 const VALID_ENV: NodeJS.ProcessEnv = {
@@ -445,6 +447,65 @@ describe("resolveTaskSyncWorkerConfig", () => {
         TASK_SYNC_OUTBOX_EXECUTION_TIMEOUT_SECONDS: "105",
       }).executionTimeoutSeconds,
     ).toBe(105);
+  });
+});
+
+describe("resolveTaskSyncWorkerEnabled", () => {
+  // Task4F-S6：这是系统第一次真的向飞书发起写请求的总开关。风险不对称
+  // （见 `external-integrations.ts` 该函数头部注释）——默认关闭必须可证，
+  // 缺省/空值/未设置一律 false，只有大小写不敏感的显式 "true" 才算开启，
+  // 任何其他非空值一律拒绝启动（不是静默当 false）。
+
+  it("defaults to false when the env var is not set at all", () => {
+    const env: NodeJS.ProcessEnv = {};
+    expect(resolveTaskSyncWorkerEnabled(env)).toBe(false);
+  });
+
+  it("defaults to false when the env var is present but blank", () => {
+    expect(
+      resolveTaskSyncWorkerEnabled({ [TASK_SYNC_WORKER_ENABLED_ENV]: "" }),
+    ).toBe(false);
+    expect(
+      resolveTaskSyncWorkerEnabled({ [TASK_SYNC_WORKER_ENABLED_ENV]: "   " }),
+    ).toBe(false);
+  });
+
+  it.each(["true", "True", "TRUE", " true "])(
+    "treats %j as enabled (case-insensitive, trims whitespace)",
+    (raw) => {
+      expect(
+        resolveTaskSyncWorkerEnabled({ [TASK_SYNC_WORKER_ENABLED_ENV]: raw }),
+      ).toBe(true);
+    },
+  );
+
+  it.each(["false", "False", "FALSE", " false "])(
+    "treats %j as explicitly disabled",
+    (raw) => {
+      expect(
+        resolveTaskSyncWorkerEnabled({ [TASK_SYNC_WORKER_ENABLED_ENV]: raw }),
+      ).toBe(false);
+    },
+  );
+
+  it.each(["1", "0", "yes", "no", "on", "off", "TRUE!", "enabled"])(
+    "rejects any non true/false value %j instead of silently defaulting to false",
+    (raw) => {
+      expect(() =>
+        resolveTaskSyncWorkerEnabled({ [TASK_SYNC_WORKER_ENABLED_ENV]: raw }),
+      ).toThrow(TASK_SYNC_WORKER_ENABLED_ENV);
+    },
+  );
+
+  it("reads from process.env by default when no env argument is given", () => {
+    const ambient = process.env[TASK_SYNC_WORKER_ENABLED_ENV];
+    try {
+      delete process.env[TASK_SYNC_WORKER_ENABLED_ENV];
+      expect(resolveTaskSyncWorkerEnabled()).toBe(false);
+    } finally {
+      if (ambient === undefined) delete process.env[TASK_SYNC_WORKER_ENABLED_ENV];
+      else process.env[TASK_SYNC_WORKER_ENABLED_ENV] = ambient;
+    }
   });
 });
 

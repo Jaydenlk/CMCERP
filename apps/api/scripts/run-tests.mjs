@@ -115,6 +115,8 @@ const G55_INTEGRATION_SPECS = [
   "src/modules/notification/announcement-delivery/announcement-delivery-crash.spec.ts",
   "src/modules/recruitment/recruitment-batch-token.store.integration.spec.ts",
   "src/modules/task/task-batch-token.store.integration.spec.ts",
+  "src/modules/task-sync/task-sync-worker-app-wiring-closed.spec.ts", // (2) 4F/S6：真 AppModule 冷启动（默认关闭态，静态 import，依赖 ambient DATABASE_URL/REDIS_URL 同 health.spec.ts）
+  "src/modules/task-sync/task-sync-worker-app-wiring-enabled.spec.ts", // (1)+(2) 4F/S6：直连 DATABASE_URL/REDIS_URL（new DataSource 查 sync_outbox 计数、new Redis 扫 key）+ 真 AppModule 冷启动（TASK_SYNC_WORKER_ENABLED=true 态，动态 import 避开 hoisting）
   "src/provider-contracts/openapi-generator.spec.ts", // (2) spawnSync 子进程跑 generate-openapi.js，内部 NestFactory.create(AppModule) 真连同一份共享 PG/Redis
   "test/c4-file-binding.spec.ts", // (2) 真启 AppModule + 真实本地 Postgres（getDataSourceToken 真 DataSource）；仅 REDIS_CLIENT 换 ioredis-mock，真实争抢点=共享 PG
   "test/feishu-write-worker-restart.integration.spec.ts",

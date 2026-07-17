@@ -105,13 +105,17 @@ async function executeWithTimeout(
 //     `pg-pool.ts`/`docker-compose.prod.yml` 头注释引用的同一基准），
 //     供几十人规模使用；
 //   - 本 worker 每个 job 按接口契约设计为 I/O 密集型（`executor.execute()`
-//     的入参/出参形状即 `TaskSyncOutboxExecutionPort`，预期未来接飞书/GLM
-//     等外部 Provider API；但该 worker 目前只在测试里通过
-//     `TaskSyncWorkerModule.register()` 装配自定义 executor，`app.module.ts`
-//     从未接线，没有生产 `TaskSyncOutboxExecutionPort` 实现，当前不实际
-//     发生任何外呼），中间穿插少量 PostgreSQL 短事务（`claimOne`/
-//     `settleSuccess`/`settleFailure`），预期不占满 CPU，属于"等待 I/O 时
-//     可以处理另一个 job"的典型场景；
+//     的入参/出参形状即 `TaskSyncOutboxExecutionPort`，接飞书 Provider API；
+//     2026-07-17 Task4F-S6 更新：生产 `TaskSyncOutboxExecutionPort` 实现
+//     `task-sync-feishu.executor.ts`（S2 落地）现已可通过
+//     `app.module.ts` 的 `TASK_SYNC_WORKER_ENABLED` 环境变量开关接线（见
+//     `task-sync-worker-production.composition.ts`），但**默认关闭**
+//     （缺省/非 "true" 即关，`resolveTaskSyncWorkerEnabled()`）——本条注释
+//     写下时的原始结论"当前不实际发生任何外呼"在默认配置下依然成立，只有
+//     运维显式设置该环境变量为 "true" 后才会真正发生外呼，详见
+//     `DELIVERY-4F-S6.md`/`RUNBOOK.md`），中间穿插少量 PostgreSQL 短事务
+//     （`claimOne`/`settleSuccess`/`settleFailure`），预期不占满 CPU，
+//     属于"等待 I/O 时可以处理另一个 job"的典型场景；
 //   - 与本仓库同机型、同"I/O 密集型外呼飞书"场景下已落地并经审计 PASS 的
 //     `feishu-write.processor.ts`（`FEISHU_WRITE_CONCURRENCY = 2`）取相同
 //     值，作为同类工作负载的一致基线，而非另起一个未经检验的新数字；

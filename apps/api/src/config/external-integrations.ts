@@ -356,6 +356,34 @@ export function resolveTaskSyncWorkerConfig(
   });
 }
 
+/**
+ * S6（生产 composition）开关：`TaskSyncWorkerModule` 默认关闭（缺省/空值即
+ * `false`）——挂上去即是系统第一次真的向飞书发起写请求（S2 生产 executor
+ * `task-sync-feishu.executor.ts` 生效），必须用户在场手动开启才允许生效，
+ * 见《架构》§7、`RUNBOOK.md`。
+ *
+ * 校验风格对齐本文件其余配置项（`exact()`/`boundedInteger()`）遇非法值一律
+ * 抛错拒绝启动，不采用 `DAILY_DIGEST_ENABLED`（`daily-digest.service.ts`
+ * `isDailyDigestEnabled()`）那种"非 'false' 一律视为启用"的宽松解析——那是
+ * 低风险内部任务的默认开、误配置只是多算一次每日摘要；这里是默认关、
+ * 误配置的后果是意外向真实飞书发起写请求，风险不对称，不能套用同一先例。
+ * 仅接受大小写不敏感的 `"true"`/`"false"`，其余任何非空值一律拒绝启动。
+ */
+export const TASK_SYNC_WORKER_ENABLED_ENV = "TASK_SYNC_WORKER_ENABLED";
+
+export function resolveTaskSyncWorkerEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = env[TASK_SYNC_WORKER_ENABLED_ENV];
+  if (raw === undefined || raw.trim().length === 0) return false;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true") return true;
+  if (normalized === "false") return false;
+  throw new Error(
+    `外部集成配置 ${TASK_SYNC_WORKER_ENABLED_ENV} 只允许 true 或 false`,
+  );
+}
+
 export function resolveNotificationDeliveryRuntimeConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): NotificationDeliveryRuntimeConfig {
