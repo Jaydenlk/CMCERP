@@ -64,7 +64,12 @@
 // BullMQ，文件本身不含字面量关键字，只能靠"AppModule 全量 boot"这个二级
 // 判据识别（health.spec.ts / task-sync-command-port.spec.ts /
 // c4-file-binding.spec.ts / openapi-generator.spec.ts 属此类）。全清单共
-// 23 个真实连接 spec，逐个读代码源码确认，非猜测。
+// 26 个真实连接 spec，逐个读代码源码确认，非猜测（2026-07-17 合并 Task 4F
+// S1-S3 时新增 3 个：task-sync-production-migration.spec.ts /
+// task-sync-reconciliation.integration.spec.ts /
+// task-sync-run-finalizer.integration.spec.ts；同批的
+// task-sync-feishu-executor.integration.spec.ts 逐行核实为本地 node:http
+// 模拟、不连真实 PG/Redis，判定不需要加入）。
 // ============================================================================
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -125,8 +130,15 @@ const G55_INTEGRATION_SPECS = [
   "test/task-sync-outbox-migration.spec.ts",
   "test/task-sync-outbox-store.spec.ts",
   "test/task-sync-outbox-worker.spec.ts",
+  "test/task-sync-production-migration.spec.ts", // (1) 4F/S3 R3b：直连 DATABASE_URL + `new DataSource`，真实 PG migration up/down 套件
+  "test/task-sync-reconciliation.integration.spec.ts", // (1)+(2) 4F/S1：直连 DATABASE_URL 起独立库 + AppModule getDataSourceToken() 真事务
+  "test/task-sync-run-finalizer.integration.spec.ts", // (2) 4F/S4-finalizer：AppModule + getDataSourceToken() 真 PostgreSQL（describe 标题 "real PostgreSQL"）
   "test/task-sync-snapshot-identity-migration.spec.ts",
 ];
+// 明确排除（核实过、非真实连接，不进本清单）：
+//   test/task-sync-feishu-executor.integration.spec.ts —— 4F/S2，起本地 node:http
+//   server 模拟飞书协议，全文件 grep 0 命中 DataSource/Redis/DATABASE_URL/
+//   REDIS_URL/TestingModule/AppModule，不占用共享 PG/Redis，无需串行隔离。
 
 // 把清单每个相对路径转义为可安全喂给 Jest testPathPatterns 的正则片段
 // （锚定文件结尾，转义正则元字符）。
