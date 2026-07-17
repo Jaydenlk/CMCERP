@@ -5,6 +5,7 @@ import {
   resolveNotificationFeishuDeliveryConfig,
   resolveNotificationDeliveryRuntimeConfig,
   resolveTaskSyncWorkerConfig,
+  resolveWechatIntegrationConfig,
 } from "./external-integrations";
 
 const VALID_ENV: NodeJS.ProcessEnv = {
@@ -676,5 +677,64 @@ describe("resolveNotificationDeliveryConfig", () => {
 
     expect(message).toContain("RESEND_BASE_URL");
     for (const secret of secretValues) expect(message).not.toContain(secret);
+  });
+});
+
+// W1 微信 ClawBot 网关配置解析 — 同 `resolveExternalIntegrationsConfig` 的
+// `feishuBaseUrl()` 测试哲学（生产锁定唯一已验证端点，测试环境只放行本地
+// loopback 模拟器）。
+describe("resolveWechatIntegrationConfig", () => {
+  const VALID_WECHAT_ENV: NodeJS.ProcessEnv = {
+    NODE_ENV: "production",
+    WECHAT_API_BASE_URL: "https://ilinkai.weixin.qq.com/",
+    WECHAT_TOKEN_ENCRYPTION_KEY: "wechat-test-encryption-key-base64-placeholder",
+  };
+
+  it("returns the strict typed wechat integration configuration", () => {
+    const config = resolveWechatIntegrationConfig(VALID_WECHAT_ENV);
+    expect(config.apiBaseUrl.toString()).toBe("https://ilinkai.weixin.qq.com/");
+    expect(config.tokenEncryptionKeyBase64).toBe(
+      "wechat-test-encryption-key-base64-placeholder",
+    );
+  });
+
+  it.each(["WECHAT_API_BASE_URL", "WECHAT_TOKEN_ENCRYPTION_KEY"])(
+    "rejects missing or blank %s",
+    (name) => {
+      const missing = { ...VALID_WECHAT_ENV, [name]: undefined };
+      const blank = { ...VALID_WECHAT_ENV, [name]: "   " };
+      expect(() => resolveWechatIntegrationConfig(missing)).toThrow(name);
+      expect(() => resolveWechatIntegrationConfig(blank)).toThrow(name);
+    },
+  );
+
+  it.each([undefined, "development", "production"])(
+    "rejects a non-canonical WeChat ClawBot endpoint outside test (NODE_ENV=%s)",
+    (nodeEnv) => {
+      expect(() =>
+        resolveWechatIntegrationConfig({
+          ...VALID_WECHAT_ENV,
+          NODE_ENV: nodeEnv,
+          WECHAT_API_BASE_URL: "https://example.test/",
+        }),
+      ).toThrow("WECHAT_API_BASE_URL");
+    },
+  );
+
+  it("allows only a loopback endpoint in test", () => {
+    const config = resolveWechatIntegrationConfig({
+      ...VALID_WECHAT_ENV,
+      NODE_ENV: "test",
+      WECHAT_API_BASE_URL: "http://127.0.0.1:41881/",
+    });
+    expect(config.apiBaseUrl.toString()).toBe("http://127.0.0.1:41881/");
+
+    expect(() =>
+      resolveWechatIntegrationConfig({
+        ...VALID_WECHAT_ENV,
+        NODE_ENV: "test",
+        WECHAT_API_BASE_URL: "http://example.test/",
+      }),
+    ).toThrow("WECHAT_API_BASE_URL");
   });
 });

@@ -110,6 +110,14 @@ const G55_INTEGRATION_SPECS = [
   "src/modules/notification/announcement-delivery/announcement-delivery-crash.spec.ts",
   "src/modules/recruitment/recruitment-batch-token.store.integration.spec.ts",
   "src/modules/task/task-batch-token.store.integration.spec.ts",
+  // W1（微信个人号 ClawBot 网关基建）：三个文件直连 `DATABASE_URL`
+  // （`test-support/real-db-fixtures.ts` 的 `getTestDataSource()`），覆盖绑定
+  // 唯一性/单轮询者租约的真实并发场景（`Promise.all`/`Promise.allSettled`
+  // 争抢同一张共享表），与本清单其余"真实并发争抢共享表"文件同一判据，
+  // 并行跑会互相踩脏彼此的 `TEST_MARKER` 前缀数据（已实测复现）。
+  "src/modules/im-gateway/wechat/wechat-poll-lease.service.spec.ts",
+  "src/modules/im-gateway/wechat/wechat-binding.service.spec.ts",
+  "src/modules/im-gateway/wechat/wechat-longpoll-worker.service.spec.ts",
   "src/provider-contracts/openapi-generator.spec.ts", // (2) spawnSync 子进程跑 generate-openapi.js，内部 NestFactory.create(AppModule) 真连同一份共享 PG/Redis
   "test/c4-file-binding.spec.ts", // (2) 真启 AppModule + 真实本地 Postgres（getDataSourceToken 真 DataSource）；仅 REDIS_CLIENT 换 ioredis-mock，真实争抢点=共享 PG
   "test/feishu-write-worker-restart.integration.spec.ts",

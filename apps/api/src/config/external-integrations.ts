@@ -98,8 +98,24 @@ export interface NotificationEmailDeliveryConfig {
   readonly fromEmail: string;
 }
 
+/**
+ * W1 微信 ClawBot 网关配置（docs/26 §末尾"W0 真机实测硬约束"/`wechat-api.client.ts`）。
+ * `tokenEncryptionKeyBase64` 是**唯一事实源**——本项目此前没有"加密存储第三方
+ * 长期凭据"的先例（`bot_token` 等于替成员保管其微信登录态，W-D9 精神延伸），
+ * `bot-token-cipher.ts` 采用的 AES-256-GCM 方案是本卡新引入、无既有先例可对齐，
+ * 已在 `DELIVERY-W1.md`"token 加密方式"一节标注为需 leader 复核项，不属于
+ * 静默自行发明——密钥来源仍遵循既有纪律（R4：只进 .env，不进代码/日志）。
+ */
+export interface WechatIntegrationConfig {
+  readonly apiBaseUrl: URL;
+  /** base64 编码的 32 字节 AES-256-GCM 密钥；解码与长度校验见 `bot-token-cipher.ts`。 */
+  readonly tokenEncryptionKeyBase64: string;
+}
+
 const VERIFIED_FEISHU_BASE_URL = "https://open.feishu.cn/open-apis/";
 const VERIFIED_RESEND_BASE_URL = "https://api.resend.com/";
+/** W0 真机实测确认的唯一协议端点（docs/27 §1，`ilinkai.weixin.qq.com`），非猜测。 */
+const VERIFIED_WECHAT_BASE_URL = "https://ilinkai.weixin.qq.com/";
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();
@@ -214,6 +230,32 @@ function feishuBaseUrl(env: NodeJS.ProcessEnv): string {
   return href;
 }
 
+function wechatApiBaseUrl(env: NodeJS.ProcessEnv): string {
+  const parsed = httpUrl(env, "WECHAT_API_BASE_URL");
+  const href = parsed.toString();
+  if (href === VERIFIED_WECHAT_BASE_URL) return href;
+  if (env.NODE_ENV !== "test") {
+    throw new Error(
+      "外部集成配置 WECHAT_API_BASE_URL 在非测试环境只允许已验证的微信 ClawBot 协议端点",
+    );
+  }
+  const port = Number(parsed.port);
+  if (
+    parsed.protocol !== "http:" ||
+    parsed.hostname !== "127.0.0.1" ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new Error(
+      "外部集成配置 WECHAT_API_BASE_URL 在测试环境只允许本地临时端口模拟器",
+    );
+  }
+  return href;
+}
+
 function resendBaseUrl(env: NodeJS.ProcessEnv): string {
   const parsed = httpUrl(env, "RESEND_BASE_URL");
   const href = parsed.toString();
@@ -289,6 +331,25 @@ export function resolveFeishuIntegrationConfig(
     taskFolderNodeToken: required(env, "FEISHU_TASK_FOLDER_NODE_TOKEN"),
     bitableAppToken: required(env, "FEISHU_BITABLE_APP_TOKEN"),
     bitableTableId: required(env, "FEISHU_BITABLE_TABLE_ID"),
+  });
+}
+
+/**
+ * W1 微信 ClawBot 网关配置解析。独立 env 前缀（`WECHAT_*`），不并入
+ * `resolveExternalIntegrationsConfig()`——微信通道当前仅供 `im-gateway/wechat/`
+ * 自身消费（未接入 orchestrator，见 `wechat.module.ts` 头部注释"本卡边界"），
+ * 与其余渠道混在同一配置对象里没有消费方需要，徒增无关字段（KISS）。
+ */
+export function resolveWechatIntegrationConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): WechatIntegrationConfig {
+  const baseUrlHref = wechatApiBaseUrl(env);
+  const tokenEncryptionKeyBase64 = required(env, "WECHAT_TOKEN_ENCRYPTION_KEY");
+  return Object.freeze({
+    get apiBaseUrl(): URL {
+      return new URL(baseUrlHref);
+    },
+    tokenEncryptionKeyBase64,
   });
 }
 
