@@ -1,5 +1,6 @@
 // `timetable.spec.ts` — 《任务卡》T06 验证命令/step5，覆盖《接口》§3.1.1
-// 表格全部 4 个课表端点的"正常/异常测试要点"。与 T02 的
+// 表格全部 5 个课表端点的"正常/异常测试要点"（原 4 个 T06 交付 + G63 补的
+// `GET /org/timetable/submissions`）。与 T02 的
 // `timetable-state-machine.spec.ts` 分工：T02 测实体状态机本身（危险区
 // 锚定命令 `--testPathPattern="modules/org/timetable/timetable-state-machine\.spec\.ts$"`），
 // 本文件测 REST 层行为（本任务锚定命令
@@ -10,6 +11,7 @@
 //   [3.1.1-2] PATCH /org/timetable/submissions/:id/confirm
 //   [3.1.1-3] PATCH /org/timetable/submissions/:id/flag-incorrect
 //   [3.1.1-4] GET /org/timetable/slots
+//   [3.1.1-5] GET /org/timetable/submissions（G63，docs/14 §4 G63 行）
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import { INestApplication } from "@nestjs/common";
@@ -187,7 +189,7 @@ function makeSlot(overrides: Partial<TimetableSlot> = {}): TimetableSlot {
   } as TimetableSlot;
 }
 
-describe("org/timetable 模块（《接口》§3.1.1 全部 4 端点）", () => {
+describe("org/timetable 模块（《接口》§3.1.1 全部 5 端点）", () => {
   let harness: TestHarness;
 
   afterEach(async () => {
@@ -561,6 +563,216 @@ describe("org/timetable 模块（《接口》§3.1.1 全部 4 端点）", () => 
 
       expect(res.body.data).toHaveLength(1);
       expect(res.body.data[0].unconfirmed).toBe(true);
+    });
+  });
+
+  // =====================================================================
+  // [3.1.1-5] GET /org/timetable/submissions（G63，docs/14 §4 G63 行）
+  //
+  // 权限判据同 `listSlots()`（`SELF`｜`DH+`｜`+PL` 本组，见
+  // `timetable.service.ts#listSubmissions()` 头部注释），用例结构比照上方
+  // POST 代填的 R9 三态（DH+ 放行 / 本组 PL 放行 / 非本组 PL 拒绝）。
+  // =====================================================================
+  describe("GET /org/timetable/submissions", () => {
+    it("[正常，G63 缺口①] 只传照片没时段的提交 POST 后，可通过本端点按 id 寻址找到——修复前这类提交无任何关联 TimetableSlot，GET /org/timetable/slots 永远查不到它", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+      const uploadedImage = {
+        id: randomUUID(),
+        objectKey: randomUUID(),
+        originalName: "timetable.png",
+        mimeType: "image/png",
+        sizeBytes: 2048,
+        uploaderMemberId: self.id,
+        entityType: null,
+        entityId: null,
+        createdAt: new Date(),
+      } as UploadedFile;
+      harness.db.uploadedFiles.push(uploadedImage);
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const postRes = await request(harness.app.getHttpServer())
+        .post("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          memberId: self.id,
+          submitChannel: "bot_ocr",
+          rawImageAttachment: [uploadedImage.id],
+          // 刻意不带 slots——这正是 G63 缺口①的场景：无任何关联 TimetableSlot。
+        })
+        .expect(201);
+      const submissionId = postRes.body.submission.id;
+      expect(postRes.body.slots).toHaveLength(0);
+
+      const listRes = await request(harness.app.getHttpServer())
+        .get("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      expect(listRes.body.data).toHaveLength(1);
+      expect(listRes.body.data[0].id).toBe(submissionId);
+      expect(listRes.body.data[0].confirmStatus).toBe("pending_confirmation");
+      expect(listRes.body.meta).toEqual({ page: 1, pageSize: 20, total: 1 });
+    });
+
+    it("[正常，G63 缺口②] confirmStatus=flagged_incorrect 过滤只返回该状态提交，不与 pending_confirmation/confirmed 混在一起", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+      const pending = makeSubmission({ memberId: self.id, confirmStatus: "pending_confirmation" });
+      const flagged = makeSubmission({
+        memberId: self.id,
+        confirmStatus: "flagged_incorrect",
+        correctionNote: "周五下午其实有课",
+      });
+      const confirmed = makeSubmission({
+        memberId: self.id,
+        confirmStatus: "confirmed",
+        confirmedByMemberId: self.id,
+        confirmedAt: new Date(),
+      });
+      harness.db.submissions.push(pending, flagged, confirmed);
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .query({ confirmStatus: "flagged_incorrect" })
+        .expect(200);
+
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].id).toBe(flagged.id);
+      expect(res.body.data[0].confirmStatus).toBe("flagged_incorrect");
+    });
+
+    it("[正常] 不带过滤条件时返回调用者本人全部提交，最新一条（createdAt 最大）排最前", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+      const older = makeSubmission({
+        memberId: self.id,
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+      });
+      const newer = makeSubmission({
+        memberId: self.id,
+        createdAt: new Date("2026-06-01T00:00:00Z"),
+      });
+      harness.db.submissions.push(older, newer);
+
+      const token = await issueToken(harness.jwtService, self.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+
+      expect(res.body.data.map((s: { id: string }) => s.id)).toEqual([newer.id, older.id]);
+    });
+
+    it("[异常，mutation 自证] 干事查询非本组/无代填资格成员的提交列表 → 403 FORBIDDEN_VISIBILITY，响应体不泄露目标成员任何提交数据", async () => {
+      harness = await buildTestHarness();
+      const staff = makeMember({ baseRole: "staff" });
+      const other = makeMember({ baseRole: "staff" });
+      harness.db.members.push(staff, other);
+      harness.db.submissions.push(makeSubmission({ memberId: other.id }));
+
+      const token = await issueToken(harness.jwtService, staff.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .query({ memberId: other.id });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("FORBIDDEN_VISIBILITY");
+      expect(res.body.data).toBeUndefined();
+    });
+
+    it("[正常] 部长（DH+）查询任意成员的提交列表成功", async () => {
+      harness = await buildTestHarness();
+      const deptHead = makeMember({ baseRole: "department_head" });
+      const target = makeMember({ baseRole: "staff" });
+      harness.db.members.push(deptHead, target);
+      const submission = makeSubmission({ memberId: target.id });
+      harness.db.submissions.push(submission);
+
+      const token = await issueToken(harness.jwtService, deptHead.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .query({ memberId: target.id })
+        .expect(200);
+
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].id).toBe(submission.id);
+    });
+
+    it("[正常] 项目组长查询本组当前有效成员的提交列表成功（真实 ProjectMember 联表判定）", async () => {
+      harness = await buildTestHarness();
+      const projectLeader = makeMember({ baseRole: "staff" });
+      const target = makeMember({ baseRole: "staff" });
+      harness.db.members.push(projectLeader, target);
+      const scopeProjectId = randomUUID();
+      harness.db.roleAssignments.push(
+        makeRoleAssignment({
+          memberId: projectLeader.id,
+          roleType: "project_leader",
+          scopeProjectId,
+        }),
+      );
+      harness.db.projectMembers.push(
+        makeProjectMember({ projectId: scopeProjectId, memberId: target.id }),
+      );
+      const submission = makeSubmission({ memberId: target.id });
+      harness.db.submissions.push(submission);
+
+      const token = await issueToken(harness.jwtService, projectLeader.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .query({ memberId: target.id })
+        .expect(200);
+
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].id).toBe(submission.id);
+    });
+
+    it("[异常] 项目组长查询非本组成员的提交列表 → 403 FORBIDDEN_VISIBILITY（真实联表判定：目标成员不在 ProjectMember 当前有效名单内）", async () => {
+      harness = await buildTestHarness();
+      const projectLeader = makeMember({ baseRole: "staff" });
+      const outsider = makeMember({ baseRole: "staff" });
+      harness.db.members.push(projectLeader, outsider);
+      harness.db.roleAssignments.push(
+        makeRoleAssignment({
+          memberId: projectLeader.id,
+          roleType: "project_leader",
+          scopeProjectId: randomUUID(),
+        }),
+      );
+      harness.db.submissions.push(makeSubmission({ memberId: outsider.id }));
+
+      const token = await issueToken(harness.jwtService, projectLeader.id);
+      const res = await request(harness.app.getHttpServer())
+        .get("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .query({ memberId: outsider.id });
+
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("FORBIDDEN_VISIBILITY");
+    });
+
+    it("[异常] confirmStatus 传非法枚举值 → 400 VALIDATION_FAILED", async () => {
+      harness = await buildTestHarness();
+      const self = makeMember();
+      harness.db.members.push(self);
+      const token = await issueToken(harness.jwtService, self.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .get("/org/timetable/submissions")
+        .set("Authorization", `Bearer ${token}`)
+        .query({ confirmStatus: "not-a-real-status" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("VALIDATION_FAILED");
     });
   });
 

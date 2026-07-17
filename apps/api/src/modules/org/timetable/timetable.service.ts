@@ -1,4 +1,5 @@
-// `org/timetable/` 模块核心业务逻辑 — 《接口》§3.1.1 全部 4 个端点。
+// `org/timetable/` 模块核心业务逻辑 — 《接口》§3.1.1 全部 5 个端点
+// （原 4 个 T06 交付 + G63 补的 `listSubmissions()`）。
 //
 // 危险区核对（《架构》§5 `org/timetable/` 一行 + 《任务卡》T06 禁止触碰清单，
 // 逐条对应实现位置）：
@@ -51,6 +52,13 @@ import {
 import { CreateTimetableSubmissionDto } from "./dto/create-timetable-submission.dto";
 import { FlagTimetableIncorrectDto } from "./dto/flag-timetable-incorrect.dto";
 import { ListTimetableSlotsQueryDto } from "./dto/list-timetable-slots-query.dto";
+import { ListTimetableSubmissionsQueryDto } from "./dto/list-timetable-submissions-query.dto";
+
+// G63：`GET /org/timetable/submissions` 分页默认值，照抄
+// `../../org.service.ts` `listMembers()` 既有 `DEFAULT_PAGE_SIZE`/
+// `MAX_PAGE_SIZE` 常量取值（20/100），本仓统一分页模式，不新造一套。
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
 
 export interface TimetableSubmissionView {
   id: string;
@@ -320,6 +328,54 @@ export class TimetableService {
       });
     }
     return { data };
+  }
+
+  // ---------------------------------------------------------------------
+  // GET /org/timetable/submissions（G63，docs/14 §4 G63 行）
+  //
+  // R9 可见性依据：本模块查询类端点（`GET /org/timetable/slots`，见上方
+  // `listSlots()`）既有规则是"`SELF`｜`DH+`｜`+PL`（限本组成员）"——目标
+  // 成员为本人直接放行，非本人则复用 `assertCanActOnBehalfOf()`（同一方法
+  // 已服务于 `createSubmission()` 代填与 `listSlots()` 查询两处，头部
+  // 注释已注明"代填课表与查询他人课表共用同一条'是否有权对目标成员操作'
+  // 规则"）。`GET /org/timetable/submissions` 与 `GET /org/timetable/slots`
+  // 同为"查某个成员的课表相关数据"语义，直接复用同一判据，不新造权限
+  // 规则、不收窄也不放宽。控制器层 `@VisibilityScope("SELF|DH+|+PL")`
+  // 与 `listSlots()` 逐字相同（粗粒度门），本方法内 `assertCanActOnBehalfOf()`
+  // 做细粒度判断（双重防线设计，见控制器文件头注释）。
+  // ---------------------------------------------------------------------
+
+  async listSubmissions(
+    callerId: string,
+    query: ListTimetableSubmissionsQueryDto,
+  ): Promise<{
+    data: TimetableSubmissionView[];
+    meta: { page: number; pageSize: number; total: number };
+  }> {
+    const targetMemberId = query.memberId ?? callerId;
+    if (targetMemberId !== callerId) {
+      await this.assertCanActOnBehalfOf(callerId, targetMemberId);
+    }
+
+    const where: FindOptionsWhere<TimetableSubmission> = { memberId: targetMemberId };
+    if (query.confirmStatus) where.confirmStatus = query.confirmStatus;
+
+    const submissions = await this.submissionRepo.find({ where });
+    // 最新提交排前——直接解决 G63 缺口①"只传照片没时段的提交 POST 后
+    // 找不到"：调用者不带任何过滤条件时，刚提交的那条排在第一页最前面。
+    const sorted = submissions
+      .slice()
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    const page = query.page && query.page > 0 ? query.page : 1;
+    const pageSize =
+      query.pageSize && query.pageSize > 0
+        ? Math.min(query.pageSize, MAX_PAGE_SIZE)
+        : DEFAULT_PAGE_SIZE;
+    const total = sorted.length;
+    const paged = sorted.slice((page - 1) * pageSize, (page - 1) * pageSize + pageSize);
+
+    return { data: paged.map(toSubmissionView), meta: { page, pageSize, total } };
   }
 
   // ---------------------------------------------------------------------
