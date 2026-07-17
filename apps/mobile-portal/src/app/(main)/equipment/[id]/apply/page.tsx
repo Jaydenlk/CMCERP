@@ -65,7 +65,7 @@ export default function HighValueApplyPage(): ReactElement {
 
   if (loadError) {
     return (
-      <EquipmentPageShell title="高价值设备申请" tint="#FFFBF5">
+      <EquipmentPageShell title="高价值设备申请" tint={colors.warningSurfaceTint}>
         <ErrorBanner>{loadError}</ErrorBanner>
       </EquipmentPageShell>
     );
@@ -73,7 +73,7 @@ export default function HighValueApplyPage(): ReactElement {
 
   if (!equipment) {
     return (
-      <EquipmentPageShell title="高价值设备申请" tint="#FFFBF5">
+      <EquipmentPageShell title="高价值设备申请" tint={colors.warningSurfaceTint}>
         <p style={{ color: colors.muted, fontSize: typography.size.sm }}>加载中…</p>
       </EquipmentPageShell>
     );
@@ -106,7 +106,7 @@ export default function HighValueApplyPage(): ReactElement {
   };
 
   return (
-    <EquipmentPageShell title="高价值设备申请" tint="#FFFBF5">
+    <EquipmentPageShell title="高价值设备申请" tint={colors.warningSurfaceTint}>
       <Card style={{ borderLeft: `4px solid ${colors.warning}` }}>
         <div style={{ display: "flex", flexDirection: "column", gap: spacing.xs }}>
           <span

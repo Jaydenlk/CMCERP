@@ -35,7 +35,7 @@ export function ConfirmCard({ message, onConfirm, onCancel }: ConfirmCardProps):
     maxWidth: "92%",
     borderRadius: radius.lg,
     border: `2px solid ${colors.warning}`,
-    background: "#FFF8EB",
+    background: colors.warningSurface,
     boxShadow: shadow.card,
     padding: spacing.lg,
     display: "flex",
@@ -52,7 +52,7 @@ export function ConfirmCard({ message, onConfirm, onCancel }: ConfirmCardProps):
             style={{
               fontSize: typography.size.sm,
               fontWeight: typography.weight.bold,
-              color: "#92400E",
+              color: colors.warning,
               letterSpacing: 0.3,
             }}
           >
@@ -112,7 +112,7 @@ export function ConfirmCard({ message, onConfirm, onCancel }: ConfirmCardProps):
 function TerminalCard({ tone, text }: { tone: "success" | "cancelled"; text: string }): ReactElement {
   const palette =
     tone === "success"
-      ? { bg: "#E7F6EE", border: colors.success, fg: colors.success }
+      ? { bg: colors.successSurface, border: colors.success, fg: colors.success }
       : { bg: colors.mutedSurface, border: colors.muted, fg: colors.muted };
 
   return (
@@ -150,12 +150,12 @@ function WarningIcon(): ReactElement {
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <path
         d="M12 3.5 22 20.5H2L12 3.5Z"
-        stroke="#D97706"
+        stroke={colors.warning}
         strokeWidth="1.8"
         strokeLinejoin="round"
       />
-      <path d="M12 10v4.5" stroke="#D97706" strokeWidth="1.8" strokeLinecap="round" />
-      <circle cx="12" cy="17.2" r="1" fill="#D97706" />
+      <path d="M12 10v4.5" stroke={colors.warning} strokeWidth="1.8" strokeLinecap="round" />
+      <circle cx="12" cy="17.2" r="1" fill={colors.warning} />
     </svg>
   );
 }

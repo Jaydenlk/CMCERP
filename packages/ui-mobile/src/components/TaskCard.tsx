@@ -29,11 +29,11 @@ const STATUS_LABEL: Record<TaskCardStatus, string> = {
 };
 
 const STATUS_TONE: Record<TaskCardStatus, { bg: string; fg: string }> = {
-  dispatched_pending_accept: { bg: "#FFF3E0", fg: colors.warning },
-  accepted_in_progress: { bg: "#E3F2FD", fg: colors.primary },
-  pending_review: { bg: "#EDE7F6", fg: "#6D28D9" },
-  completed: { bg: "#E7F6EE", fg: colors.success },
-  rejected: { bg: "#FDECEC", fg: colors.danger },
+  dispatched_pending_accept: { bg: colors.warningSurface, fg: colors.warning },
+  accepted_in_progress: { bg: colors.infoSurface, fg: colors.info },
+  pending_review: { bg: colors.warningSurface, fg: colors.warning },
+  completed: { bg: colors.successSurface, fg: colors.success },
+  rejected: { bg: colors.dangerSurface, fg: colors.danger },
   reassigned: { bg: colors.mutedSurface, fg: colors.muted },
   timed_out: { bg: colors.mutedSurface, fg: colors.muted },
 };

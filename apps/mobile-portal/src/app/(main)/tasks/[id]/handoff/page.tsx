@@ -125,7 +125,17 @@ function TaskSummaryCard({ task }: { task: MockTask }): ReactElement {
   return (
     <Card>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: spacing.sm }}>
-        <h1 style={{ margin: 0, fontSize: typography.size.lg, color: colors.foreground }}>{task.title}</h1>
+        <h1
+          style={{
+            margin: 0,
+            fontSize: typography.size.lg,
+            fontWeight: typography.weight.bold,
+            fontFamily: typography.fontFamilyDisplay,
+            color: colors.foreground,
+          }}
+        >
+          {task.title}
+        </h1>
       </div>
       <p style={{ margin: `${spacing.xs}px 0 0`, color: colors.muted, fontSize: typography.size.xs }}>
         {task.taskNo} · 当前阶段：{PROGRESS_STAGE_LABEL[task.progressStage].title}
@@ -316,7 +326,7 @@ function RecipientOption({
     padding: `${spacing.sm}px ${spacing.md}px`,
     borderRadius: radius.md,
     border: `1.5px solid ${selected ? colors.primary : colors.border}`,
-    backgroundColor: selected ? "#EFF6FF" : colors.surface,
+    backgroundColor: selected ? colors.primarySurface : colors.surface,
     cursor: "pointer",
     touchAction: "manipulation",
     width: "100%",

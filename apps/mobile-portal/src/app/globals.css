@@ -1,3 +1,10 @@
+/*
+ * Warm Editorial（1b 暖纸+朱红）视觉基座 —— 波G 前端视觉全量收口。
+ * 色值来源：`E:\Agent program\CMC_ERP\新项目前端功能页面\MediaHub 设计交接文档.md` §2，
+ * 与 packages/ui-mobile/src/tokens.ts 的 colors.background/foreground 逐一对应
+ * （globals.css 是宿主应用级别的最外层背景/正文色，组件级视觉由 tokens.ts 驱动，两处色值
+ * 必须保持同源，改动任一处需同步核对另一处）。
+ */
 :root {
   color-scheme: light;
 }
@@ -10,9 +17,10 @@ html,
 body {
   padding: 0;
   margin: 0;
-  background-color: #f8fafc;
-  color: #0f172a;
+  background-color: #f4eee4;
+  color: #201c16;
   font-family:
+    "Noto Sans SC",
     -apple-system,
     BlinkMacSystemFont,
     "Segoe UI",
