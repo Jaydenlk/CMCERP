@@ -24,6 +24,31 @@
 // 接入 orchestrator 是 W2/W3 的范围）。本卡也**不新建消息归档表**——docs/26
 // 原设计里没有为此单独建表的先例，KISS：一张新表要服务未来某个尚未存在的
 // 消费方，属于"以后也许会用"的预建，不在本卡新增。
+//
+// 🔴 **返修（AUDIT-W1-SOL.md B.2，gpt-5.6-sol 审计 FAIL 的真问题，已用真实
+// PG 集成测试复现并修复）**：轮询循环此前存在"重启后可能永久静默停止"的
+// 缺陷——① `claim()` 失败或循环内任意未捕获异常后**永久 `return`，无重试**；
+// ② `onModuleDestroy()`（正常优雅关闭/redeploy 路径，`main.ts` 已
+// `enableShutdownHooks()`，SIGTERM 会真的触发这个钩子）**不释放 DB 租约**。
+// 两者叠加：几乎任何一次正常的进程重启/redeploy 都可能让部分绑定的轮询
+// 永久静默停止，需要人工重新扫码才能恢复，且没有任何监控信号提示。
+// 本次修复（按 sol 给的方向落地）：
+//   1. `runLoop()` 把"抢占租约"到"处理一次 getUpdates 结果"整个迭代体包进
+//      统一 try/catch——claim 失败与任意未捕获异常都不再 `return`，而是
+//      退避重试（固定区间+随机抖动，见 `claimRetryBaseMs`/`claimRetryJitterMs`
+//      字段注释），回到循环顶部重新读取最新状态+重新抢占租约。循环现在
+//      只有两个合法退出口：绑定不再 ACTIVE（业务终态）、外部主动 abort
+//      （`stopLoopFor`/`onModuleDestroy`）。
+//   2. `onModuleDestroy()` 优雅关闭时对本进程持有的每条绑定调用
+//      `leaseService.release()`，新实例可以立即接管，不用等满 90 秒租约
+//      窗口。
+//   3. 新增 `reconcile()` 周期性扫描（`reconcileIntervalMs`，默认 20s）：
+//      找出"DB 记录 ACTIVE 但本进程没有对应轮询循环"的绑定并重新发起——
+//      兜底 claim 重试机制覆盖不到的边缘情况（如未预见的 bug 导致循环整体
+//      退出），是 sol 建议的"轻量周期性 reconciliation"安全网。
+//   4. 可观测性：连续失败达到 `LOUD_FAILURE_THRESHOLD` 次后日志从 WARN
+//      升级到 ERROR（"可能需要人工介入排查"），不再有"轮询早就挂了但只在
+//      WARN 日志里悄悄重试、没人会注意到"的静默状态。
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { Inject } from "@nestjs/common";
@@ -39,7 +64,7 @@ import { decodeWechatTokenEncryptionKey, decryptBotToken } from "./bot-token-cip
 import { MemberWechatBinding } from "./entities/member-wechat-binding.entity";
 import type { WechatInboundMessage } from "./wechat-api.client";
 import { WechatApiClient } from "./wechat-api.client";
-import { decidePollOutcome } from "./wechat-longpoll-policy";
+import { decidePollOutcome, WECHAT_TRANSIENT_ERROR_BACKOFF_MS } from "./wechat-longpoll-policy";
 import { WechatPollLeaseService } from "./wechat-poll-lease.service";
 import { WechatAdapter } from "./wechat.adapter";
 
@@ -67,6 +92,27 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
   /** 本进程实例标识，用作轮询租约的 owner 值（`WechatPollLeaseService`）。 */
   private readonly instanceId = `${process.pid}-${randomUUID()}`;
   private readonly activeLoops = new Map<string, AbortController>();
+  private reconcileTimer: ReturnType<typeof setInterval> | null = null;
+
+  /** claim() 失败/循环内未捕获异常后的重试等待基准（毫秒）——不是走 DI 的
+   * 构造参数，是普通可写实例字段：生产环境用默认值，测试可以构造后直接
+   * 覆写这两个字段跳过真实等待（见 `wechat-longpoll-worker.service.spec.ts`
+   * "自愈"用例），不需要为此新增 DI token 增加装配复杂度。固定区间+随机
+   * 抖动而非指数退避——sol："指数退避或固定间隔都可以，别惊群"，本卡规模
+   * （几十条绑定）固定区间+抖动已经足够简单且有效防止多个绑定同时到期时
+   * 的抢 claim 惊群续爬。 */
+  claimRetryBaseMs = 3_000;
+  claimRetryJitterMs = 1_000;
+
+  /** 周期性 reconciliation 扫描间隔（毫秒）——sol P0 建议"轻量周期性
+   * reconciliation"的落地，兜底 claim 重试机制覆盖不到的边缘情况。同上，
+   * 测试可直接覆写。 */
+  reconcileIntervalMs = 20_000;
+
+  /** 连续失败达到这个次数后，日志从 WARN 升级为 ERROR（"可能需要人工介入
+   * 排查"）——sol"可观测性"要求的落地：偶发失败静默重试即可，持续失败必须
+   * 有一个人能看见的信号。 */
+  private static readonly LOUD_FAILURE_THRESHOLD = 5;
 
   constructor(
     @InjectRepository(MemberWechatBinding)
@@ -100,13 +146,64 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
     for (const binding of bindings) {
       this.startLoopFor(binding.id);
     }
+    this.startReconciliationTimer();
   }
 
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
+    if (this.reconcileTimer) {
+      clearInterval(this.reconcileTimer);
+      this.reconcileTimer = null;
+    }
+    const bindingIds = [...this.activeLoops.keys()];
     for (const controller of this.activeLoops.values()) {
       controller.abort();
     }
     this.activeLoops.clear();
+    // 🔴 sol P0 修复核心之二：优雅关闭（SIGTERM/正常 redeploy，`main.ts` 已
+    // `enableShutdownHooks()`）必须释放 DB 租约，否则新实例要等满 90s 租约
+    // 窗口才能接手——叠加"claim 失败此前永久 return"的老 bug，后果就是
+    // "任何一次正常重启都可能让部分绑定永久静默停止"（AUDIT-W1-SOL.md B.2
+    // 第2条，已用真实 PG 测试复现，见 spec 文件）。`release()` 只清空自己
+    // 持有的租约（`WHERE pollerLeaseOwner = 自己`），不会误清别的 owner
+    // 刚抢到的新租约。
+    await Promise.all(
+      bindingIds.map((bindingId) =>
+        this.leaseService.release(bindingId, this.instanceId).catch((error) => {
+          this.logger.error(
+            `[wechat-longpoll] 优雅关闭释放绑定 ${bindingId} 轮询租约失败: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }),
+      ),
+    );
+  }
+
+  private startReconciliationTimer(): void {
+    this.reconcileTimer = setInterval(() => {
+      this.reconcile().catch((error) => {
+        this.logger.error(
+          `[wechat-longpoll] 周期性 reconciliation 扫描失败: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    }, this.reconcileIntervalMs);
+    // 这个 timer 本身不该是"进程还活着"的理由，不阻塞优雅退出。
+    this.reconcileTimer.unref();
+  }
+
+  /** 周期性自愈扫描（sol P0 建议的"轻量周期性 reconciliation"）：找出
+   * "DB 记录 ACTIVE 但本进程当前没有对应轮询循环"的绑定并重新发起。
+   * `startLoopFor()` 本身对已在跑的 bindingId 是幂等 no-op，这里对全部
+   * ACTIVE 绑定无脑调用一次即可，不需要额外去重逻辑（KISS）。公开方法，
+   * 供测试直接调用验证，不必等真实定时器触发。 */
+  async reconcile(): Promise<void> {
+    const bindings = await this.bindingRepo.find({ where: { status: "ACTIVE" } });
+    for (const binding of bindings) {
+      if (!this.activeLoops.has(binding.id)) {
+        this.logger.warn(
+          `[wechat-longpoll] reconciliation 发现绑定 ${binding.id} 本进程无活跃轮询循环，重新发起`,
+        );
+        this.startLoopFor(binding.id);
+      }
+    }
   }
 
   /** 幂等：同一 `bindingId` 已有本进程内循环时直接返回（进程内防重复发起，
@@ -119,8 +216,13 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
     this.activeLoops.set(bindingId, controller);
     this.runLoop(bindingId, controller.signal)
       .catch((error) => {
+        // 理论上不应该走到这里——`runLoop()` 内部已经把"claim 失败/任意
+        // 异常"统一收口成退避重试，不再对外抛错。真走到这里说明重试逻辑
+        // 自身出了意料之外的 bug；不在这里再做一次重试（避免重试逻辑本身
+        // 出错时死循环），而是记录 ERROR 留痕，交给周期性 `reconcile()`
+        // 在下一个扫描周期重新发起（安全网兜底，不是"永久静默"）。
         this.logger.error(
-          `[wechat-longpoll] 轮询循环异常退出 bindingId=${bindingId}: ${error instanceof Error ? error.message : String(error)}`,
+          `[wechat-longpoll] 轮询循环异常退出 bindingId=${bindingId}，等待下一轮 reconciliation 重新接管: ${error instanceof Error ? error.message : String(error)}`,
         );
       })
       .finally(() => {
@@ -136,65 +238,106 @@ export class WechatLongpollWorkerService implements OnApplicationBootstrap, OnMo
   }
 
   private async runLoop(bindingId: string, signal: AbortSignal): Promise<void> {
+    let consecutiveFailures = 0;
     while (!signal.aborted) {
-      const binding = await this.bindingRepo.findOne({ where: { id: bindingId } });
-      if (!binding || binding.status !== "ACTIVE") {
-        this.logger.log(`[wechat-longpoll] 绑定 ${bindingId} 已非 ACTIVE，停止轮询`);
-        return;
-      }
-
-      const claimed = await this.leaseService.claim(bindingId, this.instanceId);
-      if (!claimed) {
-        this.logger.warn(
-          `[wechat-longpoll] 绑定 ${bindingId} 轮询租约被其他实例持有，本实例放弃（单轮询者约束）`,
-        );
-        return;
-      }
-
-      if (binding.pollingPausedUntil && binding.pollingPausedUntil.getTime() > Date.now()) {
-        await sleep(binding.pollingPausedUntil.getTime() - Date.now(), signal);
-        continue; // 醒来后回到循环顶部重新读取最新状态+重新抢占租约
-      }
-
-      let botToken: string;
-      let apiBaseUrl: URL;
       try {
+        const binding = await this.bindingRepo.findOne({ where: { id: bindingId } });
+        if (!binding || binding.status !== "ACTIVE") {
+          this.logger.log(`[wechat-longpoll] 绑定 ${bindingId} 已非 ACTIVE，停止轮询`);
+          return;
+        }
+
+        const claimed = await this.leaseService.claim(bindingId, this.instanceId);
+        if (!claimed) {
+          consecutiveFailures += 1;
+          await this.retryAfterFailure(
+            bindingId,
+            "轮询租约被其他实例持有或尚未过期",
+            consecutiveFailures,
+            signal,
+          );
+          // 🔴 sol P0 修复核心之一：不再 return——回到循环顶部重新读取最新
+          // 状态 + 重新抢占租约。租约自然过期（旧实例崩溃/优雅关闭未及时
+          // 释放）后下一次重试会自动成功，无需人工介入重新扫码。
+          continue;
+        }
+        consecutiveFailures = 0; // 抢占成功，说明 DB/租约系统正常，重置失败计数
+
+        if (binding.pollingPausedUntil && binding.pollingPausedUntil.getTime() > Date.now()) {
+          await sleep(binding.pollingPausedUntil.getTime() - Date.now(), signal);
+          continue; // 醒来后回到循环顶部重新读取最新状态+重新抢占租约
+        }
+
         const config = resolveWechatIntegrationConfig();
         const key = decodeWechatTokenEncryptionKey(config.tokenEncryptionKeyBase64);
-        botToken = decryptBotToken(binding.botTokenCiphertext, key);
-        apiBaseUrl = binding.apiBaseUrl ? new URL(binding.apiBaseUrl) : config.apiBaseUrl;
+        const botToken = decryptBotToken(binding.botTokenCiphertext, key, binding.id);
+        const apiBaseUrl = binding.apiBaseUrl ? new URL(binding.apiBaseUrl) : config.apiBaseUrl;
+
+        const result = await this.apiClient.getUpdates({
+          baseUrl: apiBaseUrl,
+          botToken,
+          cursor: binding.getUpdatesCursor,
+        });
+        const decision = decidePollOutcome(result);
+
+        if (decision.kind === "stale_token") {
+          await this.bindingRepo.update(bindingId, { pollingPausedUntil: decision.pausedUntil });
+          continue;
+        }
+        if (decision.kind === "transient_error") {
+          await sleep(WECHAT_TRANSIENT_ERROR_BACKOFF_MS, signal);
+          continue;
+        }
+
+        // decision.kind === "ok"
+        for (const message of result.messages) {
+          await this.handleInboundMessage(binding.memberId, message);
+        }
+        if (result.nextCursor !== undefined && result.nextCursor !== binding.getUpdatesCursor) {
+          await this.bindingRepo.update(bindingId, { getUpdatesCursor: result.nextCursor });
+        }
+        // 官方保活姿势=零延迟立即发下一次（不 sleep），见文件头注释。
       } catch (error) {
-        this.logger.error(
-          `[wechat-longpoll] 绑定 ${bindingId} 配置/解密失败，停止轮询: ${error instanceof Error ? error.message : String(error)}`,
+        // 🔴 sol P0 修复核心之一（续）："claim 失败"之外的任意未捕获异常
+        // （配置/解密失败、getUpdates 抛错、DB/Redis 瞬时故障等）此前同样
+        // 永久 return，本次统一收口到同一条退避重试路径——循环现在只剩两个
+        // 合法退出口：绑定不再 ACTIVE（上方业务终态 return）、外部主动
+        // abort（while 条件）。不再有"静默永久停止且无人知道"的第三个出口。
+        consecutiveFailures += 1;
+        await this.retryAfterFailure(
+          bindingId,
+          `未捕获异常: ${error instanceof Error ? error.message : String(error)}`,
+          consecutiveFailures,
+          signal,
         );
-        return;
       }
-
-      const result = await this.apiClient.getUpdates({
-        baseUrl: apiBaseUrl,
-        botToken,
-        cursor: binding.getUpdatesCursor,
-      });
-      const decision = decidePollOutcome(result);
-
-      if (decision.kind === "stale_token") {
-        await this.bindingRepo.update(bindingId, { pollingPausedUntil: decision.pausedUntil });
-        continue;
-      }
-      if (decision.kind === "transient_error") {
-        await sleep(2_000, signal);
-        continue;
-      }
-
-      // decision.kind === "ok"
-      for (const message of result.messages) {
-        await this.handleInboundMessage(binding.memberId, message);
-      }
-      if (result.nextCursor !== undefined && result.nextCursor !== binding.getUpdatesCursor) {
-        await this.bindingRepo.update(bindingId, { getUpdatesCursor: result.nextCursor });
-      }
-      // 官方保活姿势=零延迟立即发下一次（不 sleep），见文件头注释。
     }
+  }
+
+  private async retryAfterFailure(
+    bindingId: string,
+    reason: string,
+    consecutiveFailures: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    this.reportRetryableFailure(bindingId, reason, consecutiveFailures);
+    await sleep(this.computeClaimRetryDelayMs(), signal);
+  }
+
+  private computeClaimRetryDelayMs(): number {
+    return this.claimRetryBaseMs + Math.floor(Math.random() * Math.max(this.claimRetryJitterMs, 1));
+  }
+
+  private reportRetryableFailure(bindingId: string, reason: string, consecutiveFailures: number): void {
+    if (consecutiveFailures >= WechatLongpollWorkerService.LOUD_FAILURE_THRESHOLD) {
+      this.logger.error(
+        `[wechat-longpoll] 绑定 ${bindingId} 轮询已连续失败 ${consecutiveFailures} 次（最近一次: ${reason}），已自动退避重试但长期未恢复，可能需要人工介入排查`,
+      );
+      return;
+    }
+    this.logger.warn(
+      `[wechat-longpoll] 绑定 ${bindingId} 轮询本轮失败（第 ${consecutiveFailures} 次，${reason}），退避后自动重试`,
+    );
   }
 
   private async handleInboundMessage(memberId: string, message: WechatInboundMessage): Promise<void> {

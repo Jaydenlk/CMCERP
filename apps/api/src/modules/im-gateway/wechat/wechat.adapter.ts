@@ -97,7 +97,7 @@ export class WechatAdapter implements ImChannelAdapter {
     try {
       const config = resolveWechatIntegrationConfig();
       const key = decodeWechatTokenEncryptionKey(config.tokenEncryptionKeyBase64);
-      botToken = decryptBotToken(binding.botTokenCiphertext, key);
+      botToken = decryptBotToken(binding.botTokenCiphertext, key, binding.id);
     } catch (error) {
       this.logger.error(
         `[wechat] 解密 bot_token 失败，bindingId=${binding.id}: ${error instanceof Error ? error.message : String(error)}`,

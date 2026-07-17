@@ -12,6 +12,7 @@
 //   - `revoke(bindingId, memberId)`：只能撤销自己名下 `ACTIVE` 绑定。
 import { ConflictException, Injectable, Logger } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
+import { randomUUID } from "node:crypto";
 import { Repository } from "typeorm";
 import { notFound } from "../../auth/http-error.util";
 import { resolveWechatIntegrationConfig } from "../../../config/external-integrations";
@@ -169,7 +170,13 @@ export class WechatBindingService {
   }): Promise<MemberWechatBinding> {
     const config = resolveWechatIntegrationConfig();
     const key = decodeWechatTokenEncryptionKey(config.tokenEncryptionKeyBase64);
-    const ciphertext = encryptBotToken(params.botToken, key);
+    // bindingId 提前生成（而非交给 DB `gen_random_uuid()` 默认值）：AAD 绑定
+    // （sol 加密定案"AAD 绑定记录标识，防密文跨记录调换"，见 `bot-token-
+    // cipher.ts` 头部注释）要求加密时就已经知道这条记录最终的主键，提前生成
+    // 后显式塞进 insert 行——TypeORM 对已赋值的 `@PrimaryGeneratedColumn` 会
+    // 原样落库，不会被 DB 默认值覆盖。
+    const bindingId = randomUUID();
+    const ciphertext = encryptBotToken(params.botToken, key, bindingId);
     const now = new Date();
 
     return this.bindingRepo.manager.transaction(async (manager) => {
@@ -187,6 +194,7 @@ export class WechatBindingService {
       );
 
       const row = manager.create(MemberWechatBinding, {
+        id: bindingId,
         memberId: params.memberId,
         wechatUserId: params.wechatUserId,
         botTokenCiphertext: ciphertext,

@@ -4,8 +4,14 @@
 //   2. -14 处理：绝不清空/删除 `botTokenCiphertext`，只写冷却截止时间。
 //   3. 单轮询者：租约被占用时不发起 `getUpdates`（真实 PG 租约，非假装）。
 //   4. 群聊消息丢弃 + 消息去重（同一 messageId 只处理一次）。
+//
+// 🔴 返修（AUDIT-W1-SOL.md B.2，sol 审计 FAIL 的真问题）：另外补了 4 条覆盖
+// "轮询循环无自愈"修复的测试——mutation 靶点（自愈重试）、onModuleDestroy
+// 释放租约、reconcile() 安全网、可观测性升级日志。见 `wechat-longpoll-
+// worker.service.ts` 文件头"返修"注释与 `DELIVERY-W1.md` 返修节。
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
+import { Logger } from "@nestjs/common";
 import { DataSource, Repository } from "typeorm";
 import type { MessageDedupStore } from "../message-dedup.store";
 import { encryptBotToken } from "./bot-token-cipher";
@@ -93,10 +99,15 @@ describe("WechatLongpollWorkerService（编排骨架，真实 PG 租约/游标�
 
   async function createActiveBinding(overrides: Partial<MemberWechatBinding> = {}): Promise<string> {
     const member = await createTestMember(dataSource);
+    // bindingId 提前生成——加密时要传 AAD（= bindingId，见 `bot-token-
+    // cipher.ts`"AAD 绑定记录标识"返修），提前生成后显式塞进 insert 行，
+    // TypeORM 对已赋值的 `@PrimaryGeneratedColumn` 会原样落库。
+    const bindingId = overrides.id ?? randomUUID();
     const row = bindingRepo.create({
+      id: bindingId,
       memberId: member.id,
       wechatUserId: `${TEST_MARKER}-wechatuser-${randomUUID()}`,
-      botTokenCiphertext: encryptBotToken("plaintext-bot-token", TEST_ENCRYPTION_KEY_BUF),
+      botTokenCiphertext: encryptBotToken("plaintext-bot-token", TEST_ENCRYPTION_KEY_BUF, bindingId),
       apiBaseUrl: null,
       status: "ACTIVE",
       getUpdatesCursor: "",
@@ -256,5 +267,95 @@ describe("WechatLongpollWorkerService（编排骨架，真实 PG 租约/游标�
     await wait(100);
 
     expect(apiClient.calls).toHaveLength(0);
+  });
+
+  describe("返修：轮询自愈（AUDIT-W1-SOL.md B.2，sol 审计 FAIL 的真问题）", () => {
+    it("[核心/mutation 靶点] 自愈：claim 首次失败（模拟旧实例未释放的、即将过期的租约）不再永久停止，退避重试后自动接管（sol P0 复现，已修）", async () => {
+      const bindingId = await createActiveBinding();
+      // 模拟"旧实例异常终止/优雅关闭未及时释放租约"：手工把租约设成一个
+      // 已不存在的旧 owner 持有、很快过期（不用真的等生产 90s 窗口，缩短
+      // 到 300ms 验证自愈逻辑本身，不是在测真实时长）。
+      await bindingRepo.update(bindingId, {
+        pollerLeaseOwner: "dead-old-instance",
+        pollerLeaseExpiresAt: new Date(Date.now() + 300),
+      });
+
+      const apiClient = new FakeApiClient();
+      const worker = buildWorker({ apiClient, dedup: new FakeDedupStore(), adapter: new FakeAdapter() });
+      // 测试专用退避参数（生产默认 3~4s，测试没必要真等那么久——这两个字段
+      // 是普通可写实例字段，不走 DI，见类字段注释）。
+      worker.claimRetryBaseMs = 100;
+      worker.claimRetryJitterMs = 50;
+
+      worker.startLoopFor(bindingId);
+      await wait(1500); // 远超租约过期窗口(300ms)+重试间隔(100~150ms)
+      await worker.stopLoopFor(bindingId);
+
+      // 掏空前（旧代码）：claim 首次失败后永久 return，apiClient.getUpdates
+      // 恒为 0 次，租约永远停留在 dead-old-instance 名下。
+      // 掏空后（本次修复）：租约过期后重试必然成功，至少发起过一次
+      // getUpdates，且新实例已接管租约（owner 不再是旧实例）。
+      expect(apiClient.calls.length).toBeGreaterThan(0);
+      const row = await bindingRepo.findOneByOrFail({ id: bindingId });
+      expect(row.pollerLeaseOwner).not.toBe("dead-old-instance");
+    });
+
+    it("[核心/mutation 靶点] onModuleDestroy 优雅关闭必须释放 DB 轮询租约（sol P0 复现根因之二：不释放会让新实例白等满 90s 租约窗口才能接手，叠加 claim 失败此前永久 return 的老 bug，后果就是'重启后永久静默'）", async () => {
+      const bindingId = await createActiveBinding();
+      const apiClient = new FakeApiClient();
+      const worker = buildWorker({ apiClient, dedup: new FakeDedupStore(), adapter: new FakeAdapter() });
+
+      worker.startLoopFor(bindingId);
+      await wait(150); // 确认已经真的抢到了租约（不是还没跑到第一次 claim）
+
+      let row = await bindingRepo.findOneByOrFail({ id: bindingId });
+      expect(row.pollerLeaseOwner).not.toBeNull(); // 前提条件：租约确实被本实例持有
+
+      await worker.onModuleDestroy(); // 模拟 SIGTERM/正常 redeploy 的优雅关闭路径（main.ts 已 enableShutdownHooks()）
+
+      row = await bindingRepo.findOneByOrFail({ id: bindingId });
+      // 掏空前（旧代码）：onModuleDestroy 只 abort 内存里的 controller，
+      // 从不调用 leaseService.release()，这里仍会是本实例的 owner。
+      expect(row.pollerLeaseOwner).toBeNull();
+      expect(row.pollerLeaseExpiresAt).toBeNull();
+    });
+
+    it("[核心] reconcile()：发现 ACTIVE 绑定但本进程无活跃轮询循环时重新发起（周期性自愈扫描安全网，sol P0 建议）", async () => {
+      const bindingId = await createActiveBinding();
+      const apiClient = new FakeApiClient();
+      const worker = buildWorker({ apiClient, dedup: new FakeDedupStore(), adapter: new FakeAdapter() });
+
+      // 故意不调用 startLoopFor——模拟"这条绑定的循环因为某种原因（如
+      // activeLoops 与 DB 状态短暂失步）在本进程里就是没有对应的轮询循环
+      // 在跑"，reconcile() 应该主动发现并补上。
+      await worker.reconcile();
+      await wait(150);
+      await worker.stopLoopFor(bindingId);
+
+      expect(apiClient.calls.length).toBeGreaterThan(0); // reconcile 成功重新发起了轮询
+    });
+
+    it("[正常] 持续无法抢占租约（长期无人释放）时日志升级为 ERROR（可观测性：不能只在 WARN 里静默重试，sol'可观测'要求的落地）", async () => {
+      const bindingId = await createActiveBinding();
+      const otherLease = new WechatPollLeaseService(bindingRepo);
+      await otherLease.claim(bindingId, "other-process-owner-long-lived"); // 90s 内不会过期
+
+      const apiClient = new FakeApiClient();
+      const worker = buildWorker({ apiClient, dedup: new FakeDedupStore(), adapter: new FakeAdapter() });
+      worker.claimRetryBaseMs = 20;
+      worker.claimRetryJitterMs = 5;
+
+      const errorSpy = jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+      try {
+        worker.startLoopFor(bindingId);
+        await wait(300); // ~20~25ms 一次重试，至少 5 次失败才能跨过 LOUD_FAILURE_THRESHOLD
+        await worker.stopLoopFor(bindingId);
+
+        const loudCalls = errorSpy.mock.calls.filter((args) => String(args[0]).includes("可能需要人工介入排查"));
+        expect(loudCalls.length).toBeGreaterThan(0);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
   });
 });

@@ -163,9 +163,91 @@ W0 已实测确认的送达不确定性（详见 `wechat-api.client.ts`/`wechat.
 
 ## 11. 需 leader 拍板的事项
 
-1. **token 加密方案（第 3 节）**：AES-256-GCM，本项目首个"数据库加密存储外部长期凭据"先例，请确认方案本身或指出应对齐的既有/未来通用密钥管理基建。
+1. **token 加密方案（第 3 节）**：AES-256-GCM，本项目首个"数据库加密存储外部长期凭据"先例——**已提交 gpt-5.6-sol 定案，结论=保持核心密码学参数不变，加 keyId+版本前缀与 AAD 绑定，见第 13 节**。
 2. 无其余阻塞项——W-D1（`wechat_personal` 命名）已按用户此前确认沿用；W-D2/W-D3（风险分级/跨通道确认架构）已被 docs/26 末尾"职责切分"整体消除（微信侧只读+聊天两条规则，写操作指路飞书，本卡不涉及）。
+3. **轮询循环无自愈（sol 审计 FAIL 项）——已修，见第 13 节**：不再是"登记风险交 leader 拍板是否接受"，是已经关闭的问题。
 
 ## 12. 明确排除（下一张卡范围）
 
 W2（ERP 全量只读查询接入 orchestrator）、W3（生活场景通用 AI + 额度闸）——均依赖本卡已建成的 `WechatAdapter`/`MemberWechatBinding`/长轮询骨架，但本卡不实现对话逻辑，`WechatAdapter.onEvent()` 目前无任何 handler 注册。
+
+## 13. 返修记录（对抗审计 `AUDIT-W1-SOL.md`，gpt-5.6-sol FAIL 一项，已修）
+
+审计结论：本地六项实证 + 专项清单全 PASS，唯一升级为 FAIL 的真问题是"轮询循环无自愈"（sol 用真实 PG 集成测试复现）。本节记录返修内容，按审计者要求"审计者不亲自修，返修另派"，本次由返修工程师按 sol 给的方向落地。
+
+### 13.1 自愈机制怎么修的（`wechat-longpoll-worker.service.ts`）
+
+**根因（审计 B.2 已确认）**：① `runLoop()` 里 `claim()` 失败或任意未捕获异常后**永久 `return`，无重试**；② `onModuleDestroy()`（正常优雅关闭/redeploy 路径，`main.ts` 已 `enableShutdownHooks()`，SIGTERM 会真的触发这个钩子）**不释放 DB 租约**。两者叠加：任何一次正常重启都可能让部分绑定的轮询永久静默停止，需人工重扫才能恢复，且没有任何监控信号提示。
+
+**修复（按 sol 给的方向落地，四点）**：
+
+1. **claim 失败/异常 → 退避重试，不再永久 return**：`runLoop()` 把"抢占租约→处理一次 `getUpdates` 结果"整个迭代体包进统一 `try/catch`。claim 失败与循环内任意未捕获异常（配置/解密失败、`getUpdates` 抛错、DB/Redis 瞬时故障等）都不再让循环退出，而是记录一次失败计数、退避等待（固定区间 3~4 秒 + 随机抖动，避免多个绑定同时到期时的惊群续爬——sol："指数退避或固定间隔都可以，别惊群"）后回到循环顶部重新读取最新状态 + 重新抢占租约。循环现在只剩两个合法退出口：绑定不再 `ACTIVE`（业务终态）、外部主动 `abort`（`stopLoopFor`/`onModuleDestroy`）。退避参数（`claimRetryBaseMs`/`claimRetryJitterMs`）是普通可写实例字段，不走 DI——测试可以构造后直接覆写跳过真实等待。
+2. **`onModuleDestroy()` 释放 DB 租约**：优雅关闭时对本进程持有的每条绑定调用 `leaseService.release()`，新实例可以立即接管，不用等满 90 秒租约窗口。方法签名改为 `async onModuleDestroy(): Promise<void>`（`main.ts` 已 `enableShutdownHooks()`，Nest 会 await 这个 Promise 再真正退出）。
+3. **轻量周期性 reconciliation**：新增 `reconcile()`（默认每 20 秒一次，`reconcileIntervalMs` 可覆写），扫描"DB 记录 `ACTIVE` 但本进程没有对应轮询循环"的绑定并重新 `startLoopFor()`——兜底 claim 重试机制覆盖不到的边缘情况（如未预见的 bug 导致循环整体退出、`activeLoops` 与 DB 状态短暂失步），是 sol 建议的"轻量周期性 reconciliation"安全网。`onApplicationBootstrap()` 启动时开一次定时器，`onModuleDestroy()` 清理。
+4. **可观测性**：连续失败达到 5 次后日志从 `WARN` 升级为 `ERROR`（"可能需要人工介入排查"），不再有"轮询早就挂了但只在 WARN 日志里静默重试、没人会注意到"的状态。
+
+**mutation 自证（实改→跑→验红→还原，两条独立验证）**：
+
+- 掏空自愈重试（`claim` 失败分支临时改回旧代码的永久 `return`）→ 重跑 `wechat-longpoll-worker.service.spec.ts`：`Tests: 2 failed, 9 passed, 11 total`（返修节新增的"自愈"mutation 靶点测试 + "可观测性升级日志"测试双双变红）→ `git diff` 确认改动仅限该处 → 还原 → 重跑 `11 passed, 11 total`。
+- 掏空 `onModuleDestroy()` 的租约释放（改回旧代码"只 abort 内存 controller，不调用 `release()`"）→ 重跑同一 spec：`Tests: 1 failed, 10 passed, 11 total`（"onModuleDestroy 优雅关闭必须释放 DB 轮询租约"测试变红，`pollerLeaseOwner` 断言从 `null` 收到本实例 id）→ 还原 → 重跑 `11 passed, 11 total`。
+
+**真实场景验证**：`wechat-longpoll-worker.service.spec.ts` 新增的自愈测试用真实 PG——预置一条 `ACTIVE` 绑定，手工把 `pollerLeaseOwner`/`pollerLeaseExpiresAt` 设成"旧实例持有、300ms 后过期"（模拟 `onModuleDestroy()` 未释放租约的真实历史行为），起一个新 `WechatLongpollWorkerService` 调 `startLoopFor()`，等待远超过期窗口的时长后断言 `apiClient.getUpdates` 确实被调用过、且租约 owner 不再是旧实例——直接对应审计 B.2 用真实 PG 复现的那条测试场景，本次证明"修复后同样的场景会自愈"。另有一条 `onModuleDestroy` 真实释放租约的测试、一条 `reconcile()` 安全网测试。
+
+**真 boot 验证**（本次返修新做，非转述）：`tsc -p tsconfig.json` 全新构建 → 注入 `.env`（`unset WECHAT_TOKEN_ENCRYPTION_KEY` 避免真调微信 API）→ `node dist/main.js`（真 PG/Redis）→ 日志确认 `WechatModule` DI 正常装配、四条路由挂载、worker 因缺 key 正确跳过真实长轮询、`Nest application successfully started`；随后 `kill -TERM` 触发 `main.ts` 已启用的 `enableShutdownHooks()` 优雅关闭路径（本次修改的 `async onModuleDestroy()` 真实被调用），进程在 3 秒内干净退出，日志中无任何 `Error`/`unhandled rejection`——确认新的异步生命周期钩子未引入启动或关闭期崩溃。
+
+### 13.2 加密返修：keyId+版本前缀 + AAD 绑定记录标识（`bot-token-cipher.ts`）
+
+sol 加密方案定案（第 3 节已记录）：**保持** AES-256-GCM / 12 字节随机 IV / 16 字节 authTag 三个核心密码学参数不变（sol 明确反对改计数器 IV、反对 HKDF 派生 IV、反对上 KMS/HSM——当前规模不需要）。本次按 sol"现在加零迁移成本"的建议顺手加了两点：
+
+1. **keyId+格式版本号前缀**：落库格式由裸 base64 blob 改为 `wtk1:<keyId>:<base64 iv||authTag||ciphertext>`。`CURRENT_BOT_TOKEN_KEY_ID`（当前值 `k1`）先是常量占位——本卡没有多 key 并存/自动轮换机制（sol：几十条数据规模不需要建），真正需要轮换时往这个值查表拿密钥材料属于那时候再加的范围；现在只保证格式里已经留了位置，避免以后要为旧数据补一层兼容解析（库内目前应无旧格式数据，本卡与首次上线同批，未落地生产）。`decryptBotToken()` 遇到未知 keyId 直接判定不可解密，不静默用当前唯一 key 硬解。
+2. **AAD 绑定记录标识**：`encryptBotToken(plainToken, key, aad)` / `decryptBotToken(blob, key, aad)` 新增第三个必填参数 `aad`——W1 里传的是 `MemberWechatBinding.id`。`setAAD()` 把密文与它所属的具体数据库行绑定死，挡住 sol 指出的攻击面："攻击者已拿到 DB 写权限（不需要密钥）时，把 A 记录的密文复制粘贴到 B 记录，此前解密仍会成功但拿到的是 A 的真实 token，冒充 B 使用"；AAD 不匹配时 GCM 认证标签校验在 `decipher.final()` 直接抛错。三个调用方全部改造：
+   - `wechat-binding.service.ts` `completeBind()`：bindingId 提前用 `randomUUID()` 生成（不再依赖 DB `gen_random_uuid()` 默认值），加密时用它做 AAD，同一个值显式塞进 `manager.create({ id: bindingId, ... })`——TypeORM 对已赋值的 `@PrimaryGeneratedColumn` 会原样落库，不会被 DB 默认值覆盖。
+   - `wechat.adapter.ts` `sendMessage()` / `wechat-longpoll-worker.service.ts` `runLoop()`：绑定行已从 DB 读出，直接传 `binding.id`。
+3. （低优先，顺手做）`authTagLength: 16` 在 `createCipheriv`/`createDecipheriv` 显式声明；`decodeWechatTokenEncryptionKey()` 加了 base64 字符集正则校验（sol 本地核实过 `Buffer.from(garbage, "base64")` 在 Node 里不一定抛异常，此前只靠长度校验兜底，这里补一层更直接的拦截）——sol 判定这两条本身不是漏洞，只是"配置校验体验"级，未为它单独 STOP，一并做掉。
+
+**mutation 自证（实改→跑→验红→还原）**：把 `encryptBotToken`/`decryptBotToken` 的 `setAAD()` 调用临时改成忽略调用方传入的 `aad`、改用固定占位值 → 重跑 `bot-token-cipher.spec.ts`：`Tests: 1 failed, 11 passed, 12 total`（"AAD 绑定记录标识：同密钥、不同 AAD…解密必须失败"测试变红——把 A 记录的密文用 B 的 AAD 解密，掏空后"成功"吐出了 A 的明文，正是 sol 指出的跨记录调换攻击场景）→ 还原 → 重跑 `12 passed, 12 total`。
+
+### 13.3 实测全量数（返修后，如实报，替代第 8 节旧基线）
+
+```
+node "E:\Agent program\CMC_ERP\scripts\gates.mjs" \
+  --mod "bot-token-cipher\.spec\.ts$" --expect 12 \
+  --mod "wechat-longpoll-policy\.spec\.ts$" --expect 5 \
+  --mod "wechat-api\.client\.spec\.ts$" --expect 15 \
+  --mod "wechat-poll-lease\.service\.spec\.ts$" --expect 7 \
+  --mod "wechat-binding\.service\.spec\.ts$" --expect 11 \
+  --mod "wechat-longpoll-worker\.service\.spec\.ts$" --expect 11 \
+  --mod "wechat\.adapter\.spec\.ts$" --expect 13 \
+  --mod "wechat-binding\.controller\.spec\.ts$" --expect 9 \
+  --mod "external-integrations\.spec\.ts$" --expect 117 \
+  --regress-min 1935
+```
+
+```
+[gates] ✅ lint(api) — exit=0
+[gates] ✅ tsc --noEmit — exit=0
+[gates] ✅ 锚定 bot-token-cipher\.spec\.ts$ (≥12) — Tests: 12 passed, 12 total
+[gates] ✅ 锚定 wechat-longpoll-policy\.spec\.ts$ (≥5) — Tests: 5 passed, 5 total
+[gates] ✅ 锚定 wechat-api\.client\.spec\.ts$ (≥15) — Tests: 15 passed, 15 total
+[gates] ✅ 锚定 wechat-poll-lease\.service\.spec\.ts$ (≥7) — Tests: 7 passed, 7 total
+[gates] ✅ 锚定 wechat-binding\.service\.spec\.ts$ (≥11) — Tests: 11 passed, 11 total
+[gates] ✅ 锚定 wechat-longpoll-worker\.service\.spec\.ts$ (≥11) — Tests: 11 passed, 11 total
+[gates] ✅ 锚定 wechat\.adapter\.spec\.ts$ (≥13) — Tests: 13 passed, 13 total
+[gates] ✅ 锚定 wechat-binding\.controller\.spec\.ts$ (≥9) — Tests: 9 passed, 9 total
+[gates] ✅ 锚定 external-integrations\.spec\.ts$ (≥117) — Tests: 117 passed, 117 total
+[gates] ✅ 全量回归(≥1935) — Tests: 0 failed, 0 skipped, 1956 passed, 1956 total
+
+GATES_RESULT_JSON:{"pass":true, ...}
+```
+
+**基线如实报**：本次返修在原 1948（审计确认基线）的基础上新增 8 条测试（`bot-token-cipher.spec.ts` 8→12，AAD/格式前缀/未知 keyId 三条；`wechat-longpoll-worker.service.spec.ts` 7→11，自愈 mutation 靶点/onModuleDestroy 释放租约/reconcile 安全网/可观测性升级日志四条），全量回归 **1956/1956**，0 failed，0 skipped，无 flaky（与审计 A.5 记录的那条 `task-sync-outbox-worker.spec.ts` 无关文件 flake 本次未复现，同一次跑全绿）。
+
+迁移真验（无新增/修改迁移文件，K 仍为 1，确认不受返修影响）：
+```
+node "E:\Agent program\CMC_ERP\scripts\verify-migration.mjs" --root <worktree> --reverts 1
+MIGVERIFY_RESULT_JSON:{"pass":true,"reverts":1,...}（36 迁移全 up → revert #1 → re-up 全绿）
+```
+
+### 13.4 返修范围确认（铁律自查）
+
+只碰 `im-gateway/wechat/` 目录内文件（`bot-token-cipher.ts`+`.spec.ts`、`wechat-binding.service.ts`、`wechat.adapter.ts`+`.spec.ts`、`wechat-longpoll-worker.service.ts`+`.spec.ts`，共 7 个文件）+ 本 `DELIVERY-W1.md`；未碰 `feishu/`/`dingtalk/`/`wecom/`/其它波次任何文件；未新增/修改迁移文件；keyId 格式改动经确认库内目前应无旧格式数据（本卡尚未合并 dev/未上线生产），本次是硬切新格式，不需要兼容解析层。
