@@ -1,6 +1,7 @@
-// `org/timetable/` 模块 HTTP 路由 — 《接口》§3.1.1 全部 4 个课表端点。
+// `org/timetable/` 模块 HTTP 路由 — 《接口》§3.1.1 全部 5 个课表端点
+// （原 4 个 T06 交付 + G63 补的 `GET /org/timetable/submissions`）。
 //
-// 红线核对（《任务卡》T06"每个写操作端点标注 @VisibilityScope"）：4 个方法
+// 红线核对（《任务卡》T06"每个写操作端点标注 @VisibilityScope"）：全部方法
 // 逐一标注，权限表达式逐字抄自《接口》§3.1.1 表格"权限"列，未做任何收窄/
 // 放宽改写。`SELF` token 在 `VisibilityGuard` 层对任意已登录成员放行（粗
 // 粒度判断，见该文件头部注释"双重防线设计"），"是否真的是本人/是否有代填
@@ -29,6 +30,7 @@ import { UuidParamPipe } from "../../../common/pipes/uuid-param.pipe";
 import { CreateTimetableSubmissionDto } from "./dto/create-timetable-submission.dto";
 import { FlagTimetableIncorrectDto } from "./dto/flag-timetable-incorrect.dto";
 import { ListTimetableSlotsQueryDto } from "./dto/list-timetable-slots-query.dto";
+import { ListTimetableSubmissionsQueryDto } from "./dto/list-timetable-submissions-query.dto";
 
 interface AuthenticatedRequest {
   user: AuthenticatedUser;
@@ -80,5 +82,18 @@ export class TimetableController {
     @Query() query: ListTimetableSlotsQueryDto,
   ) {
     return this.timetableService.listSlots(req.user.memberId, query);
+  }
+
+  // G63（docs/14 §4 G63 行）：补齐 `TimetableSubmission` 唯一的读端点，
+  // 权限表达式与上方 `listSlots()` 逐字相同——本模块查询类端点既有
+  // 规则（细粒度判断见 `timetable.service.ts#listSubmissions()` 头部
+  // 注释）。
+  @Get("submissions")
+  @VisibilityScope("SELF|DH+|+PL")
+  listSubmissions(
+    @Req() req: AuthenticatedRequest,
+    @Query() query: ListTimetableSubmissionsQueryDto,
+  ) {
+    return this.timetableService.listSubmissions(req.user.memberId, query);
   }
 }
