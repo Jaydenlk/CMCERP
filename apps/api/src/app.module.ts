@@ -42,6 +42,18 @@
 //    随 `PrivacyModule` 的 `providers` 一并生效，应用启动时自动 ensure
 //    `DataRetentionConfig(timetable)` 默认行（若尚不存在），不需要本文件
 //    另行处理。
+//
+// Task4F-S6（系统级任务代理生产 composition，docs/18/docs/22 编号；
+// RUNBOOK.md 历史上部分小节误标"S5"，以 docs/22 为准）：本文件顶部第一句
+// "本文件与 main.ts 是全仓唯一有权改动本文件的任务范围"描述的是 TASM 任务
+// 当时的专属边界，S6 由 leader 明确派工要求接线 `TaskSyncWorkerModule`（见
+// DELIVERY-4F-S6.md），在此追加一条获得同等授权的改动。新增内容只有两处：
+// 下方 `isTaskSyncWorkerEnabled` 判定 + `persistenceImports` 数组末尾条件
+// 追加 `buildProductionTaskSyncWorkerModule(...)`，不改动本文件其余任何
+// 既有装配逻辑。默认关闭（`TASK_SYNC_WORKER_ENABLED` 缺省/非 "true" 即关，
+// 见 `config/external-integrations.ts` `resolveTaskSyncWorkerEnabled()`）
+// ——这是系统第一次真的向飞书发起写请求的开关，必须用户在场手动开启，详见
+// `RUNBOOK.md` 与 `DELIVERY-4F-S6.md`。
 import { Module } from "@nestjs/common";
 import { ScheduleModule } from "@nestjs/schedule";
 import { TypeOrmModule } from "@nestjs/typeorm";
@@ -69,12 +81,17 @@ import { AnnouncementModule } from "./modules/announcement/announcement.module";
 import { FilesModule } from "./modules/files/files.module";
 import { LandingModule } from "./modules/landing/landing.module";
 import { TaskSyncModule } from "./modules/task-sync/task-sync.module";
+import { buildProductionTaskSyncWorkerModule } from "./modules/task-sync/task-sync-worker-production.composition";
 import { PublicModule } from "./modules/public/public.module";
 import {
   PG_POOL_CONNECTION_TIMEOUT_MS,
   PG_POOL_IDLE_TIMEOUT_MS,
   resolvePgPoolMax,
 } from "./config/pg-pool";
+import {
+  resolveTaskSyncWorkerConfig,
+  resolveTaskSyncWorkerEnabled,
+} from "./config/external-integrations";
 
 const isPersistenceConfigured =
   Boolean(process.env.DATABASE_URL) && Boolean(process.env.REDIS_URL);
@@ -100,6 +117,31 @@ if (!isPersistenceConfigured) {
       "（Auth/Org/Privacy 三模块与定时清理 RetentionCleanupCron 均不可用）。" +
       "生产环境下此为配置错误：生产部署时必须配置 DATABASE_URL 与 REDIS_URL（见《架构》§7 必填项）。" +
       "是否 fail-fast 由 T44 部署卡决策，本文件当前仅做降级提示，不做启动阻断。",
+  );
+}
+
+// S6（生产 composition）：默认 false（缺省/任何非 "true" 一律关闭，见
+// `resolveTaskSyncWorkerEnabled()` 的拒绝式解析——非法值直接抛错拒绝启动，
+// 不是静默当作 false）。一次性顶层求值，与上方 `isPersistenceConfigured`
+// 同样的机制——`@Module()` 装饰器参数只在类声明时求值一次，之后不会重新
+// 判断。`TaskSyncWorkerModule` 依赖 `TaskSyncModule`/`FeishuModule`/真实
+// `DataSource`（见 `task-sync-worker-production.composition.ts`），三者都
+// 只在 `isPersistenceConfigured` 为真时存在，所以本开关即使被设为 true，
+// 也只在下方 `persistenceImports` 的持久化分支内生效；`isPersistenceConfigured`
+// 为 false 时（回退最小装配）本开关的值不产生任何影响，见下方两条 warn
+// 分支覆盖"开关开了但装不上"与"开关开了且真的装上了"两种情形。
+const isTaskSyncWorkerEnabled = resolveTaskSyncWorkerEnabled();
+if (isTaskSyncWorkerEnabled && !isPersistenceConfigured) {
+  console.warn(
+    "[app.module] TASK_SYNC_WORKER_ENABLED=true，但 DATABASE_URL/REDIS_URL 未同时配置，" +
+      "TaskSyncWorkerModule 本次未装配，不会产生任何飞书外呼。" +
+      "生产环境须同时配置持久化环境变量与本开关才能真正启用，见《架构》§7、RUNBOOK.md。",
+  );
+} else if (isTaskSyncWorkerEnabled) {
+  console.warn(
+    "[app.module] TASK_SYNC_WORKER_ENABLED=true：TaskSyncWorkerModule 已真实装配，" +
+      "系统将开始向飞书发起真实写请求（S2 生产 executor task-sync-feishu.executor.ts 生效）。" +
+      "确认这是预期的人工在场联调场景；如需关闭，将该环境变量设为 false 或移除后重启进程即可。",
   );
 }
 
@@ -189,6 +231,18 @@ const persistenceImports = isPersistenceConfigured
       // 不可变，docs/17 §2 批次2）：与 ANN-1/C-4 同一提前接线约定——本卡
       // 派工要求真机验收（真 boot 后 401/403/200/publish 单一 published/
       // <script> body 400），提前接线自证真实 DI 装配。
+      //
+      // Task4F-S6（系统级任务代理生产 composition）：与上方各条不同，本条
+      // *默认不生效*——`isTaskSyncWorkerEnabled` 默认 false，下面这个数组
+      // 元素展开为空数组，`TaskSyncWorkerModule` 不出现在编译后的 imports
+      // 里（不是"装了但不启动"，是压根不构造这个 DynamicModule，
+      // `TaskSyncFeishuExecutor`/BullMQ Worker/Queue 全部不实例化，零外呼）。
+      // 只有 `TASK_SYNC_WORKER_ENABLED=true` 时才会调用
+      // `resolveTaskSyncWorkerConfig()` 解析真实 Redis/租约/重试配置并装配
+      // 生产 executor，见 `task-sync-worker-production.composition.ts`。
+      ...(isTaskSyncWorkerEnabled
+        ? [buildProductionTaskSyncWorkerModule(resolveTaskSyncWorkerConfig())]
+        : []),
     ]
   : [];
 

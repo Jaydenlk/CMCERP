@@ -245,17 +245,30 @@ docker compose -f docker-compose.prod.yml exec -T api node -e "
 docker compose -f docker-compose.prod.yml exec -T redis redis-cli --scan --pattern "bull:feishu-writes:*" | Select-Object -First 20
 
 # ⚠️ TaskSync Outbox 的 BullMQ 层（TaskSyncOutboxWorker/TaskSyncWorkerModule）
-# 本次核实（2026-07-16）**尚未在任何生产装配点调用** `TaskSyncWorkerModule.
-# register()`（全仓 grep 只有 apps/api/test/ 下的测试文件调用，apps/api/src/
-# app.module.ts 未接线），且该模块要求调用方显式传入 bullPrefix（非默认
-# "bull:" 前缀，见 task-sync-worker.module.ts requirePrefix()），故"生产环境
-# 下 task-sync-outbox 队列的真实 Redis key 前缀"目前无法给出确定答案——
-# 取决于 S5 阶段（docs/00 G35-G37 记录的接线计划）最终选用的 bullPrefix 值。
-# 部署到生产、真正装配好 TaskSyncWorkerModule 后，用以下命令确认实际前缀
-# 再更新本 Runbook 这一条：
-#   docker compose -f docker-compose.prod.yml exec -T redis redis-cli KEYS "*task-sync-outbox*"
-# 在此之前，"sync_outbox 表里 status=retry_wait 但迟迟不见处理"应先确认
-# TaskSyncWorkerModule 是否已随 S5 卡片实际接线部署，而非假设它已在跑。
+# 编号更正（2026-07-17，Task4F-S6 交付）：本节此前两处写"S5"，是 2026-07-16
+# 核实时的旧编号；docs/18、docs/22-建成作战地图 已把"生产 composition，
+# executor 挂 AppModule"这一步正式定为 **S6**（S5 另指夜间对账批量入口 cron，
+# 与本节内容无关），本节改用 S6。
+#
+# 现状（S6 已交付，见 DELIVERY-4F-S6.md）：`app.module.ts` 已接线
+# `buildProductionTaskSyncWorkerModule()`，由环境变量 `TASK_SYNC_WORKER_ENABLED`
+# 门控——**缺省/任何非 "true" 值即关闭**（`resolveTaskSyncWorkerEnabled()`
+# 拒绝式解析：非 true/false 直接抛错拒绝启动，不是静默当 false）。关闭时
+# `TaskSyncWorkerModule` 完全不进入编译后的 DI 图，`TaskSyncOutboxWorker`/
+# `TaskSyncOutboxQueue`/`TaskSyncFeishuExecutor` 均不会被构造，零飞书外呼；
+# 生产环境默认部署（`.env`/`docker-compose.prod.yml` 均不设置该变量）就是
+# 关闭态，需要运维显式设置为 "true" 并重启进程才会真正启用。
+#
+# bullPrefix 现已固定为 `"mediahub-task-sync"`（`task-sync-worker.constants.ts`
+# `TASK_SYNC_WORKER_BULL_PREFIX`，非默认 "bull:" 前缀，理由见该文件头注释：
+# 与 feishu-writes 队列的默认前缀区分命名空间，避免未来同一 Redis 被多环境
+# 共享时发生 key 冲突）。装配好后确认实际队列状态：
+docker compose -f docker-compose.prod.yml exec -T redis redis-cli --scan --pattern "mediahub-task-sync:*" | Select-Object -First 20
+
+# 在开启该变量之前，"sync_outbox 表里 status=retry_wait 但迟迟不见处理"是
+# 预期行为（默认关闭态下没有 worker 在跑，这不是故障）；开启步骤（须用户
+# 在场联调，这是系统第一次真的向飞书发起写请求）见 DELIVERY-4F-S6.md
+# "用户在场联调时的开启步骤"一节。
 
 # --- Resend 邮件 webhook 签名校验失败（安全相关，非零命中需要排查是否遭遇伪造请求）。
 docker compose -f docker-compose.prod.yml logs api | Select-String "resend-webhook"
