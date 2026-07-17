@@ -2031,6 +2031,10 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         parent_node_token: "folder-node",
         node_type: "origin",
         obj_type: "docx",
+        // G47 换设计：不再把业务键编码进 title（codex-56/sol 两轮审计对
+        // "按标题探测找回"方案判 FAIL，用户拍板改为崩溃后绝不自动重建、
+        // 标记 UNKNOWN 交人工调和，见 `feishu-write.processor.ts` 头部
+        // 注释）。title 就是纯展示用的原始标题，不承载任何匹配语义。
         title: "Knowledge A",
       });
       sendJson(response, 200, {
@@ -2114,8 +2118,13 @@ describe("Feishu protocol clients over a real local HTTP socket", () => {
         clientToken: "1a64b697-93c8-485a-9138-cfdbb4a463be",
       }),
     ).resolves.toEqual({ feishuDocId: "doc-created" });
-    expect(saved).toHaveLength(1);
-    expect(saved[0].feishuDocId).toBe("doc-created");
+    // G47：两阶段提交——外呼前先落 `feishuNodeCreationStartedAt` 标记（第一次
+    // save），外呼成功后落 `feishuDocId`（第二次 save）。两次 save 都发生在
+    // 同一个 item 引用上，故 `saved` 数组两个元素在 `execute()` 返回时都已是
+    // 最终 `feishuDocId="doc-created"` 状态。
+    expect(saved).toHaveLength(2);
+    expect(saved[0].feishuNodeCreationStartedAt).not.toBeNull();
+    expect(saved[1].feishuDocId).toBe("doc-created");
     const paths = simulator.requests.map((request) => new URL(request.url, "http://simulator").pathname);
     expect(paths.filter((path) => path.includes("/wiki/v2/spaces/get_node"))).toHaveLength(1);
     expect(paths.filter((path) => path.endsWith("/wiki/v2/spaces/space-a/nodes"))).toHaveLength(1);

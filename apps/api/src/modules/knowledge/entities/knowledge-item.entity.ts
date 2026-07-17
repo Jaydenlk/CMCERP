@@ -63,6 +63,35 @@ export class KnowledgeItem {
   @Column({ type: "varchar", length: 100, nullable: true })
   feishuDocId!: string | null;
 
+  /**
+   * G47 两阶段提交第一阶段标记：`../queue/feishu-write.processor.ts` 在调用
+   * `FeishuWikiClient.createNode()`（飞书 Wiki v2 create 节点端点官方未声明
+   * 幂等键，见《文档20》第26行 VERIFIED 结论）**之前**落此时间戳。
+   *
+   * G47 换设计（codex-56/sol 两轮审计 FAIL，用户拍板放弃"按标题探测找回自动
+   * 重建"）：worker 崩溃重放时，若本字段非空但 `feishuDocId` 仍为空，
+   * processor **不再**调用 `listAllChildren()` 猜测式找回、**不再**自动
+   * 二次 `createNode()`——飞书侧到底建没建无法从客户端安全判定，任何"探测
+   * 未命中就重建"都可能产生孤儿节点。这种状态直接标记 `feishuSyncUnknownAt`
+   * （见下方字段），交人工调和，永不自动猜。`feishuDocId` 一旦写入即
+   * short-circuit（本字段随之不再被读取）。
+   */
+  @Column({ type: "timestamptz", nullable: true })
+  feishuNodeCreationStartedAt!: Date | null;
+
+  /**
+   * G47 人工调和标记：`feishuNodeCreationStartedAt` 非空但 `feishuDocId`
+   * 仍为空时（worker 崩溃重放命中的不确定态，见上方字段注释），processor
+   * 落本字段时间戳并停止——不产生第二次 `createNode()` 外呼。非空表示该条目
+   * 正等待人工确认飞书侧是否已真实创建节点：已创建则人工核实 node token 后
+   * 直接绑定 `feishuDocId`（同时清空本字段）；确认未创建则清空本字段与
+   * `feishuNodeCreationStartedAt` 后人工触发重建。查询与调和步骤见
+   * `RUNBOOK.md` §6 "G47 飞书 Wiki 创建结果未知" 小节，不建后台管理页
+   * （KISS，人工调和场景低频，SQL 已足够）。
+   */
+  @Column({ type: "timestamptz", nullable: true })
+  feishuSyncUnknownAt!: Date | null;
+
   /** 系统侧摘要，正文以飞书文档为准，不在系统内重复存全文（《数据模型》§9.1）。 */
   @Column({ type: "text", nullable: true })
   contentSummary!: string | null;
