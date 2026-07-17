@@ -32,6 +32,17 @@ const MAX_DELIVERIES_PER_TICK = 1_000;
 const FEISHU_DISPATCH_CONCURRENCY = 3;
 const IN_APP_DISPATCH_CONCURRENCY = 10;
 
+/**
+ * G65：生产优雅关闭超时。`onApplicationShutdown()` 等待在飞 tick
+ * (`this.active`) 完成时的硬上限——裸 `await this.active` 在 DB/外部依赖
+ * 卡住时会让 `app.close()`/redeploy 永久挂起（无法返回，需强杀部署进程）。
+ * 取值理由与结构对齐参照实现 `NotificationRequiredDeliveryRecoveryService`
+ * 的同名常量逐字一致（见该文件注释）：5s 足够覆盖稳态下单次 tick 的正常
+ * 耗时，且本服务同样依赖租约（`recoverExpiredLeases`）做崩溃恢复——提前
+ * 放行不会丢单，只是让卡住的尾巴延后到下次 recovery 处理。
+ */
+export const SHUTDOWN_ACTIVE_TICK_TIMEOUT_MS = 5_000;
+
 export interface AnnouncementDeliveryRecoveryConfig {
   /** D11 终值：30-60 秒 tick（非秒级忙轮询）。 */
   readonly recoveryIntervalSeconds: number;
@@ -112,7 +123,27 @@ export class AnnouncementDeliveryRecoveryService
   async onApplicationShutdown(): Promise<void> {
     this.stopping = true;
     if (this.interval !== undefined) clearInterval(this.interval);
-    await this.active;
+    const active = this.active;
+    if (active === undefined) return;
+
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve();
+      }, SHUTDOWN_ACTIVE_TICK_TIMEOUT_MS);
+    });
+    try {
+      await Promise.race([active, timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    if (timedOut) {
+      this.logger.warn(
+        `Announcement delivery recovery tick did not finish within ${SHUTDOWN_ACTIVE_TICK_TIMEOUT_MS}ms shutdown window; proceeding with shutdown`,
+      );
+    }
   }
 
   private async tick(): Promise<void> {
