@@ -53,6 +53,12 @@ import { LlmService } from "../../llm/llm.service";
 import type { ChatMessage } from "../../llm/llm.provider.interface";
 import { Member } from "../../org/entities/member.entity";
 import { ImAccountBinding } from "../../org/entities/im-account-binding.entity";
+// W2（docs/26 §5 生活化只读接入大脑）——微信个人号绑定走独立
+// `MemberWechatBinding` 实体（不是 `ImAccountBinding` 第四渠道值，见该实体
+// 头部注释"为什么不复用 ImAccountBinding"），`resolveMember()` 需要按渠道
+// 分流查询表。
+import { MemberWechatBinding } from "../../im-gateway/wechat/entities/member-wechat-binding.entity";
+import { ChannelCapabilityPolicy } from "./channel-capability-policy";
 import {
   ConversationSession,
   type ConversationImChannel,
@@ -257,6 +263,14 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     private readonly idempotencyStore: IdempotencyStore = new InMemoryIdempotencyStore(),
     @Optional()
     private readonly taskBatchTokenStore?: TaskBatchTokenStore,
+    // W2——微信通道 memberId 解析源，见 `resolveMember()` 注释。`@Optional()`
+    // 同 `taskBatchTokenStore` 一致的既有降级约定：既有单测未提供该 provider
+    // 时不应编译失败/DI 报错，未接线时 `resolveMember()` 对 wechat_personal
+    // 事件 fail-closed 返回 null（不误判绑定，见该方法注释），不影响既有
+    // 飞书/钉钉/企微全部测试（它们从不触达这个分支）。
+    @Optional()
+    @InjectRepository(MemberWechatBinding)
+    private readonly wechatBindingRepo?: Repository<MemberWechatBinding>,
   ) {}
 
   // -------------------------------------------------------------------
@@ -343,8 +357,12 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
       // ② 调 GLM 理解意图 + 生成回复。`tools` 传入当前已注册 action 集合
       // 的 JSON Schema（《接口设计》§4.0 第1点不变量），GLM 可能返回纯文本
       // `content`，也可能返回 `toolCalls`（决定调用哪个工具/填什么参数）。
+      // W2（docs/16 §4.1"同脑不同权"硬闸）：经 `ChannelCapabilityPolicy`
+      // 按 `event.channel` 裁剪——微信通道只拿到只读工具允许清单，飞书/
+      // 钉钉/企微/web 不受影响（该方法对非微信通道是恒等函数，见其头部
+      // 注释，`orchestrator.spec.ts` 既有全部飞书用例因此不受影响）。
       const history = await this.loadRecentHistory(session.id);
-      const tools = this.registry.toToolDefinitions();
+      const tools = ChannelCapabilityPolicy.filterToolsForChannel(event.channel, this.registry);
       const chatResult = await this.llmService.chat(
         [{ role: "system", content: SYSTEM_PROMPT }, ...history],
         {
@@ -364,6 +382,7 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
           memberId: member.id,
           chatId: event.chatId,
           imUserId: event.senderImUserId,
+          channel: event.channel,
         });
         replyText = this.summarizeToolOutcomes(toolOutcomes);
       } else {
@@ -531,7 +550,13 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
 
   private async routeToolCalls(
     toolCalls: NonNullable<Awaited<ReturnType<LlmService["chat"]>>["toolCalls"]>,
-    context: { sessionId: string; memberId: string; chatId?: string; imUserId?: string },
+    context: {
+      sessionId: string;
+      memberId: string;
+      chatId?: string;
+      imUserId?: string;
+      channel: NormalizedImEvent["channel"];
+    },
   ): Promise<ToolCallOutcome[]> {
     const outcomes: ToolCallOutcome[] = [];
     for (const call of toolCalls) {
@@ -544,6 +569,28 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
           routedTo: "rejected_unknown_tool",
           deferred: false,
           error: `未注册的工具 "${call.name}"`,
+        });
+        continue;
+      }
+
+      // W2 第2层可执行性闸（纵深防御，见 `ChannelCapabilityPolicy
+      // .isToolCallAllowed()` 头部注释"不依赖 GLM 不会调用它没看过的工具
+      // 这一假设"）：即使某种 provider 实现/幻觉/未来漂移导致 GLM 产出了
+      // 一个不在本通道允许清单里的 tool_call，这里仍物理拒绝执行——不管
+      // riskLevel 是 low 还是 high，都不给 dispatchToolCall()/
+      // submitHighRiskAction() 任何机会。只对 wechat_personal 生效，飞书/
+      // 钉钉/企微/web 不受影响（`isToolCallAllowed()` 对非微信通道恒返回
+      // true，见其实现）。
+      if (!ChannelCapabilityPolicy.isToolCallAllowed(context.channel, call.name, this.registry)) {
+        this.logger.warn(
+          `[bot] 通道 ${context.channel} 不允许调用工具 "${call.name}"，拒绝执行`,
+        );
+        outcomes.push({
+          toolName: call.name,
+          riskLevel: "unknown",
+          routedTo: "rejected_unknown_tool",
+          deferred: false,
+          error: `当前通道不支持工具 "${call.name}"`,
         });
         continue;
       }
@@ -827,10 +874,43 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
   // 私有辅助
   // -------------------------------------------------------------------
 
+  /**
+   * W2 核实结论（`DELIVERY-W2.md`"前置核实"一节）：本方法此前只查
+   * `ImAccountBinding`（飞书/钉钉/企微三值闭集，见该实体 `imChannel` 枚举），
+   * 微信个人号绑定不落在这张表——W1 明确"不复用 ImAccountBinding，微信绑定
+   * 走独立 `MemberWechatBinding` 实体"（trap-5 纪律延续，见该实体头部
+   * 注释）。`wechat_personal` 事件此前会落进下方 `imBindingRepo.findOne()`
+   * 分支且必然查不到（该表从无 `imChannel='wechat_personal'` 的行），
+   * 静默返回 null——微信通道消息此前实际上全部会被当作"未绑定"丢弃，
+   * 这是本卡新增分流查询的直接动因，不是可选优化。
+   *
+   * R9 锚点：`memberId` 全程只服务端解析（这里 + `MemberWechatBinding`
+   * 反查），绝不接受消息内容/`event` 其余字段之外的任何输入影响该判断
+   * ——`wechatUserId` 来自 `WechatLongpollWorkerService` 已认证的长轮询
+   * 结果（`message.fromUserId`，协议层返回，非消息文本可篡改），且必须
+   * `status:'ACTIVE'`（已解绑/历史行不解析出身份，fail-closed）。
+   */
   private async resolveMember(event: NormalizedImEvent): Promise<Member | null> {
     if (!event.senderImUserId) {
       return null;
     }
+
+    if (event.channel === "wechat_personal") {
+      // `wechatBindingRepo` 未接线（如既有未提供该 provider 的单测）时
+      // fail-closed 返回 null，不误判绑定——同 `@Optional()` 降级约定
+      // 一贯做法（见构造函数参数注释）。
+      if (!this.wechatBindingRepo) {
+        return null;
+      }
+      const wechatBinding = await this.wechatBindingRepo.findOne({
+        where: { wechatUserId: event.senderImUserId, status: "ACTIVE" },
+      });
+      if (!wechatBinding) {
+        return null;
+      }
+      return this.memberRepo.findOneBy({ id: wechatBinding.memberId });
+    }
+
     // 显式按 `memberId` 二次查询而非依赖 `binding.member` 关系是否已被
     // TypeORM eager-load——`findOne` 未声明 `relations: ["member"]` 时
     // 该字段不保证被填充，显式二次查询是更健壮的写法（同时天然兼容

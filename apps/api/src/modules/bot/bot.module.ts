@@ -17,6 +17,15 @@ import { MockProvider } from "../llm/providers/mock.provider";
 import { ImGatewayModule } from "../im-gateway/im-gateway.module";
 import { FeishuAdapter } from "../im-gateway/feishu/feishu.adapter";
 import type { NormalizedImEvent } from "../im-gateway/im-channel-adapter.interface";
+// W2（docs/26 §5 生活化只读接入大脑）——`WechatModule` 是独立于
+// `ImGatewayModule` 的顶层 `PERSISTENT_DOMAIN_MODULES` 成员（见其头部注释
+// "为什么不是 ImGatewayModule 的一部分"，DB 依赖不能泄露进无条件加载路径），
+// `BotModule` 需要显式 `imports: [WechatModule]` 才能注入 `WechatAdapter`
+// 完成 `onEvent()` 接线，不能像 `FeishuAdapter` 一样依赖 `ImGatewayModule`
+// 间接带出。
+import { WechatModule } from "../im-gateway/wechat/wechat.module";
+import { WechatAdapter } from "../im-gateway/wechat/wechat.adapter";
+import { MemberWechatBinding } from "../im-gateway/wechat/entities/member-wechat-binding.entity";
 import { Member } from "../org/entities/member.entity";
 import { ImAccountBinding } from "../org/entities/im-account-binding.entity";
 import { MemberSkill } from "../org/entities/member-skill.entity";
@@ -61,6 +70,7 @@ import {
   registerTimetableHandoffTools,
   registerQueryEquipmentTools,
   registerDocumentTools,
+  registerWechatLifestyleTools,
 } from "./orchestrator/actions";
 import { TASK_TOOLS_MOCK_RULES } from "./orchestrator/actions/task-tools.mock-rules";
 import { buildConfirmationCard } from "./orchestrator/bot-reply-card";
@@ -83,6 +93,12 @@ import { BorrowRecord } from "../equipment/entities/borrow-record.entity";
 import { Equipment } from "../equipment/entities/equipment.entity";
 import { QUERY_EQUIPMENT_TOOLS_MOCK_RULES } from "./orchestrator/actions/query-equipment-tools.mock-rules";
 import { DOCUMENT_TOOLS_MOCK_RULES } from "./orchestrator/actions/document-tools.mock-rules";
+// W2 工具集 E（生活化只读）——`query_my_contribution` 复用 `ContributionModule`
+// 已 export 的 `ContributionService`（`../contribution/contribution.module.ts`），
+// `query_knowledge_items` 复用上方已引入的 `KnowledgeService`，不重复注入。
+import { ContributionModule } from "../contribution/contribution.module";
+import { ContributionService } from "../contribution/contribution.service";
+import { WECHAT_LIFESTYLE_TOOLS_MOCK_RULES } from "./orchestrator/actions/wechat-lifestyle/wechat-lifestyle-tools.mock-rules";
 // T48b（代理式多方沟通）——追加依赖，不改动上方 T29/T30/T31 依赖导入行。
 // `DelegationModule` 装配 `DelegationService`+`DelegationOrchestratorService`
 // +`DelegationNotifyOutcomeAction`（见该模块头注：本卡"bot.module.ts 若需
@@ -137,9 +153,18 @@ import { BotActionRollbackService } from "./orchestrator/bot-action-rollback.ser
       Equipment,
       // 红-7 修复——`BotEntitySummaryResolver` 直读展示用，见上方 import 注释。
       KnowledgeItem,
+      // W2——`OrchestratorService.resolveMember()` 微信通道分支需要
+      // `MemberWechatBinding` Repository（同上方 `RoleAssignment` 一样的
+      // 既有先例：`WechatModule` 内部虽已 `forFeature([MemberWechatBinding,
+      // ...])`，但只 export 了 `WechatAdapter`/`WechatBindingService`，未
+      // 把该 Repository token 一并导出——本模块自己显式 forFeature 一份，
+      // 不改动 `wechat.module.ts`）。
+      MemberWechatBinding,
     ]),
     LlmModule,
     ImGatewayModule,
+    // W2——`WechatAdapter.onEvent()` 接线源，见上方 import 注释。
+    WechatModule,
     // `TaskModule` 已 export `TaskService`（`../task/task.module.ts` 65行），
     // T29 三个写入类工具（create_task/dispatch_task_invitation/
     // update_task_progress）复用该服务层，不重新实现校验/状态机逻辑
@@ -167,6 +192,10 @@ import { BotActionRollbackService } from "./orchestrator/bot-action-rollback.ser
     // 红-3 修复——`BotActionLogController` 的 `VisibilityGuard` 依赖，见
     // 上方 import 注释。
     PrivacyModule,
+    // W2 工具集 E——`query_my_contribution` 复用 `ContributionModule` 已
+    // export 的 `ContributionService`，同 T29/T31 一贯"整模块 import + 注入
+    // 其 export 的 Service"接线方式。
+    ContributionModule,
   ],
   controllers: [BotActionLogController],
   providers: [OrchestratorService, BotEntitySummaryResolver, BotActionRollbackService],
@@ -210,6 +239,13 @@ export class BotModule implements OnModuleInit {
     // T48b（代理式多方沟通）依赖面——追加构造参数，不改动上方参数。
     private readonly delegationOrchestrator: DelegationOrchestratorService,
     private readonly delegationNotifyOutcomeAction: DelegationNotifyOutcomeAction,
+    // W2（docs/26 §5 生活化只读接入大脑）依赖面——追加构造参数，不改动
+    // 上方任何参数。`wechatAdapter` 供下方 onModuleInit() 接线
+    // `onEvent()`；`contributionService` 供 `registerWechatLifestyleTools()`
+    // 组装 `query_my_contribution`（`knowledgeService` 已由上方 T32 声明，
+    // `query_knowledge_items` 复用同一实例，不重复注入）。
+    private readonly wechatAdapter: WechatAdapter,
+    private readonly contributionService: ContributionService,
   ) {}
 
   /**
@@ -233,6 +269,19 @@ export class BotModule implements OnModuleInit {
         // （delegationId 分支）需要 adapter 才能回卡片给发起人/目标双方，
         // 见 orchestrator.service.ts handleCardAction() 头部注释。
         await this.orchestrator.handleCardAction(event, this.feishuAdapter);
+      }
+    });
+
+    // W2（docs/26 §5 生活化只读接入大脑）——`WechatAdapter.onEvent()` 接线，
+    // 同上方 `feishuAdapter.onEvent()` 同一模式。只接 `message_receive`：
+    // 微信协议无卡片（`WechatAdapter.sendCard()` 恒返回
+    // `UNSUPPORTED_CHANNEL_CAPABILITY`，见其头部注释），不存在 `card_action`
+    // 事件源，故不注册该分支（诚实反映"不支持"而非伪造一个永远不会触发的
+    // 分支）。W1 阶段本模块从未被接线（`wechat-longpoll-worker.service.ts`
+    // 头部注释"本卡不接 GLM/orchestrator"），这是该缺口在 W2 的补齐。
+    this.wechatAdapter.onEvent(async (event: NormalizedImEvent) => {
+      if (event.eventType === "message_receive") {
+        await this.orchestrator.handleMessageReceive(event, this.wechatAdapter);
       }
     });
 
@@ -317,6 +366,14 @@ export class BotModule implements OnModuleInit {
       knowledgeService: this.knowledgeService,
     });
 
+    // W2 工具集 E（生活化只读）：query_my_contribution/query_knowledge_items
+    // 对 GLM 可见（是否对微信通道可见另受 `ChannelCapabilityPolicy` 控制，
+    // 见 `registerWechatLifestyleTools()` 头部注释）。
+    registerWechatLifestyleTools(this.orchestrator.registry, {
+      contributionService: this.contributionService,
+      knowledgeService: this.knowledgeService,
+    });
+
     // Mock 阶段固定规则注册（《接口设计》§4.0 第5点，仅当 LLM_PROVIDER=mock
     // 生效时才会被 `MockProvider.chat()` 消费；新工具域在此追加自己的规则
     // 数组，不修改本行）：
@@ -333,6 +390,10 @@ export class BotModule implements OnModuleInit {
     }
     // T32 工具集 D——追加一行，不改动上方注册循环。
     for (const rule of DOCUMENT_TOOLS_MOCK_RULES) {
+      this.mockProvider.registerRule(rule);
+    }
+    // W2 工具集 E——追加一行，不改动上方注册循环。
+    for (const rule of WECHAT_LIFESTYLE_TOOLS_MOCK_RULES) {
       this.mockProvider.registerRule(rule);
     }
   }

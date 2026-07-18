@@ -4,6 +4,16 @@
 // T33），比 `ImAccountBinding.imChannel`（仅 feishu/dingtalk/wecom）多一值，
 // 本文件独立定义 `ConversationImChannel`，不与 `ImAccountBinding`/
 // `NotificationRule` 两处既有渠道枚举共享 TS 类型（同 trap-5 既有先例）。
+//
+// W2（docs/26 §5 生活化只读接入大脑）追加 `"wechat_personal"`：微信个人号
+// ClawBot 通道真正开始产生 `ConversationSession`（W1 阶段仅归一化事件+
+// 绑定，不接 orchestrator，未曾需要本枚举含微信值——见
+// `im-channel-adapter.interface.ts` `ImChannelName` 头部注释"W1 新增"一节）。
+// trap-5 纪律延续：本次只扩本文件这一处枚举，`ImAccountBinding.imChannel`/
+// `NotificationChannelName` 不跟随扩展（前者微信绑定走独立
+// `MemberWechatBinding` 实体，非 `ImAccountBinding` 第四渠道值；后者机会型
+// 通知能力已被 docs/26 末尾"产品定位转向"砍掉，无需扩）。迁移见
+// `apps/api/src/migrations/1783460000000-add-conversation-im-channel-wechat-personal.ts`。
 import {
   Column,
   CreateDateColumn,
@@ -16,7 +26,7 @@ import {
 } from "typeorm";
 import { Member } from "../../org/entities/member.entity";
 
-export type ConversationImChannel = "feishu" | "dingtalk" | "wecom" | "web";
+export type ConversationImChannel = "feishu" | "dingtalk" | "wecom" | "web" | "wechat_personal";
 
 /** PRD §4.8 核心能力 1-8 对应的意图分类闭集，逐字对齐《数据模型》§10.1。 */
 export type ConversationIntentCategory =
@@ -80,7 +90,7 @@ export class ConversationSession {
 
   @Column({
     type: "enum",
-    enum: ["feishu", "dingtalk", "wecom", "web"],
+    enum: ["feishu", "dingtalk", "wecom", "web", "wechat_personal"],
     enumName: "conversation_im_channel_enum",
   })
   imChannel!: ConversationImChannel;

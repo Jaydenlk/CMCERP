@@ -206,7 +206,40 @@ export function registerDocumentTools(registry: ActionRegistry, deps: DocumentTo
   registry.register(new DeleteKnowledgeItemAction(deps.knowledgeService));
 }
 
+// W2 工具集 E（生活化只读，docs/26 §5）——追加导入+函数，不改动上方任何
+// 既有 registerXxxTools() 函数体。两个工具均复用已落地的 §3 REST 服务层
+// （`ContributionService.getLedger()`/`KnowledgeService.listItems()`），不
+// 新开权限口子（同 T31 query_data 一贯不变量）。
+import { QueryMyContributionAction } from "./wechat-lifestyle/query-my-contribution.action";
+import { QueryKnowledgeItemsAction } from "./wechat-lifestyle/query-knowledge-items.action";
+import type { ContributionService } from "../../../contribution/contribution.service";
+
+/** W2 工具集 E 所需的外部依赖显式清单——`bot.module.ts` 按此形状组装真实
+ * Nest provider 实例（同 `DocumentToolsDeps` 模式，`knowledgeService` 复用
+ * `DocumentToolsDeps` 已声明的同一个 `KnowledgeService` 实例，不重复注入）。 */
+export interface WechatLifestyleToolsDeps {
+  contributionService: ContributionService;
+  knowledgeService: KnowledgeService;
+}
+
+/**
+ * W2 两个工具（query_my_contribution/query_knowledge_items）注册入口——
+ * `bot.module.ts` `onModuleInit()` 追加一行调用本函数即可让两个工具对 GLM
+ * 可见。**是否真的对微信通道可见另受 `ChannelCapabilityPolicy` 允许清单
+ * 控制**（本函数只负责"注册进 registry"这一步，不等于"对哪个通道可见"，
+ * 后者是 `orchestrator.service.ts handleMessageReceive()` 调用
+ * `ChannelCapabilityPolicy.filterToolsForChannel()` 的职责）。
+ */
+export function registerWechatLifestyleTools(
+  registry: ActionRegistry,
+  deps: WechatLifestyleToolsDeps,
+): void {
+  registry.register(new QueryMyContributionAction(deps.contributionService));
+  registry.register(new QueryKnowledgeItemsAction(deps.knowledgeService));
+}
+
 // 新工具在此追加（未来 T33+）：
 //   export function registerXxxTools(registry: ActionRegistry, deps: XxxToolsDeps): void { ... }
 //   ……各自独立函数，不修改 `registerTaskTools()`/`registerTimetableHandoffTools()`/
-//   `registerQueryEquipmentTools()`/`registerDocumentTools()` 函数体。
+//   `registerQueryEquipmentTools()`/`registerDocumentTools()`/
+//   `registerWechatLifestyleTools()` 函数体。

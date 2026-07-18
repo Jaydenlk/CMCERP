@@ -11,6 +11,10 @@ import { ConversationSession } from "../entities/conversation-session.entity";
 import { ConversationMessage } from "../entities/conversation-message.entity";
 import { BotActionLog } from "../entities/bot-action-log.entity";
 import { Delegation } from "../delegation/entities/delegation.entity";
+// W2（docs/26 §5 生活化只读接入大脑）：`OrchestratorService.resolveMember()`
+// 微信通道分支需要 `MemberWechatBinding` 假仓储，同 `delegations` 数组一样
+// 的既有扩展手法（T48b 注释"供…组装共享数据的集成 harness"）。
+import { MemberWechatBinding } from "../../im-gateway/wechat/entities/member-wechat-binding.entity";
 
 function matchesPartial<T extends object>(row: T, where: Partial<T>): boolean {
   return (Object.keys(where) as (keyof T)[]).every((key) => {
@@ -36,6 +40,8 @@ export class FakeBotDb {
    * `OrchestratorService`+`DelegationOrchestratorService` 共享数据的集成
    * harness（同本文件既有 `members`/`sessions` 等数组的一贯手法）。 */
   delegations: Delegation[] = [];
+  /** W2：微信通道 `resolveMember()` 分支的假仓储，见文件头注释。 */
+  wechatBindings: MemberWechatBinding[] = [];
 }
 
 /** 与 TypeORM `UpdateResult` 对齐的最小子集——`OrchestratorService.updateIfStatus()` 依赖 `.affected` 判断条件更新是否命中（T28 返修：确认卡片二次交互原子化）。 */
