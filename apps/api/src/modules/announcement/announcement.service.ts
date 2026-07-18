@@ -35,6 +35,7 @@ import { CreateAnnouncementDto } from "./dto/create-announcement.dto";
 import { UpdateAnnouncementDto } from "./dto/update-announcement.dto";
 import { CreatePublicationDto } from "./dto/create-publication.dto";
 import { ListAnnouncementsQueryDto } from "./dto/list-announcements-query.dto";
+import { ListPublicationsQueryDto } from "./dto/list-publications-query.dto";
 import {
   assertAnnouncementStatusTransitionLegal,
   IllegalAnnouncementStatusTransitionError,
@@ -140,12 +141,33 @@ export class AnnouncementService {
     const pageSize = query.pageSize ? Math.min(query.pageSize, MAX_PAGE_SIZE) : DEFAULT_PAGE_SIZE;
 
     const where = query.status ? { status: query.status } : {};
-    const [data, total] = await this.announcementRepo.findAndCount({
+    const [rows, total] = await this.announcementRepo.findAndCount({
       where,
       order: { createdAt: "DESC" },
       skip: (page - 1) * pageSize,
       take: pageSize,
     });
+
+    // CONTENT-FE-1 遗留缺口①补：列表 DTO 此前不含 title——title 活在独立的
+    // `AnnouncementRevision` 表上（`(announcementId, revisionNumber)` 唯一），
+    // 前端此前得对本页每一行并行发起 `GET /:id` 详情请求才能补上标题（见
+    // admin-console `announcements/page.tsx` 头注释"已知契约取舍①"）。这里
+    // 用一次批量查询取回本页全部 announcement 的全部 revision 行
+    // （`announcementId In(ids)`），再在内存里按 `(announcementId,
+    // currentRevisionNumber)` 精确匹配出"当前版本"的 title——只加 1 次查询
+    // （不是 N+1），不引入 QueryBuilder join，不动实体/迁移（纯查询层）。
+    const ids = rows.map((a) => a.id);
+    const currentRevisions = ids.length
+      ? await this.revisionRepo.find({ where: { announcementId: In(ids) } })
+      : [];
+    const titleByKey = new Map<string, string>();
+    for (const rev of currentRevisions) {
+      titleByKey.set(`${rev.announcementId}:${rev.revisionNumber}`, rev.title);
+    }
+    const data = rows.map((a) => ({
+      ...a,
+      title: titleByKey.get(`${a.id}:${a.currentRevisionNumber}`),
+    }));
 
     return { data, meta: { page, pageSize, total } };
   }
@@ -300,6 +322,41 @@ export class AnnouncementService {
 
       return { announcement: savedAnnouncement, publication };
     });
+  }
+
+  // ---------------------------------------------------------------------
+  // GET /announcements/:id/publications
+  // （CONTENT-FE-1 遗留缺口②补：发布历史分页列表——此前 `publicationId` 只在
+  // `createPublication()` 响应体里产生，刷新页面后无法再查，前端"查看投递
+  // 统计"入口只在本次会话内刚发布的那次之后可用，见 admin-console
+  // `announcements/page.tsx` 头注释"已知契约取舍②"）。
+  // ---------------------------------------------------------------------
+
+  async listPublications(callerId: string, id: string, query: ListPublicationsQueryDto) {
+    // 权限判据照抄既有端点（`assertChairOrInstructor`）：指导老师/主席允许，
+    // 部长/干事/纯 isSystemAdmin 403 FORBIDDEN_ROLE。
+    const caller = await this.getCallerContext(callerId);
+    this.assertChairOrInstructor(caller.roleCodes);
+
+    // 归属校验：先确认 :id 指向的 announcement 真实存在（不存在→404
+    // NOT_FOUND，与 `getAnnouncement()`/`archiveAnnouncement()` 同一模式），
+    // 再用 `where: { announcementId: id }` 严格限定只返回本 announcement 下
+    // 的发布记录——绝不允许省略这层过滤只按分页参数查全表，否则会把别的
+    // announcement 的发布历史一并泄露出去（IDOR）。
+    const announcement = await this.announcementRepo.findOneBy({ id });
+    if (!announcement) throw notFound();
+
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ? Math.min(query.pageSize, MAX_PAGE_SIZE) : DEFAULT_PAGE_SIZE;
+
+    const [data, total] = await this.publicationRepo.findAndCount({
+      where: { announcementId: id },
+      order: { sequence: "DESC" },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    });
+
+    return { data, meta: { page, pageSize, total } };
   }
 
   // ---------------------------------------------------------------------

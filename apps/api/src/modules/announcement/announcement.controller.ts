@@ -36,6 +36,7 @@ import { CreateAnnouncementDto } from "./dto/create-announcement.dto";
 import { UpdateAnnouncementDto } from "./dto/update-announcement.dto";
 import { CreatePublicationDto } from "./dto/create-publication.dto";
 import { ListAnnouncementsQueryDto } from "./dto/list-announcements-query.dto";
+import { ListPublicationsQueryDto } from "./dto/list-publications-query.dto";
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
@@ -51,6 +52,7 @@ import {
   AnnouncementDetailResponseDto,
   AnnouncementListResponseDto,
   AnnouncementOnlyResponseDto,
+  AnnouncementPublicationListResponseDto,
   AnnouncementPublicationResponseDto,
   AnnouncementRevisionResponseDto,
 } from "./dto/announcement-response.dto";
@@ -137,6 +139,26 @@ export class AnnouncementController {
     @Body() dto: CreatePublicationDto,
   ) {
     return this.announcementService.createPublication(req.user.memberId, id, dto);
+  }
+
+  // CONTENT-FE-1 遗留缺口②补：GET /:id/publications（分页发布历史列表）。
+  // 权限/IDOR 写法照抄既有 `getPublicationDeliveryStats()` 端点的模式：
+  // 权限门（`@VisibilityScope("IC")` + service 内 `assertChairOrInstructor()`）
+  // 先短路 403，路径参数 :id 归属校验（此处是"announcement 是否存在"+
+  // "publicationRepo 查询显式带 announcementId 过滤"）在 service 内完成，
+  // 不在 controller 裁剪。详见 `announcement.service.ts` `listPublications()`
+  // 实现注释。
+  @Get(":id/publications")
+  @VisibilityScope("IC")
+  @ApiOkResponse({ type: AnnouncementPublicationListResponseDto })
+  @ApiBadRequestResponse({ type: AppErrorResponseDto })
+  @ApiNotFoundResponse({ type: AppErrorResponseDto })
+  listPublications(
+    @Req() req: AuthenticatedRequest,
+    @Param("id", UuidParamPipe) id: string,
+    @Query() query: ListPublicationsQueryDto,
+  ) {
+    return this.announcementService.listPublications(req.user.memberId, id, query);
   }
 
   // D16（docs/17d §7）：GET /:id/publications/:publicationId/delivery-stats

@@ -402,6 +402,45 @@ describe("announcement 模块（docs/17 §4 ANN-1 全部 6 端点）", () => {
         .expect(404);
       expect(res.body.error.code).toBe("NOT_FOUND");
     });
+
+    // CONTENT-FE-1 遗留缺口①：列表 DTO 此前不含 title（活在独立的
+    // `AnnouncementRevision` 表上），前端得逐条兜 `GET /:id` 详情才能拿到标题。
+    it("[CFE1-①] 列表响应每条记录含当前版本 title；PATCH 后列表 title 跟着换成新版本（不是固定拿 rev1）", async () => {
+      const token = await tokenFor(chair);
+      const createRes = await request(harness.app.getHttpServer() as never)
+        .post("/announcements")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ ...VALID_BODY, title: "初始标题" });
+      const id = createRes.body.announcement.id as string;
+
+      const listResBeforePatch = await request(harness.app.getHttpServer() as never)
+        .get("/announcements")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+      const rowBefore = listResBeforePatch.body.data.find(
+        (a: { id: string }) => a.id === id,
+      );
+      expect(rowBefore.title).toBe("初始标题");
+
+      await request(harness.app.getHttpServer() as never)
+        .patch(`/announcements/${id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ ...VALID_BODY, title: "修改后标题", expectedVersion: 1 })
+        .expect(200);
+
+      const listResAfterPatch = await request(harness.app.getHttpServer() as never)
+        .get("/announcements")
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200);
+      const rowAfter = listResAfterPatch.body.data.find(
+        (a: { id: string }) => a.id === id,
+      );
+      // [MUTATION 锚点] 若 `listAnnouncements()` 的 join 被改成固定匹配
+      // `revisionNumber === 1` 而非 `announcement.currentRevisionNumber`，本
+      // 断言（列表标题应跟着 PATCH 换成最新版）会变红——列表会一直显示旧标题。
+      expect(rowAfter.title).toBe("修改后标题");
+      expect(rowAfter.title).not.toBe("初始标题");
+    });
   });
 
   // -----------------------------------------------------------------

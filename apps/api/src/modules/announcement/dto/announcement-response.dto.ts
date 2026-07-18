@@ -1,4 +1,4 @@
-import { ApiProperty, getSchemaPath } from "@nestjs/swagger";
+import { ApiProperty, ApiPropertyOptional, getSchemaPath } from "@nestjs/swagger";
 
 const ANNOUNCEMENT_STATUSES = ["DRAFT", "PUBLISHED", "ARCHIVED"] as const;
 const AUDIENCE_KINDS = ["PUBLIC", "ALL_MEMBERS", "DEPARTMENTS", "ROLES"] as const;
@@ -31,6 +31,19 @@ export class AnnouncementRecordDto {
 
   @ApiProperty({ type: String, format: "date-time" })
   updatedAt!: string;
+
+  /**
+   * CONTENT-FE-1 遗留缺口①补：当前版本（`currentRevisionNumber` 对应的
+   * `AnnouncementRevision`）的 title，只由 `AnnouncementService.listAnnouncements()`
+   * 补齐（内存 join，见该方法实现注释）。本 DTO 类被 `AnnouncementRevisionResponseDto`
+   * /`AnnouncementDetailResponseDto`/`AnnouncementPublicationResponseDto`/
+   * `AnnouncementOnlyResponseDto` 共用，那几个响应本身已经带着独立的
+   * `revision`/`currentRevision` 字段能拿到 title，未额外在 `announcement`
+   * 对象上填充本字段——标 optional 如实反映"不是所有返回该 DTO 形状的端点
+   * 都会填充"，不是遗漏。
+   */
+  @ApiPropertyOptional({ type: String })
+  title?: string;
 }
 
 export class AnnouncementRevisionRecordDto {
@@ -129,6 +142,17 @@ export class AnnouncementListMetaDto {
 export class AnnouncementListResponseDto {
   @ApiProperty({ type: [AnnouncementRecordDto] })
   data!: AnnouncementRecordDto[];
+
+  @ApiProperty({ type: () => AnnouncementListMetaDto })
+  meta!: AnnouncementListMetaDto;
+}
+
+// CONTENT-FE-1 遗留缺口②补：GET /:id/publications 分页发布历史列表响应。
+// 复用既有 `AnnouncementPublicationRecordDto`（不建新记录形状）与既有
+// `AnnouncementListMetaDto`（分页元信息口径与 `GET /announcements` 一致）。
+export class AnnouncementPublicationListResponseDto {
+  @ApiProperty({ type: [AnnouncementPublicationRecordDto] })
+  data!: AnnouncementPublicationRecordDto[];
 
   @ApiProperty({ type: () => AnnouncementListMetaDto })
   meta!: AnnouncementListMetaDto;
