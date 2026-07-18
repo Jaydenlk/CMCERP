@@ -589,12 +589,32 @@ export class DelegationOrchestratorService {
     return this.sessionRepo.save(created);
   }
 
+  /**
+   * W2 返修（`AUDIT-W2-SOL.md` §2 建议②，与 §1 CONFIRMED 绕过同批修复）：
+   * 补 `originatedFrom: 'delegation'` 过滤——此前只按 `memberId+imChannel`
+   * 查询，与上方 `getOrCreateSessionForMember()`（建委托 targetSession 的
+   * 唯一入口，恒打 `originatedFrom:'delegation'` 标记）、以及
+   * `OrchestratorService.getOrCreateSession()`（B 的常规对话入口，恒限定
+   * `originatedFrom:'direct'`）两处的过滤条件不一致——`order:{createdAt:
+   * "DESC"}` 只取"最近一条"，若 B 在委托会话之外还有更新的 `direct`
+   * 会话（如委托流程中途 B 又发了条普通查询），本方法会挑中错误的会话，
+   * `tryRouteAsDelegationTarget()` 下游 `delegationService
+   * .findActiveByTargetSessionId()` 用这条错误 sessionId 查不到 active
+   * 委托才会返回 `{handled:false}`，属于隐藏的跨用户会话查询风险（同 G50
+   * 类问题）。显式限定 `originatedFrom:'delegation'`，只让本方法精确匹配
+   * `getOrCreateSessionForMember()` 建出的会话，不会误挑 B 自己的常规
+   * `direct` 会话。
+   */
   private async findOpenSessionForMember(
     memberId: string,
     channel: NormalizedImEvent["channel"],
   ): Promise<ConversationSession | null> {
     return this.sessionRepo.findOne({
-      where: { memberId, imChannel: channel as ConversationImChannel },
+      where: {
+        memberId,
+        imChannel: channel as ConversationImChannel,
+        originatedFrom: "delegation",
+      },
       order: { createdAt: "DESC" },
     });
   }

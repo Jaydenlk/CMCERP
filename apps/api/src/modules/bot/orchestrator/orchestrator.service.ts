@@ -159,6 +159,15 @@ export interface HandleMessageResult {
  * `bot.module.ts` 装配层负责接线真实的 `DelegationOrchestratorService`
  * 实现（未接线时两个钩子均为 `undefined`，两处调用点均已判空跳过，不影响
  * 既有非委托场景的端到端 loop——`orchestrator.spec.ts` 现有用例不受影响）。
+ *
+ * W2 返修（`AUDIT-W2-SOL.md` §1 CONFIRMED 绕过）：`bot.module.ts` 把
+ * `feishuAdapter`/`wechatAdapter` 两个 `onEvent()` 接到**同一个**
+ * `OrchestratorService` 实例、共用同一份已接线的 `delegationHooks`——
+ * `handleMessageReceive()` 内两处调用点因此除判空外，还须经
+ * `ChannelCapabilityPolicy.isDelegationAllowedForChannel(event.channel)`
+ * 前置判断：只读通道（`wechat_personal`）无条件短路，不触达 `delegationHooks`
+ * 任何一个方法（委托子系统是独立于 action registry 的写操作入口，不受
+ * `filterToolsForChannel()`/`isToolCallAllowed()` 两层 action 闸约束）。
  */
 export interface DelegationHooks {
   /**
@@ -320,7 +329,21 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     // 完成），不当作全新用户请求继续往下走 GLM 正常对话。放在幂等声明之后
     // （已消费幂等键，不重复处理）、👀 表情反馈之前——委托收集流有自己的
     // 追问卡片语义，不需要通用"处理中"表情。
-    if (this.delegationHooks) {
+    //
+    // W2 返修（sol+sonnet 对抗审计 `wt\w2\AUDIT-W2-SOL.md` §1 CONFIRMED
+    // 绕过）：`ChannelCapabilityPolicy.isDelegationAllowedForChannel()` 前置
+    // 判断——委托子系统是独立于 action registry 的写操作入口，此前只判
+    // `this.delegationHooks` 是否存在、不看 `event.channel`，微信只读通道
+    // 纯关键字即可绕过下方 `filterToolsForChannel()`/`isToolCallAllowed()`
+    // 两层闸直接触发 `Delegation` 表写入（或命中真实成员名分支的未捕获
+    // Postgres 枚举异常，见该审计报告 §1 证据链）。只读通道（当前唯一值
+    // `wechat_personal`）无条件短路两处 `delegationHooks` 调用点，两条
+    // 攻击路径均在此处被物理堵住，见 `orchestrator.wechat-channel.spec.ts`
+    // [9]/[10] mutation 自证。
+    if (
+      this.delegationHooks &&
+      ChannelCapabilityPolicy.isDelegationAllowedForChannel(event.channel)
+    ) {
       const routed = await this.delegationHooks.tryRouteAsDelegationTarget(event, member, adapter);
       if (routed.handled) {
         return { handled: true };
@@ -342,7 +365,16 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
       // 返回，不再送本次消息去正常 GLM 对话链路（避免委托意图被通用 GLM
       // 误判为普通闲聊）。未命中（`isDelegationIntent:false`）则继续走
       // 原有②③④⑤流程，现状行为完全不变。
-      if (this.delegationHooks) {
+      //
+      // W2 返修：同上方 `tryRouteAsDelegationTarget()` 调用点一致的
+      // `isDelegationAllowedForChannel()` 前置判断——只读通道绝不让消息
+      // 文本触达委托意图解析（`parseDelegationIntent()` 纯关键字匹配，
+      // 命中就会经 `handleInitiatorMessage()` 写 `Delegation` 表），见
+      // `AUDIT-W2-SOL.md` §1。
+      if (
+        this.delegationHooks &&
+        ChannelCapabilityPolicy.isDelegationAllowedForChannel(event.channel)
+      ) {
         const initiatorResult = await this.delegationHooks.handleInitiatorMessage(
           event,
           member,

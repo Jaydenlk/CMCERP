@@ -117,4 +117,26 @@ export class ChannelCapabilityPolicy {
   ): boolean {
     return this.isActionAllowed(channel, registry.get(actionName));
   }
+
+  /**
+   * 【第0层：委托可达性闸】W2 返修（sol+sonnet 对抗审计
+   * `wt\w2\AUDIT-W2-SOL.md` §1 CONFIRMED 绕过）：T48b 委托子系统
+   * （`DelegationHooks`）是独立于 action registry 的写操作入口——
+   * `handleInitiatorMessage()` 命中委托触发词（纯关键字匹配，不经 GLM/
+   * tool-calling）即会对 `Delegation` 表发起真实写入，`tryRouteAsDelegation
+   * Target()`/`handleInitiatorMessage()` 两个钩子在
+   * `OrchestratorService.handleMessageReceive()` 里都在
+   * `filterToolsForChannel()`/`isToolCallAllowed()`（上面 §1/§2 两层闸）
+   * 生效**之前**被调用，完全绕开这两层闸的覆盖范围——不是"裁剪工具可见性"
+   * 能防住的路径，需要在 `delegationHooks` 调用点本身单独设闸。
+   *
+   * 只读通道（当前唯一值 `wechat_personal`）无条件禁止触发委托：委托无论
+   * 走哪个分支（0/≥2 姓名命中直接建 `Delegation` 记录、恰好 1 个命中还会
+   * 因 `event.channel="wechat_personal"` 传入只认 feishu/dingtalk/wecom
+   * 三值的 `im_account_channel_enum` 列查询而抛未捕获异常）都是写操作/
+   * 不稳定操作，与"只读"定义直接冲突。
+   */
+  static isDelegationAllowedForChannel(channel: ImChannelName): boolean {
+    return channel !== WECHAT_PERSONAL_CHANNEL;
+  }
 }

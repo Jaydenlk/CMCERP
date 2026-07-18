@@ -12,8 +12,20 @@
 //     session、彼此的会话历史/工具执行结果不出现在对方的会话里
 // [8] 回归：飞书通道行为不受任何影响（同一份 registry，同一次
 //     handleMessageReceive 调用路径）
+// [9]-[10] W2 返修（sol+sonnet 对抗审计 `wt\w2\AUDIT-W2-SOL.md` §1
+//     CONFIRMED 绕过）：委托子系统（T48b `delegationHooks`）此前在
+//     `ChannelCapabilityPolicy` 两层闸生效之前无条件调用，微信只读通道纯
+//     关键字即可绕过只读闸写 `Delegation` 表（或命中真实成员名分支触发
+//     未捕获 Postgres 枚举异常）——本文件其余用例的 `buildOrchestrator()`
+//     从不调用 `setDelegationHooks()`（`this.delegationHooks` 恒
+//     `undefined`），与生产环境（`bot.module.ts` 已接线）行为不同，这正是
+//     该漏洞在既有测试里"看起来只读闸闭合"但实际不闭合的根因。[9]/[10]
+//     补一个真实接线 `DelegationOrchestratorService`（同 `bot.module.ts
+//     .onModuleInit()` 一致的 `setDelegationHooks()` 装配方式）的
+//     微信通道 harness，坐实返修后委托钩子对微信通道恒不可达。
 //
-// mutation 自证操作记录（双向证据，详见 `DELIVERY-W2.md`）：
+// mutation 自证操作记录（双向证据，详见 `DELIVERY-W2.md`/`DELIVERY-W2
+// -RETURNFIX.md`）：
 //   E. 掏空 `resolveMember()` 微信分支的 `status: "ACTIVE"` 过滤条件
 //      （改成不带 status 条件查询）→ [2] 变红（REVOKED 绑定也能解析出身份）
 //   F. 掏空 `getOrCreateSession()` 的 `memberId` 限定（如误用同一个
@@ -21,6 +33,10 @@
 //      （B 会在 A 的会话里看到自己的消息，或反之）
 //   G. 掏空 `routeToolCalls()` 里 `isToolCallAllowed()` 那道判断
 //      （删掉该 if 块）→ [3] 变红（write action 的 execute() 被真实调用）
+//   H. 掏空 `handleMessageReceive()` 两处 `ChannelCapabilityPolicy
+//      .isDelegationAllowedForChannel(event.channel)` 判断（还原成裸
+//      `if (this.delegationHooks) {`）→ [9]/[10] 变红（微信通道委托触发词
+//      消息真实触发 `delegationHooks`、写入 `Delegation` 表）
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import { Test } from "@nestjs/testing";
@@ -41,6 +57,13 @@ import { ConversationSession } from "../entities/conversation-session.entity";
 import { ConversationMessage } from "../entities/conversation-message.entity";
 import { BotActionLog } from "../entities/bot-action-log.entity";
 import { MemberWechatBinding } from "../../im-gateway/wechat/entities/member-wechat-binding.entity";
+
+// [9]-[10] W2 返修 mutation 自证——真实接线 DelegationOrchestratorService，
+// 同 `delegation-orchestration.spec.ts` buildHarness() 一致的装配依赖面。
+import { Delegation } from "../delegation/entities/delegation.entity";
+import { DelegationService } from "../delegation/delegation.service";
+import { DelegationOrchestratorService } from "../delegation/delegation-orchestrator.service";
+import { DelegationNotifyOutcomeAction } from "../delegation/delegation-notify-outcome.action";
 
 import { FakeBotDb, makeFakeRepo } from "../test-support/fake-bot-db";
 import type { ImChannelAdapter, NormalizedImEvent } from "../../im-gateway/im-channel-adapter.interface";
@@ -413,5 +436,127 @@ describe("OrchestratorService（W2 微信通道接线）", () => {
 
     expect(capturedToolNames).toContain("create_task");
     expect(capturedToolNames).toContain("query_data");
+  });
+});
+
+// ---------------------------------------------------------------------
+// [9]-[10] W2 返修 mutation 自证：委托子系统必须对微信只读通道恒不可达
+// ---------------------------------------------------------------------
+
+/**
+ * 同 `bot.module.ts.onModuleInit()` 一致的真实接线：真实
+ * `DelegationOrchestratorService` 挂到 `OrchestratorService
+ * .setDelegationHooks()`，共用同一份 `FakeBotDb`（同 `delegation
+ * -orchestration.spec.ts.buildHarness()` 手法，本文件额外补
+ * `MemberWechatBinding` 仓储覆盖微信通道 `resolveMember()` 分支）——本文件
+ * 其余用例的 `buildOrchestrator()` 从不调用 `setDelegationHooks()`，与生产
+ * 环境（`bot.module.ts` 已接线）行为不同，本 helper 刻意补齐这个落差，
+ * 否则测不出 `AUDIT-W2-SOL.md` §1 CONFIRMED 的真实绕过。
+ */
+async function buildOrchestratorWithDelegation(
+  db: FakeBotDb,
+): Promise<{
+  orchestrator: OrchestratorService;
+  delegationOrchestrator: DelegationOrchestratorService;
+}> {
+  const moduleRef = await Test.createTestingModule({
+    providers: [
+      OrchestratorService,
+      LlmService,
+      MockProvider,
+      ReplayProvider,
+      GlmProvider,
+      DelegationService,
+      DelegationOrchestratorService,
+      DelegationNotifyOutcomeAction,
+      { provide: getRepositoryToken(ConversationSession), useValue: makeFakeRepo(db.sessions) },
+      { provide: getRepositoryToken(ConversationMessage), useValue: makeFakeRepo(db.messages) },
+      { provide: getRepositoryToken(BotActionLog), useValue: makeFakeRepo(db.actionLogs) },
+      { provide: getRepositoryToken(Member), useValue: makeFakeRepo(db.members) },
+      { provide: getRepositoryToken(ImAccountBinding), useValue: makeFakeRepo(db.imAccountBindings) },
+      { provide: getRepositoryToken(MemberWechatBinding), useValue: makeFakeRepo(db.wechatBindings) },
+      { provide: getRepositoryToken(Delegation), useValue: makeFakeRepo(db.delegations) },
+    ],
+  }).compile();
+
+  const orchestrator = moduleRef.get(OrchestratorService);
+  const delegationOrchestrator = moduleRef.get(DelegationOrchestratorService);
+  const notifyAction = moduleRef.get(DelegationNotifyOutcomeAction);
+  orchestrator.registry.register(notifyAction);
+
+  // 同 bot.module.ts onModuleInit() 一致的真实接线——不重新实现一遍编排
+  // 逻辑，直接复用生产环境同一套 setDelegationHooks() 调用方式。
+  orchestrator.setDelegationHooks({
+    tryRouteAsDelegationTarget: (event, member, adapter) =>
+      delegationOrchestrator.tryRouteAsDelegationTarget(event, member, adapter),
+    handleInitiatorMessage: (event, member, session, adapter) =>
+      delegationOrchestrator.handleInitiatorMessage(event, member, session, adapter),
+    handleDelegationCardAction: (event, registry, adapter) =>
+      delegationOrchestrator.handleInitiatorConfirmCardAction(event, registry, adapter),
+  });
+
+  return { orchestrator, delegationOrchestrator };
+}
+
+describe("OrchestratorService（W2 返修：委托子系统对微信只读通道恒不可达）", () => {
+  it("[9] 微信用户发委托触发词消息（姓名 0 命中，旧代码会直接写 Delegation 表的分支）→ delegationHooks 完全不被触发，Delegation 表不写入", async () => {
+    const db = new FakeBotDb();
+    const member = makeMember();
+    db.members.push(member);
+    const binding = makeWechatBinding({ memberId: member.id });
+    db.wechatBindings.push(binding);
+
+    const { orchestrator, delegationOrchestrator } = await buildOrchestratorWithDelegation(db);
+    const tryRouteSpy = jest.spyOn(delegationOrchestrator, "tryRouteAsDelegationTarget");
+    const handleInitiatorSpy = jest.spyOn(delegationOrchestrator, "handleInitiatorMessage");
+    const adapter = makeFakeAdapter();
+
+    const event = makeWechatMessageEvent({
+      senderImUserId: binding.wechatUserId,
+      text: "帮我去找不存在的人约一下开会时间",
+    });
+    const result = await orchestrator.handleMessageReceive(event, adapter);
+
+    // 委托钩子完全不被调用——微信只读通道在 delegationHooks 调用点本身
+    // 被短路，不是"调用了但内部因姓名 0 命中而拒绝"这种更弱的保证。
+    expect(tryRouteSpy).not.toHaveBeenCalled();
+    expect(handleInitiatorSpy).not.toHaveBeenCalled();
+    // Delegation 表没有真实写入（旧代码这条分支 candidates.length!==1 会
+    // 直接 delegationService.create()，见 AUDIT-W2-SOL.md §1 证据链步骤④）。
+    expect(db.delegations).toHaveLength(0);
+    // 消息仍被正常处理（走原有只读闸对话链路，不是被吞掉/无响应）。
+    expect(result.handled).toBe(true);
+    expect(result.reason).not.toBe("no_member_binding");
+  });
+
+  it("[10] 微信用户发委托触发词消息且命中真实活跃成员姓名（旧代码会因 event.channel=\"wechat_personal\" 传入只认 feishu/dingtalk/wecom 的 im_account_channel_enum 列查询而抛未捕获异常的分支）→ delegationHooks 不被触发、不抛异常、Delegation 表不写入", async () => {
+    const db = new FakeBotDb();
+    const initiator = makeMember({ name: "发起人" });
+    const target = makeMember({ name: "张三" }); // 真实存在的活跃成员，姓名恰好 1 个匹配
+    db.members.push(initiator, target);
+    const binding = makeWechatBinding({ memberId: initiator.id });
+    db.wechatBindings.push(binding);
+
+    const { orchestrator, delegationOrchestrator } = await buildOrchestratorWithDelegation(db);
+    const handleInitiatorSpy = jest.spyOn(delegationOrchestrator, "handleInitiatorMessage");
+    const adapter = makeFakeAdapter();
+
+    const event = makeWechatMessageEvent({
+      senderImUserId: binding.wechatUserId,
+      text: "帮我去找张三约一下开会时间",
+    });
+
+    // 直接 await（不包 try/catch）：若旧代码的枚举异常路径被真实触达，
+    // 这里会抛出未捕获异常导致本测试失败——这就是"该路径不可达"的证据，
+    // 不需要真实 Postgres 才能验证（FakeBotDb 不模拟枚举校验，机制性证据
+    // 是 handleInitiatorSpy 从未被调用，下方 imBindingRepo 查询代码根本
+    // 没有执行到，见 delegation-orchestrator.service.ts.handleInitiatorMessage()
+    // 183-185 行那条查询）。
+    const result = await orchestrator.handleMessageReceive(event, adapter);
+
+    expect(handleInitiatorSpy).not.toHaveBeenCalled();
+    expect(db.delegations).toHaveLength(0);
+    expect(result.handled).toBe(true);
+    expect(result.reason).not.toBe("no_member_binding");
   });
 });
