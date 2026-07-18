@@ -186,64 +186,119 @@ export class TaskSyncReconciliationBatchService {
       status: "processing",
     });
 
-    const activeTally = await this.sweepActiveBindings(batchId);
-    const recoveredCount = await this.sweepConflictedBindings();
+    // sol 补审 Q3 第 4 点/Q4（AUDIT-S5-SOL-RE.md）：`runLocked()` 从这里往下
+    // 到最终 `update(...终态...)` 之间此前没有任何顶层 try/catch —— 不只是
+    // 进程被强杀，`fetchBindingPage()` 之类的分页 SQL 本身抛异常也会让这段
+    // 代码直接向上抛出，导致这一行 `sync_batches` 永久停在 `processing`
+    // （下一晚的 advisory lock 判定不看 status，不会被这一行僵尸挡住，但
+    // 会让运营侧无法区分"正在运行"和"进程中断留下的僵尸"）。用 try/catch
+    // 包住整段，未捕获异常时把这一行标 failed（沿用既有 summary 列记录原因，
+    // 不新增列/不动 schema），再原样重新抛出——调用方（cron/advisory lock
+    // 释放逻辑）行为不变，只是不再留下永久 processing 的僵尸行。
+    try {
+      const activeTally = await this.sweepActiveBindings(batchId);
+      const conflictSweep = await this.sweepConflictedBindings();
+      const recoveredCount = conflictSweep.recovered;
 
-    const batchRow = await this.dataSource
-      .getRepository(SyncBatch)
-      .findOneByOrFail({ id: batchId });
-    const hasFailures =
-      activeTally.failed > 0 ||
-      batchRow.missingBindingsCount > 0 ||
-      batchRow.orphanDocumentsCount > 0 ||
-      batchRow.missingBitableRecordsCount > 0;
-    const status: SyncBatchStatus = hasFailures
-      ? "failed"
-      : activeTally.conflicted > 0
-        ? "conflicted"
-        : "succeeded";
-    const summary = this.renderSummary({
-      scanned: activeTally.scanned,
-      succeeded: activeTally.succeeded,
-      failed: activeTally.failed,
-      conflicted: activeTally.conflicted,
-      recoveredCount,
-      orphanDocumentsCount: batchRow.orphanDocumentsCount,
-      missingBitableRecordsCount: batchRow.missingBitableRecordsCount,
-      missingBindingsCount: batchRow.missingBindingsCount,
-      status,
-    });
-
-    await this.dataSource
-      .createQueryBuilder()
-      .update(SyncBatch)
-      .set({
+      const batchRow = await this.dataSource
+        .getRepository(SyncBatch)
+        .findOneByOrFail({ id: batchId });
+      // sol 补审 Q3-B（AUDIT-S5-SOL-RE.md 第 49/87 行，"较重"/状态误报）：此前
+      // `hasFailures` 完全不引用 `sweepConflictedBindings()` 的任何输出——一晚
+      // "冲突恢复检查全挂"的批次仍会被判 succeeded、向管理员推"全绿"通知。
+      // 修：conflictSweep.failed（本轮冲突恢复扫描里逐 binding 异常的计数）
+      // 现在真实参与 hasFailures 判定；SyncBatchStatus 枚举里没有 degraded
+      // 这个态，沿用既有 active-sweep-failure 同款语义——判 failed。
+      const hasFailures =
+        activeTally.failed > 0 ||
+        conflictSweep.failed > 0 ||
+        batchRow.missingBindingsCount > 0 ||
+        batchRow.orphanDocumentsCount > 0 ||
+        batchRow.missingBitableRecordsCount > 0;
+      const status: SyncBatchStatus = hasFailures
+        ? "failed"
+        : activeTally.conflicted > 0
+          ? "conflicted"
+          : "succeeded";
+      const summary = this.renderSummary({
+        scanned: activeTally.scanned,
+        succeeded: activeTally.succeeded,
+        failed: activeTally.failed,
+        conflicted: activeTally.conflicted,
+        recoveredCount,
+        conflictSweepFailed: conflictSweep.failed,
+        orphanDocumentsCount: batchRow.orphanDocumentsCount,
+        missingBitableRecordsCount: batchRow.missingBitableRecordsCount,
+        missingBindingsCount: batchRow.missingBindingsCount,
         status,
-        finishedAt: () => "clock_timestamp()",
+      });
+
+      await this.dataSource
+        .createQueryBuilder()
+        .update(SyncBatch)
+        .set({
+          status,
+          finishedAt: () => "clock_timestamp()",
+          scannedCount: activeTally.scanned,
+          succeededCount: activeTally.succeeded,
+          failedCount: activeTally.failed,
+          conflictedCount: activeTally.conflicted,
+          recoveredCount,
+          summary,
+        })
+        .where("id = :batchId", { batchId })
+        .execute();
+
+      await this.notifyAdmins(summary);
+
+      return Object.freeze({
+        skipped: false,
+        batchId,
         scannedCount: activeTally.scanned,
         succeededCount: activeTally.succeeded,
         failedCount: activeTally.failed,
         conflictedCount: activeTally.conflicted,
         recoveredCount,
-        summary,
-      })
-      .where("id = :batchId", { batchId })
-      .execute();
+        missingBindingsCount: batchRow.missingBindingsCount,
+        orphanDocumentsCount: batchRow.orphanDocumentsCount,
+        missingBitableRecordsCount: batchRow.missingBitableRecordsCount,
+      });
+    } catch (error: unknown) {
+      await this.markBatchFailed(batchId, error);
+      throw error;
+    }
+  }
 
-    await this.notifyAdmins(summary);
-
-    return Object.freeze({
-      skipped: false,
-      batchId,
-      scannedCount: activeTally.scanned,
-      succeededCount: activeTally.succeeded,
-      failedCount: activeTally.failed,
-      conflictedCount: activeTally.conflicted,
-      recoveredCount,
-      missingBindingsCount: batchRow.missingBindingsCount,
-      orphanDocumentsCount: batchRow.orphanDocumentsCount,
-      missingBitableRecordsCount: batchRow.missingBitableRecordsCount,
-    });
+  /** 把仍停在 `processing` 的批次行标记为 `failed` 并原样保留原始异常给调用方——
+   * 只在这一行确实还是 `processing`（WHERE 卫语句）时才写，避免覆盖一种边界场景：
+   * 最终 update 已经把状态写成终态之后、`notifyAdmins()` 才抛的异常，不应该把一个
+   * 其实已经正确落盘的 succeeded/conflicted/failed 行错误地改判成 failed。标记本身
+   * 失败（比如那一刻连接也坏了）只记日志，不吞原始异常。 */
+  private async markBatchFailed(batchId: string, error: unknown): Promise<void> {
+    const message = error instanceof Error ? error.message : String(error);
+    try {
+      await this.dataSource
+        .createQueryBuilder()
+        .update(SyncBatch)
+        .set({
+          status: "failed",
+          finishedAt: () => "clock_timestamp()",
+          summary: `夜间对账批次异常终止（未捕获错误，非"全绿"）：${message}`.slice(
+            0,
+            500,
+          ),
+        })
+        .where("id = :batchId AND status = :processingStatus", {
+          batchId,
+          processingStatus: "processing",
+        })
+        .execute();
+    } catch (markError: unknown) {
+      this.logger.error(
+        `[task-sync] batch=${batchId} 标记失败态本身也失败（原始异常仍会向上抛出）：` +
+          `${markError instanceof Error ? markError.message : String(markError)}`,
+      );
+    }
   }
 
   private async sweepActiveBindings(
@@ -295,18 +350,27 @@ export class TaskSyncReconciliationBatchService {
     }
   }
 
-  private async sweepConflictedBindings(): Promise<number> {
+  /** 返回值不再是裸 `recovered` 计数——sol 补审 Q3-B（AUDIT-S5-SOL-RE.md）指出
+   * 此前每个 binding 的异常只进日志，调用方 `runLocked()` 完全看不到"这一轮
+   * 冲突恢复检查是不是全挂了"，导致状态误报。`failed` 现在真实向上游报告，
+   * 由 `runLocked()` 的 `hasFailures` 判定消费。 */
+  private async sweepConflictedBindings(): Promise<{
+    readonly recovered: number;
+    readonly failed: number;
+  }> {
     let recovered = 0;
+    let failed = 0;
     let cursor: string | null = null;
     for (;;) {
       const page = await this.fetchBindingPage("conflicted", cursor);
-      if (page.length === 0) return recovered;
+      if (page.length === 0) return { recovered, failed };
       for (const bindingId of page) {
         try {
           if (await this.finalizer.resolveBindingConflict(bindingId)) {
             recovered += 1;
           }
         } catch (error: unknown) {
+          failed += 1;
           this.logger.error(
             `[task-sync] binding=${bindingId} 冲突恢复检查失败：` +
               `${error instanceof Error ? error.message : String(error)}`,
@@ -314,7 +378,7 @@ export class TaskSyncReconciliationBatchService {
         }
       }
       cursor = page[page.length - 1] as string;
-      if (page.length < PAGE_SIZE) return recovered;
+      if (page.length < PAGE_SIZE) return { recovered, failed };
     }
   }
 
@@ -356,6 +420,7 @@ export class TaskSyncReconciliationBatchService {
     readonly failed: number;
     readonly conflicted: number;
     readonly recoveredCount: number;
+    readonly conflictSweepFailed: number;
     readonly orphanDocumentsCount: number;
     readonly missingBitableRecordsCount: number;
     readonly missingBindingsCount: number;
@@ -367,13 +432,21 @@ export class TaskSyncReconciliationBatchService {
         : facts.status === "conflicted"
           ? "存在冲突"
           : "存在失败";
+    // conflictSweepFailed>0 时必然已经把 status 判成 failed（见 runLocked 的
+    // hasFailures），这里只是把"具体是哪一类失败"讲清楚，避免运维看到
+    // "存在失败" 却在 failed/missingBindings/orphan/missingBitable 四个数字
+    // 里都找不到任何非零值、误以为是系统 bug。
+    const conflictSweepNote =
+      facts.conflictSweepFailed > 0
+        ? `，冲突恢复检查失败 ${facts.conflictSweepFailed}`
+        : "";
     return (
       `夜间对账批次${label}：扫描 ${facts.scanned}，成功 ${facts.succeeded}，` +
       `失败 ${facts.failed}，冲突 ${facts.conflicted}，` +
       `孤儿文档 ${facts.orphanDocumentsCount}，` +
       `缺失表格行 ${facts.missingBitableRecordsCount}，` +
       `缺失 ERP 映射 ${facts.missingBindingsCount}，` +
-      `恢复 ${facts.recoveredCount}。`
+      `恢复 ${facts.recoveredCount}${conflictSweepNote}。`
     );
   }
 }

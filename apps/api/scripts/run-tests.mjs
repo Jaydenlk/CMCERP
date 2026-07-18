@@ -144,6 +144,7 @@ const G55_INTEGRATION_SPECS = [
   "test/task-sync-outbox-store.spec.ts",
   "test/task-sync-outbox-worker.spec.ts",
   "test/task-sync-production-migration.spec.ts", // (1) 4F/S3 R3b：直连 DATABASE_URL + `new DataSource`，真实 PG migration up/down 套件
+  "test/task-sync-reconciliation-batch-conflict-sweep-failure.integration.spec.ts", // (1)+(2) 4F/S5 sol 补审返修（Q3-B/Q4）：同下一行同一判据——直连 DATABASE_URL 起独立库 + createSafeTestingModule 冷启动 TaskSyncModule
   "test/task-sync-reconciliation-batch.integration.spec.ts", // (1)+(2) 4F/S5：直连 DATABASE_URL 起独立库（两个 describe 各自 CREATE DATABASE）+ createSafeTestingModule 冷启动 TaskSyncModule getDataSourceToken() 真事务，同 task-sync-reconciliation.integration.spec.ts 同一判据
   "test/task-sync-reconciliation.integration.spec.ts", // (1)+(2) 4F/S1：直连 DATABASE_URL 起独立库 + AppModule getDataSourceToken() 真事务
   "test/task-sync-run-finalizer.integration.spec.ts", // (2) 4F/S4-finalizer：AppModule + getDataSourceToken() 真 PostgreSQL（describe 标题 "real PostgreSQL"）

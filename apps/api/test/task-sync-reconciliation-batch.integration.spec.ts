@@ -26,12 +26,86 @@ import { TypeOrmModule, getDataSourceToken } from "@nestjs/typeorm";
 import { DataSource } from "typeorm";
 import { AppDataSource } from "../src/data-source";
 import { ALL_ENTITIES } from "../src/entities";
+import type {
+  ImChannelAdapter,
+  ImTarget,
+  MessagePayload,
+  SendResult,
+} from "../src/modules/im-gateway/im-channel-adapter.interface";
+import { IM_CHANNEL_REGISTRY } from "../src/modules/notification/channels/im-channel.registry";
 import { NotificationRecord } from "../src/modules/notification/entities/notification-record.entity";
 import { createSafeTestingModule } from "../test-support/safe-testing-module";
 import { TaskSyncModule } from "../src/modules/task-sync/task-sync.module";
 import { TaskSyncObservationService } from "../src/modules/task-sync/task-sync-observation.service";
 import { TaskSyncReconciliationBatchService } from "../src/modules/task-sync/task-sync-reconciliation-batch.service";
 import { TaskSyncService } from "../src/modules/task-sync/task-sync.service";
+
+/**
+ * Independent finding surfaced while fixing this suite's stale-test bug
+ * (see `AUDIT-S5-SOL-RE.md`'s stale-test item and `BASELINE_FIELDS` below):
+ * fixing the Chinese/English field-key mismatch alone left one test still
+ * red — `FeishuAdapter.getClient()`
+ * (`src/modules/im-gateway/feishu/feishu.adapter.ts:356`) hardcodes
+ * `domain: Domain.Feishu` (the `@larksuiteoapi/node-sdk` real
+ * `https://open.feishu.cn` endpoint) and never reads `FEISHU_BASE_URL` —
+ * that env var only redirects the hand-rolled REST clients under
+ * `modules/integrations/feishu/*` (used for docx/bitable reads), a
+ * completely separate stack. That is *correct* production behaviour
+ * (real immediate IM sends must hit the real Feishu API via
+ * `IM_CHANNEL_REGISTRY.feishu` → `FeishuAdapter`), but it means this
+ * suite's `BatchProtocol`'s `/open-apis/im/v1/messages` route — added
+ * specifically "so the admin-summary notification test exercises a real
+ * feishu send instead of asserting only a NO_AVAILABLE_CHANNEL failure
+ * record" (see file header) — was never actually reachable through the
+ * real DI-wired `IM_CHANNEL_REGISTRY`: booting `TaskSyncModule` for real
+ * silently made the "sends the admin summary" test perform a *live*
+ * network call to the real Feishu API using fake test credentials
+ * (confirmed via a direct probe: this sandbox has outbound internet
+ * access; the call reaches the real `tenant_access_token` endpoint and is
+ * correctly rejected as invalid credentials, `code: 10003`). No production
+ * code is at fault — production is supposed to hit the real endpoint. This
+ * is purely a test-isolation gap, fixed the same way
+ * `notification.spec.ts`'s `FakeFeishuAdapter` already does elsewhere in
+ * this codebase for the identical reason: override `IM_CHANNEL_REGISTRY`
+ * with a test-only adapter that performs a real HTTP round trip to the
+ * local `BatchProtocol` simulator instead of the real `FeishuAdapter`.
+ * Zero production code touched.
+ */
+class LocalFeishuMessageAdapter implements ImChannelAdapter {
+  constructor(private readonly messagesUrl: URL) {}
+
+  async sendMessage(target: ImTarget, payload: MessagePayload): Promise<SendResult> {
+    const response = await fetch(this.messagesUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        receive_id: target.imUserId ?? target.chatId ?? "",
+        msg_type: "text",
+        content: JSON.stringify({ text: payload.text }),
+      }),
+    });
+    const body = (await response.json()) as {
+      readonly code?: number;
+      readonly data?: { readonly message_id?: string };
+    };
+    if (!response.ok || body.code !== 0) {
+      return { success: false, errorCode: "LOCAL_SIMULATOR_SEND_FAILED" };
+    }
+    return { success: true, messageId: body.data?.message_id };
+  }
+
+  async sendCard(): Promise<SendResult> {
+    return { success: true };
+  }
+
+  onEvent(): void {
+    /* 本测试不涉及事件接收 */
+  }
+
+  verifySignature(): boolean {
+    return true;
+  }
+}
 
 interface SeedFacts {
   readonly taskId: string;
@@ -157,12 +231,25 @@ class BatchProtocol {
   }
 }
 
+// Field keys must match `TASK_SYNC_PRODUCTION_BITABLE_FIELD_MAPPING`
+// (`task-sync.module.ts`) — this suite boots the real `TaskSyncModule`
+// through Nest DI (see file header), so `TaskSyncObservationService` is
+// constructed with the *production* mapping (physical Bitable column names
+// in Chinese: 标题/截止时间/优先级/任务状态/负责人), not a test-only English
+// mapping like the sibling `task-sync-reconciliation.integration.spec.ts`
+// (which manually `new`s the service with its own `MAPPING` constant).
+// Stale-test bug fixed: these keys used to be the English placeholders
+// ("Deadline"/"Priority"/"Task status"/"Assignee"/"title") left over from
+// before the production mapping was locked to the real Chinese field names,
+// which made every `observe()` call throw `invalid_observation` (lookups
+// against `record.fields["标题"]` etc. all missed) — see
+// AUDIT-S5-SOL-RE.md's "stale-test" finding.
 const BASELINE_FIELDS = Object.freeze({
-  title: [{ text: "Baseline title" }],
-  "Deadline": new Date("2030-01-02T03:04:05.000Z").valueOf(),
-  "Priority": "中",
-  "Task status": "待派发",
-  "Assignee": [],
+  "标题": [{ text: "Baseline title" }],
+  "截止时间": new Date("2030-01-02T03:04:05.000Z").valueOf(),
+  "优先级": "中",
+  "任务状态": "待派发",
+  "负责人": [],
 });
 
 describe("TaskSyncReconciliationBatchService (real PostgreSQL + typed local HTTP, real DI)", () => {
@@ -219,7 +306,19 @@ describe("TaskSyncReconciliationBatchService (real PostgreSQL + typed local HTTP
         TypeOrmModule.forRoot({ type: "postgres", url, entities: ALL_ENTITIES }),
         TaskSyncModule,
       ],
-    }).compile();
+    })
+      // See `LocalFeishuMessageAdapter`'s header comment: the real
+      // `IM_CHANNEL_REGISTRY.feishu` (`FeishuAdapter`) hardcodes the real
+      // Feishu domain and never reads `FEISHU_BASE_URL`, so it would bypass
+      // `BatchProtocol` entirely and make a live external call. Route
+      // immediate-send feishu traffic to the local simulator instead.
+      .overrideProvider(IM_CHANNEL_REGISTRY)
+      .useValue({
+        feishu: new LocalFeishuMessageAdapter(
+          new URL("im/v1/messages", protocolBaseUrl),
+        ),
+      })
+      .compile();
     await moduleRef.init();
     dataSource = moduleRef.get<DataSource>(getDataSourceToken());
     batchService = moduleRef.get(TaskSyncReconciliationBatchService);
@@ -389,7 +488,7 @@ describe("TaskSyncReconciliationBatchService (real PostgreSQL + typed local HTTP
 
   it("classifies a genuine three-way conflict as conflictedCount and freezes the binding", async () => {
     const facts = await seed();
-    protocol.reset({ ...BASELINE_FIELDS, Priority: "紧急" });
+    protocol.reset({ ...BASELINE_FIELDS, "优先级": "紧急" });
     await dataSource.query(
       `UPDATE "tasks" SET "priority"='high' WHERE "id"=$1`,
       [facts.taskId],
@@ -450,7 +549,7 @@ describe("TaskSyncReconciliationBatchService (real PostgreSQL + typed local HTTP
 
   it("recovers a conflicted binding once all of its conflicts have a resolution row, incrementing recoveredCount", async () => {
     const facts = await seed({ status: "active" });
-    protocol.reset({ ...BASELINE_FIELDS, Priority: "紧急" });
+    protocol.reset({ ...BASELINE_FIELDS, "优先级": "紧急" });
     await dataSource.query(`UPDATE "tasks" SET "priority"='high' WHERE "id"=$1`, [facts.taskId]);
     const conflictResult = await batchService.runFullReconciliation({ source: "cron" });
     expect(conflictResult.conflictedCount).toBe(1);
