@@ -179,3 +179,56 @@ export function buildUnboundGuidanceCard(): CardPayload {
     fields: [{ label: "下一步", value: "登录 ERP → 个人设置 → 绑定飞书账号" }],
   });
 }
+
+/**
+ * W-DELIVERY 返修（sol 对抗复审 `AUDIT-W2-RETURNFIX-SOL.md` §5/§9
+ * CONFIRMED）——微信通道回复送达缺口的核心修复件：`WechatAdapter.sendCard()`
+ * 按设计恒返回 `errorCode:"UNSUPPORTED_CHANNEL_CAPABILITY"`（微信协议无
+ * 富交互卡片，见该 adapter 头部注释），`orchestrator.service.ts` 检测到
+ * 这个返回值后必须把同一份 `card` 降级为纯文本经 `adapter.sendMessage()`
+ * 补投——本函数就是这个"降级"动作本身：从卡片 JSON 里提取标题
+ * （`header.title.content`）与全部 `tag:"markdown"` 元素的 `content`
+ * （`buildLightweightReplyCard`/`buildStructuredCard`/
+ * `buildUnboundGuidanceCard` 三个构造器产出的卡片，实际承载文字内容的
+ * 元素只有这一种 tag），拼成一段可读文本。
+ *
+ * 刻意跳过 `tag:"button"`/`tag:"hr"` 元素——按钮的点击交互态、分割线的
+ * 视觉分隔在纯文本里都没有对应表达；跳过而非编造一句"这里原本有个按钮"
+ * 之类的占位文案（同 `WechatAdapter.sendCard()` 头部注释"伪造已用另一种
+ * 形式送达比诚实报错更危险"同一精神：宁可少一点信息，不伪造不存在的
+ * 交互能力）。
+ *
+ * 单一数据源：直接读同一份已经构造好的 `card` JSON，不是另起一份独立的
+ * "降级文案生成逻辑"——避免卡片内容与降级文本未来各自维护后逐渐漂移
+ * （例如未来 `buildStructuredCard()` 新增字段却忘记同步改一处专门的
+ * "纯文本版文案生成器"）。
+ */
+export function cardToPlainText(payload: CardPayload): string {
+  const card = payload.card as {
+    header?: { title?: { content?: unknown } };
+    body?: { elements?: unknown };
+  };
+
+  const titleContent = card.header?.title?.content;
+  const title = typeof titleContent === "string" && titleContent.trim() !== "" ? titleContent : undefined;
+
+  const elements = Array.isArray(card.body?.elements) ? (card.body!.elements as unknown[]) : [];
+  const bodyParts: string[] = [];
+  for (const element of elements) {
+    if (
+      element &&
+      typeof element === "object" &&
+      (element as Record<string, unknown>).tag === "markdown"
+    ) {
+      const content = (element as Record<string, unknown>).content;
+      if (typeof content === "string" && content.trim() !== "") {
+        bodyParts.push(content);
+      }
+    }
+  }
+
+  const parts = [title, ...bodyParts].filter((s): s is string => typeof s === "string" && s.trim() !== "");
+  // 理论上不会发生（三个构造器均至少产出 header.title），保留兜底避免
+  // 极端情况下发出一条空字符串消息（等价于"假装送达"）。
+  return parts.length > 0 ? parts.join("\n\n") : "（暂无可显示的内容）";
+}

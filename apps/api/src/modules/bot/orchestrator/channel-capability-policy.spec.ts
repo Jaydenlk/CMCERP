@@ -147,4 +147,23 @@ describe("ChannelCapabilityPolicy（W2 只读闸）", () => {
       expect(WECHAT_PERSONAL_ALLOWED_TOOLS.has(name)).toBe(false);
     }
   });
+
+  // -------------------------------------------------------------------
+  // 【第0层：委托可达性闸】isDelegationAllowedForChannel（W2 返修
+  // AUDIT-W2-SOL.md §1 CONFIRMED，W-DELIVERY §9.4 补齐纯函数单测——此前
+  // 该判据只在 orchestrator.wechat-channel.spec.ts [9]/[10] 经完整
+  // handleMessageReceive() 链路间接覆盖，本文件补一条直接对该纯函数逐个
+  // 已知 channel 值断言，缩小失败定位面。
+  // -------------------------------------------------------------------
+  describe("isDelegationAllowedForChannel", () => {
+    it("[9] wechat_personal（只读通道）→ 拒绝，委托子系统不可达", () => {
+      expect(ChannelCapabilityPolicy.isDelegationAllowedForChannel("wechat_personal")).toBe(false);
+    });
+
+    it("[10] feishu/dingtalk/wecom（既有可写通道）→ 均放行，行为不受本闸影响", () => {
+      for (const channel of ["feishu", "dingtalk", "wecom"] as const) {
+        expect(ChannelCapabilityPolicy.isDelegationAllowedForChannel(channel)).toBe(true);
+      }
+    });
+  });
 });

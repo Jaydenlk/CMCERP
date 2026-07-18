@@ -21,6 +21,14 @@
 //      `tool_calls`）用轻量卡片（一个 markdown 元素包住 GLM 回复，只为让
 //      markdown 真正渲染）；产出了 `tool_calls`（建任务/查询/需确认等
 //      结构化场景）用富卡片（结构化字段，必要时带按钮）。
+//      W-DELIVERY 返修（`AUDIT-W2-RETURNFIX-SOL.md` §5/§9 CONFIRMED）：
+//      微信通道 `WechatAdapter.sendCard()` 按设计恒返回
+//      `errorCode:"UNSUPPORTED_CHANNEL_CAPABILITY"`（微信协议无富交互
+//      卡片），此前调用方从不检查这个返回值——净效果是微信用户永远收不到
+//      任何文字回复。改经 `deliverCard()` 统一投递：`sendCard()` 命中该
+//      哨兵错误码时，把同一份 `card` 经 `cardToPlainText()` 降级为纯文本
+//      再调 `adapter.sendMessage()` 补投，飞书通道 `sendCard()` 正常
+//      `success:true`，`deliverCard()` 对其是恒等调用，零行为改变。
 //   ⑤ 撤掉 👀 表情（`ImChannelAdapter.removeReaction`）
 //
 // 未绑定发送者（《任务卡》T47 交付物④）：此前静默 WARN+return，2026-07-09
@@ -45,6 +53,7 @@ import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, Repository } from "typeorm";
 import type {
+  CardPayload,
   ImChannelAdapter,
   ImTarget,
   NormalizedImEvent,
@@ -91,6 +100,7 @@ import {
   buildLightweightReplyCard,
   buildStructuredCard,
   buildUnboundGuidanceCard,
+  cardToPlainText,
   type CardField,
 } from "./bot-reply-card";
 
@@ -425,8 +435,11 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
       // ④ send 回复给用户——飞书交互式卡片（《任务卡》T47 交付物①）。
       // `replyText` 仍然是纯文本落库（会话历史/断言口径不变），只是投递
       // 给用户时经 `selectReplyCard()` 包成场景化卡片，让 markdown 真正渲染。
+      // W-DELIVERY 返修：经 `deliverCard()` 而非直接 `adapter.sendCard()`
+      // ——微信通道下 `sendCard()` 恒不支持，`deliverCard()` 据此自动降级
+      // 为纯文本补投，见其头部注释与文件顶部"端到端 loop"步骤④说明。
       const card = this.selectReplyCard(replyText, toolOutcomes);
-      await adapter.sendCard(target, card);
+      await this.deliverCard(target, card, adapter);
       await this.appendMessage(session.id, "bot", replyText);
 
       return { handled: true, sessionId: session.id, replyText, toolOutcomes };
@@ -464,7 +477,21 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
     // 未传 adapter 的调用点/测试），委托路由需要 adapter 才能回卡片给
     // 双方——未传时降级为不处理委托分支（同其余"未接线"分支的一贯降级
     // 处理方式，不抛错阻断主链路）。
-    if (typeof value?.delegationId === "string" && this.delegationHooks && adapter) {
+    //
+    // W-DELIVERY 顺手收（§9.1 纵深防御，非阻塞 nit）：补一道
+    // `ChannelCapabilityPolicy.isDelegationAllowedForChannel(event.channel)`
+    // 前置判断，与 `handleMessageReceive()` 内两处 `delegationHooks` 调用点
+    // （`tryRouteAsDelegationTarget`/`handleInitiatorMessage`）判断对称。
+    // 当前微信通道只接线 `message_receive`（`bot.module.ts` 未注册
+    // `card_action` 分支，见其注释），不产生 `card_action` 事件，本分支
+    // 对微信通道本就不可达；补上这道判断只是让"委托三处入口判断对称"这条
+    // 不变量不依赖接线约定本身，纵深防御而非修复真实可达路径。
+    if (
+      typeof value?.delegationId === "string" &&
+      this.delegationHooks &&
+      adapter &&
+      ChannelCapabilityPolicy.isDelegationAllowedForChannel(event.channel)
+    ) {
       await this.delegationHooks.handleDelegationCardAction(event, this.registry, adapter);
       return;
     }
@@ -745,9 +772,13 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
    * 在 `UNBOUND_GUIDANCE_DEDUP_WINDOW_MS` 窗口内只发一次，避免用户没看懂
    * 提示反复发消息导致刷屏。复用 `idempotency.ts` 同一套
    * `claimIdempotency()` 机制，`scope` 与 `bot:message`/`bot:card_action`
-   * 区分开，互不干扰。飞书渠道之外（缺 `senderImUserId`）或 adapter 不支持
-   * `sendCard`（理论上不会发生，`ImChannelAdapter` 接口强制要求）时静默跳过，
-   * 不抛错阻断主流程。
+   * 区分开，互不干扰。缺 `senderImUserId` 时静默跳过，不抛错阻断主流程。
+   *
+   * W-DELIVERY 返修：经 `deliverCard()` 而非直接 `adapter.sendCard()`——
+   * 微信陌生用户（未绑定）发消息命中本方法，`sendCard()` 在微信通道下
+   * 恒 `UNSUPPORTED_CHANNEL_CAPABILITY`，此前引导卡片同主回复卡片一样
+   * 会静默丢失，微信陌生用户完全收不到"请先绑定"的提示——同一缺口，
+   * 同一份 `deliverCard()` 修复一并覆盖。
    */
   private async sendUnboundGuidanceCardOnce(
     event: NormalizedImEvent,
@@ -770,8 +801,42 @@ export class OrchestratorService implements BotActionLogPort, ConfirmationCardPo
       return false;
     }
     const target: ImTarget = { chatId: event.chatId, imUserId: event.senderImUserId };
-    await adapter.sendCard(target, buildUnboundGuidanceCard());
+    await this.deliverCard(target, buildUnboundGuidanceCard(), adapter);
     return true;
+  }
+
+  /**
+   * W-DELIVERY 返修（sol 对抗复审 `AUDIT-W2-RETURNFIX-SOL.md` §5/§9
+   * CONFIRMED）——微信通道回复送达缺口的统一投递入口，本文件内全部
+   * `sendCard()` 调用点（步骤④主回复 + 未绑定引导卡片）都必须经此方法，
+   * 不得再直接调 `adapter.sendCard()`（`sendConfirmationCard()` 的
+   * `pendingCardSink` 不在本方法覆盖范围——`bot.module.ts` 把它硬编码接到
+   * `feishuAdapter.sendCard()`，高风险确认卡片流程在微信只读通道下本就
+   * 不可达，见 `channel-capability-policy.ts` 只读闸，不需要本方法介入）。
+   *
+   * `docs/26-W微信实现卡集.md:205` 要求 adapter 层"若微信不支持卡片，需
+   * 明确降级或抛不支持错误，二选一"——`WechatAdapter` 选了"抛不支持
+   * 错误"这一半（`sendCard()` 恒返回 `errorCode:
+   * "UNSUPPORTED_CHANNEL_CAPABILITY"`，不静默伪造成功），本方法补上
+   * orchestrator 层"检测到不支持就退化为纯文本"另一半——两半合起来才是
+   * 完整的"二选一"闭环，此前只有前一半落地，后一半始终缺失，是微信通道
+   * 用户收不到任何回复的直接原因。
+   *
+   * 只在 `errorCode` 精确等于该哨兵值时触发降级：飞书 `sendRaw()` 失败时
+   * `errorCode` 是数字字符串（如 `"9499"`，见 `feishu.adapter.ts`
+   * `sendRaw()`），不会与该哨兵值撞车，飞书通道对本方法因此零感知
+   * ——`sendCard()` 成功路径完全不变，失败路径（真实网络错误等）也不会
+   * 被本方法误吞掉降级重发（那种失败不该伪装成"已经降级送达"）。
+   */
+  private async deliverCard(
+    target: ImTarget,
+    card: CardPayload,
+    adapter: ImChannelAdapter,
+  ): Promise<void> {
+    const result = await adapter.sendCard(target, card);
+    if (result.success === false && result.errorCode === "UNSUPPORTED_CHANNEL_CAPABILITY") {
+      await adapter.sendMessage(target, { text: cardToPlainText(card) });
+    }
   }
 
   // -------------------------------------------------------------------

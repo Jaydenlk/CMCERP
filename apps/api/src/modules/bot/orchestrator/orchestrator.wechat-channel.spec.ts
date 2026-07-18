@@ -111,16 +111,58 @@ function makeWechatBinding(overrides: Partial<MemberWechatBinding> = {}): Member
 
 function makeFakeAdapter(): ImChannelAdapter & {
   sentCards: { target: unknown; card: Record<string, unknown> }[];
+  sentMessages: { target: unknown; text: string }[];
 } {
   const sentCards: { target: unknown; card: Record<string, unknown> }[] = [];
+  const sentMessages: { target: unknown; text: string }[] = [];
   return {
     sentCards,
-    async sendMessage() {
+    sentMessages,
+    async sendMessage(target, payload) {
+      sentMessages.push({ target, text: payload.text });
       return { success: true };
     },
     async sendCard(target, payload) {
       sentCards.push({ target, card: payload.card });
       return { success: true };
+    },
+    onEvent() {},
+    verifySignature() {
+      return true;
+    },
+  };
+}
+
+/**
+ * W-DELIVERY 返修（sol 对抗复审 `AUDIT-W2-RETURNFIX-SOL.md` §5/§9
+ * CONFIRMED）——真实 `WechatAdapter.sendCard()` 语义的桩件（对照
+ * `wechat.adapter.ts:138-140`）：微信协议无富交互卡片，`sendCard()` **恒**
+ * 返回 `{success:false, errorCode:"UNSUPPORTED_CHANNEL_CAPABILITY"}`，
+ * 不像上方 `makeFakeAdapter()` 那样恒 `success:true`——那个假件正是
+ * 让"微信用户永远收不到回复"这个 bug 在既有测试里长期不可见的根因（本文件
+ * [1]-[10] 全部用例只断言"卡片内容被构造出来/被 push 进 sentCards"，从不
+ * 断言"卡片真的被送达"）。本桩件的 `sendMessage()` 如实记录收到的文本，
+ * 供下方描述块断言"orchestrator 检测到 sendCard 失败后，真的把卡片内容
+ * 降级为纯文本经 sendMessage 补投，且文本里包含真实处理结果，不是空壳"。
+ */
+function makeWechatRealisticAdapter(): ImChannelAdapter & {
+  sendCardCalls: { target: unknown; card: Record<string, unknown> }[];
+  sentMessages: { target: unknown; text: string }[];
+} {
+  const sendCardCalls: { target: unknown; card: Record<string, unknown> }[] = [];
+  const sentMessages: { target: unknown; text: string }[] = [];
+  return {
+    sendCardCalls,
+    sentMessages,
+    async sendMessage(target, payload) {
+      sentMessages.push({ target, text: payload.text });
+      return { success: true, errorCode: "ACCEPTED_NO_DELIVERY_CONFIRMATION" };
+    },
+    async sendCard(target, payload) {
+      sendCardCalls.push({ target, card: payload.card });
+      // 真实 WechatAdapter.sendCard() 语义：微信协议无富交互卡片，明确
+      // 返回不支持，不静默降级、不伪造成功（见该 adapter 头部注释）。
+      return { success: false, errorCode: "UNSUPPORTED_CHANNEL_CAPABILITY" };
     },
     onEvent() {},
     verifySignature() {
@@ -558,5 +600,115 @@ describe("OrchestratorService（W2 返修：委托子系统对微信只读通道
     expect(db.delegations).toHaveLength(0);
     expect(result.handled).toBe(true);
     expect(result.reason).not.toBe("no_member_binding");
+  });
+});
+
+// ---------------------------------------------------------------------
+// [11]-[13] W-DELIVERY 返修：微信通道回复送达（AUDIT-W2-RETURNFIX-SOL.md
+// §5/§9 CONFIRMED）——真实 WechatAdapter.sendCard() 语义下（恒
+// UNSUPPORTED_CHANNEL_CAPABILITY），orchestrator 必须把卡片降级为纯文本
+// 经 sendMessage() 补投，用户不能收不到任何回复。本描述块全部用例改用
+// `makeWechatRealisticAdapter()`，不用上方恒 success:true 的
+// `makeFakeAdapter()`——那个假件正是让这个 bug 长期不可见的根因。
+//
+// mutation 自证操作记录（双向证据，详见 DELIVERY-W-DELIVERY.md）：
+//   I. 把 orchestrator.service.ts `deliverCard()` 的降级分支整个删掉
+//      （只保留 `await adapter.sendCard(target, card);`，不检测返回值）
+//      → [11]/[12] 变红（sentMessages 长度回到 0，用户仍然收不到任何回复）
+//   J. 保留降级分支但把 `cardToPlainText(card)` 换成硬编码空字符串/
+//      "暂不支持" 之类的假文案 → [11]/[12] 变红（断言"文本包含真实处理
+//      结果/真实引导文案"的部分失败）
+// ---------------------------------------------------------------------
+describe("OrchestratorService（W-DELIVERY 返修：微信通道回复送达）", () => {
+  it("[11] 完整链路：查询类消息→GLM 命中 query_data→生成结果→sendCard 被拒(UNSUPPORTED_CHANNEL_CAPABILITY)后自动降级，微信用户经 sendMessage 收到含处理结果的文本", async () => {
+    const db = new FakeBotDb();
+    const member = makeMember();
+    db.members.push(member);
+    const binding = makeWechatBinding({ memberId: member.id });
+    db.wechatBindings.push(binding);
+
+    const readAction: AnyBotAction = {
+      name: "query_data",
+      riskLevel: "low",
+      targetEntityType: "Query",
+      execute: async () => ({ tasks: [] }),
+    };
+    const orchestrator = await buildOrchestrator(
+      db,
+      makeFixedToolCallLlm("query_data", { queryType: "my_tasks" }),
+    );
+    orchestrator.registry.register(readAction);
+    const adapter = makeWechatRealisticAdapter();
+
+    const event = makeWechatMessageEvent({ senderImUserId: binding.wechatUserId, text: "查一下我的任务" });
+    const result = await orchestrator.handleMessageReceive(event, adapter);
+
+    // 消息本身被正常处理、正常路由到 query_data（复用既有 [4] 已验证的
+    // 只读闸正向路径），本用例的新增断言重点在"送达"这一步。
+    expect(result.handled).toBe(true);
+    expect(result.toolOutcomes?.[0]?.routedTo).toBe("dispatchToolCall");
+
+    // sendCard 确实被调用过、也确实按真实微信语义被拒绝——不是"根本没走
+    // 卡片这条路径就侥幸测过了"。
+    expect(adapter.sendCardCalls).toHaveLength(1);
+
+    // 核心断言：orchestrator 检测到 UNSUPPORTED_CHANNEL_CAPABILITY 后，
+    // 真的调用了 sendMessage() 补投，且文本内容来自被拒绝的那张卡片本身
+    // （标题"处理结果" + query_data 字段"已处理"），不是一句硬编码的
+    // "暂不支持"/空字符串。
+    expect(adapter.sentMessages).toHaveLength(1);
+    const deliveredText = adapter.sentMessages[0]?.text ?? "";
+    expect(deliveredText).not.toBe("");
+    expect(deliveredText).toContain("处理结果");
+    expect(deliveredText).toContain("query_data");
+    expect(deliveredText).toContain("已处理");
+    expect(deliveredText).not.toContain("暂不支持");
+  });
+
+  it("[12] 未绑定微信陌生用户同样能收到引导文案（sendUnboundGuidanceCardOnce 同一降级路径）", async () => {
+    const db = new FakeBotDb();
+    const orchestrator = await buildOrchestrator(db);
+    const adapter = makeWechatRealisticAdapter();
+
+    const event = makeWechatMessageEvent({ senderImUserId: "wx_stranger@im.wechat" });
+    const result = await orchestrator.handleMessageReceive(event, adapter);
+
+    expect(result.reason).toBe("no_member_binding");
+    expect(result.guidanceCardSent).toBe(true);
+    expect(adapter.sendCardCalls).toHaveLength(1);
+    expect(adapter.sentMessages).toHaveLength(1);
+    const deliveredText = adapter.sentMessages[0]?.text ?? "";
+    expect(deliveredText).toContain("还没绑定 ERP 账号");
+    expect(deliveredText).toContain("登录 ERP → 个人设置 → 绑定飞书账号");
+  });
+
+  it("[13] 飞书零影响回归：飞书通道 sendCard 正常 success:true，deliverCard() 不触发 sendMessage 兜底（与返修前行为完全一致）", async () => {
+    const db = new FakeBotDb();
+    const member = makeMember();
+    db.members.push(member);
+    db.imAccountBindings.push({
+      id: randomUUID(),
+      memberId: member.id,
+      imChannel: "feishu",
+      imUserId: "ou_feishu_delivery_test",
+      isPrimary: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as ImAccountBinding);
+
+    const orchestrator = await buildOrchestrator(db);
+    // 复用上方恒 success:true 的假件——这正是真实 FeishuAdapter.sendCard()
+    // 在配置齐全时的正常返回契约（见 feishu.adapter.ts sendRaw()，
+    // response.code===0 时 success:true）。
+    const adapter = makeFakeAdapter();
+
+    const event = { ...makeWechatMessageEvent(), channel: "feishu" as const, senderImUserId: "ou_feishu_delivery_test", text: "你好" };
+    const result = await orchestrator.handleMessageReceive(event, adapter);
+
+    expect(result.handled).toBe(true);
+    expect(adapter.sentCards).toHaveLength(1);
+    // 核心回归断言：sendCard 成功时绝不触发 sendMessage 兜底，飞书通道
+    // 行为与本卡返修前完全一致。
+    expect(adapter.sentMessages).toHaveLength(0);
   });
 });

@@ -6,6 +6,7 @@ import {
   buildLightweightReplyCard,
   buildStructuredCard,
   buildUnboundGuidanceCard,
+  cardToPlainText,
 } from "./bot-reply-card";
 
 /**
@@ -211,6 +212,68 @@ describe("bot-reply-card（T47 飞书卡片构造器）", () => {
       const card = asTestCard(payload.card);
       const tags = card.body.elements.map((el) => el.tag);
       expect(tags).not.toContain("button");
+    });
+  });
+
+  // -----------------------------------------------------------------------
+  // cardToPlainText — W-DELIVERY 返修（微信通道回复送达）：微信
+  // `WechatAdapter.sendCard()` 恒不支持卡片，orchestrator 降级为纯文本时
+  // 靠本函数从卡片 JSON 提取真实标题+正文内容，不是发一句"暂不支持"
+  // 的空壳文案。见 `orchestrator.service.ts` `deliverCard()` 头部注释。
+  // -----------------------------------------------------------------------
+  describe("cardToPlainText", () => {
+    it("[13] 轻量卡片：提取 header 标题 + markdown 正文，两者用空行拼接", () => {
+      const payload = buildLightweightReplyCard({
+        markdownText: "**已查到** 3 条任务",
+        title: "中心助手（ERP）",
+      });
+      const text = cardToPlainText(payload);
+      expect(text).toContain("中心助手（ERP）");
+      expect(text).toContain("**已查到** 3 条任务");
+    });
+
+    it("[14] 富卡片：提取标题 + summary + fields 渲染出的 markdown 行，字段内容真实可读（不是空壳）", () => {
+      const payload = buildStructuredCard({
+        title: "处理结果",
+        summary: "已经帮你处理好了。",
+        fields: [
+          { label: "query_data", value: "已处理" },
+          { label: "query_my_contribution", value: "已处理" },
+        ],
+      });
+      const text = cardToPlainText(payload);
+      expect(text).toContain("处理结果");
+      expect(text).toContain("已经帮你处理好了。");
+      expect(text).toContain("query_data");
+      expect(text).toContain("已处理");
+    });
+
+    it("[15] 跳过按钮/分割线元素——不编造按钮存在的占位文案，也不抛错", () => {
+      const payload = buildConfirmationCard({
+        botActionLogId: "log-1",
+        actionName: "publish_document",
+        summary: "是否确认执行「publish_document」？",
+      });
+      const text = cardToPlainText(payload);
+      expect(text).toContain("是否确认执行「publish_document」？");
+      expect(text).not.toContain("behaviors");
+      expect(text).not.toContain("callback");
+      expect(text).not.toMatch(/确认\n\n取消|取消\n\n确认/);
+    });
+
+    it("[16] 未绑定引导卡片：真实提取出绑定指引文案，不是硬编码的通用兜底句", () => {
+      const payload = buildUnboundGuidanceCard();
+      const text = cardToPlainText(payload);
+      expect(text).toContain("还没绑定 ERP 账号");
+      expect(text).toContain("请先登录媒体中心 ERP 系统");
+      expect(text).toContain("登录 ERP → 个人设置 → 绑定飞书账号");
+    });
+
+    it("[17] 极端兜底：body.elements 为空数组、仅有 header 时仍返回非空文本（标题本身）", () => {
+      const payload = buildStructuredCard({ title: "空卡片" });
+      const text = cardToPlainText(payload);
+      expect(text.trim()).not.toBe("");
+      expect(text).toContain("空卡片");
     });
   });
 });
