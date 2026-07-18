@@ -191,6 +191,21 @@ export class KnowledgeService {
   // PATCH /knowledge/items/:id（《接口》§3.7 行3）
   // ---------------------------------------------------------------------
 
+  /**
+   * G70 返修——本方法此前权限判据仅 `isCreator || isDHPlus`，与同文件
+   * `softDeleteItem()`（G67-TIGHTEN 收紧，见该方法注释）已经对齐审核层级
+   * 的口径脱节：一份"已经过 DH+/IC 审核通过并发布的重要文档"
+   * （`isImportant:true && publishStatus:'published' &&
+   * reviewedByMemberId!==null`）本已是组织资产，`softDeleteItem()` 收紧
+   * 后创建人不能再删，但 `updateItem()` 没有同步收紧——创建人仍可对这份
+   * 文档无限制 PATCH，而 `UpdateKnowledgeItemDto` 的
+   * title/category/tags/contentSummary 均只有 `@IsOptional+@IsString`，
+   * 空字符串合法通过校验，等于创建人能把已审核发布的重要文档"掏空"
+   * （title/contentSummary 置空），构成与 G67 同源的越权治理遗漏。
+   * 修复：照搬 `softDeleteItem()`（366-380行）的 `isReviewedImportant`
+   * 计算与 `allowed` 判据，口径完全一致——`isReviewedImportant` 成立时
+   * 仅 `isDHPlus` 可 PATCH；否则维持原 `isCreator || isDHPlus`。
+   */
   async updateItem(callerId: string, id: string, dto: UpdateKnowledgeItemDto) {
     const caller = await this.getCallerContext(callerId);
     const item = await this.knowledgeItemRepo.findOneBy({ id });
@@ -198,7 +213,12 @@ export class KnowledgeService {
 
     const isCreator = item.createdByMemberId === caller.member.id;
     const isDHPlus = caller.roleCodes.includes("DH") || caller.roleCodes.includes("IC");
-    if (!isCreator && !isDHPlus) {
+    const isReviewedImportant =
+      item.publishStatus === "published" &&
+      item.isImportant === true &&
+      item.reviewedByMemberId !== null;
+    const allowed = isDHPlus || (isCreator && !isReviewedImportant);
+    if (!allowed) {
       throw forbiddenRoleKnowledge();
     }
 

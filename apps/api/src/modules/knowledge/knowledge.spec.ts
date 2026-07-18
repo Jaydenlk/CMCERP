@@ -356,6 +356,65 @@ describe("KnowledgeController (e2e-lite)", () => {
 
       expect(res.status).toBe(403);
     });
+
+    // G70 返修——攻击路径回归：`updateItem()` 此前权限判据仅
+    // `isCreator || isDHPlus`，未同步 `softDeleteItem()`（G67-TIGHTEN）已经
+    // 收紧的 `isReviewedImportant` 口径。一份"已经过审核通过并发布的重要
+    // 文档"（`isImportant:true && publishStatus:'published' &&
+    // reviewedByMemberId!==null`）本已是组织资产，创建人不应再能无限制
+    // PATCH——尤其 `UpdateKnowledgeItemDto` 的 title/contentSummary 只有
+    // `@IsOptional+@IsString`，空字符串合法通过校验，创建人能把已审核发布
+    // 的重要文档"掏空"。本用例验证收紧后该场景必须 403。
+    it("[G70 返修] 创建人 PATCH 一篇 已发布+isImportant+已审核（reviewedByMemberId!==null）的文档 → 403", async () => {
+      const reviewer = makeMember({ baseRole: "department_head" });
+      const creator = makeMember();
+      harness.db.members.push(reviewer, creator);
+      const item = makeKnowledgeItem({
+        title: "已审核发布的重要SOP",
+        publishStatus: "published",
+        isImportant: true,
+        reviewedByMemberId: reviewer.id, // 真实审核通过留痕（publishItem()/reviewItem() 赋值路径）
+        createdByMemberId: creator.id,
+      });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, creator.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/knowledge/items/${item.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ title: "创建人尝试掏空标题" });
+
+      expect(res.status).toBe(403);
+      // 越权被拒后，标题必须原样未变（没有被"掏空"）。
+      const persisted = harness.db.knowledgeItems.find((i) => i.id === item.id);
+      expect(persisted?.title).toBe("已审核发布的重要SOP");
+    });
+
+    // G70 正向对照——收紧不能误伤正常路径：创建人修改自己的普通（未审核/
+    // 未发布/非重要）文档必须仍然放行，证明 `isReviewedImportant` 三个条件
+    // （published && isImportant && reviewedByMemberId!==null）缺一不成立
+    // 时，原 `isCreator || isDHPlus` 判据不受影响。
+    it("[G70 正向对照] 创建人 PATCH 自己的普通（未审/未发布/非重要）文档 → 放行", async () => {
+      const creator = makeMember();
+      harness.db.members.push(creator);
+      const item = makeKnowledgeItem({
+        title: "普通草稿",
+        publishStatus: "draft",
+        isImportant: false,
+        reviewedByMemberId: null,
+        createdByMemberId: creator.id,
+      });
+      harness.db.knowledgeItems.push(item);
+      const token = await issueToken(harness.jwtService, creator.id);
+
+      const res = await request(harness.app.getHttpServer())
+        .patch(`/knowledge/items/${item.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ title: "创建人正常修改" });
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.title).toBe("创建人正常修改");
+    });
   });
 
   // -------------------------------------------------------------------
