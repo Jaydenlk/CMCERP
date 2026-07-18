@@ -8,12 +8,10 @@
  * apps/mobile-portal 产生跨端依赖；也不改动 packages/ui-desktop，那是
  * waveG-admin 线在改的另一套 token 源，两不相扰）。
  *
- * 字体角色对照交接文档 §1：中文标题=Noto Serif SC，英文正文/数字=Urbanist，
- * 中文正文=Noto Sans SC，元信息/编号=Space Mono，英文字标(logotype)=Caveat。
- * 本文件不引入 next/font/google 网络字体依赖（同 packages/ui-mobile 既有决定，
- * 见该文件头注释：worktree/CI 构建倾向离线，构建期网络字体请求在无网环境会
- * 让 `pnpm build` 不确定失败）——改用系统字体栈按 衬线/无衬线/等宽/手写体
- * 角色降级，保留同一视觉性格，待项目引入自托管字体资产时再切换。
+ * 字体角色映射与加载方式见下方 `--font-*` 变量注释及 `app/fonts.ts`——真
+ * 字体，`next/font/google` 自托管，运行时零外部请求（leader 纠正记录：本卡
+ * 最初参照 `packages/ui-mobile` 的"系统字体栈降级"方案，被用户看出英文字体
+ * 不对而推翻，已改回真字体，详见 `app/fonts.ts` 头注释）。
  */
 :root {
   /* 品牌 · 朱红 */

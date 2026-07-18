@@ -67,6 +67,14 @@
 // 图标（排班表无内部打勾，语义为"值班安排"而非"课表核实"）。新前缀
 // `/timetable` 与既有 13 项互不重叠，追加在"成员管理"之后（同属 org 治理
 // 子域，位置相邻便于用户联想），不打乱既有顺序。
+// CONTENT-FE-1 增量：追加"公告管理"（→`/announcements`，`IC`——仅指导老师/
+// 主席，部长在此没有权限，与本分组其余多数"DH+"档位项不同；403 拦截交给
+// 目标页自身渲染，同既有先例不在导航层预判权限）。归入『管理 / 配置』分组
+// （公告发布同属治理/内容发布职能，与"Landing 内容"同一性质）。图标手绘：
+// 喇叭/广播造型（呼应"公告/通知发布"语义），区别于"通知规则"的铃铛图标
+// （铃铛语义是"规则配置"，喇叭语义是"内容发布动作"，两者不复用同一图标）。
+// 新前缀 `/announcements` 与既有 15 项互不重叠，追加在数组末尾，不打乱既有
+// 顺序。
 import { usePathname } from "next/navigation";
 import { Sidebar, type SidebarItem } from "@mediahub/ui-desktop";
 
@@ -252,6 +260,18 @@ const NAV_ITEMS: Array<Omit<SidebarItem, "active">> = [
         <path d="M3.5 9h17" />
         <path d="M9.5 14.5 12 12l2.5 2.5" />
         <path d="M12 12v4.5" />
+      </Icon>
+    ),
+  },
+  {
+    label: "公告管理",
+    href: "/announcements",
+    group: "管理 / 配置",
+    icon: (
+      <Icon>
+        <path d="M4 10.5v3a1.5 1.5 0 0 0 1.5 1.5H7l4.5 3.5v-13L7 9H5.5A1.5 1.5 0 0 0 4 10.5Z" />
+        <path d="M15.5 9.5a4 4 0 0 1 0 5" />
+        <path d="M18 7.5a7 7 0 0 1 0 9" />
       </Icon>
     ),
   },
